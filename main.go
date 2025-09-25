@@ -143,12 +143,14 @@ func (c *ClientRelay) Connect(serverAddr string) error {
 	})
 
 	// Register with server
+	messageID := make([]byte, 32)
+	rand.Read(messageID)
 	registerMsg := ChatMessage{
 		From:      publicKeyToHex(c.publicKey),
 		To:        "server",
 		Content:   "/register",
 		Timestamp: time.Now().Unix(),
-		MessageID: make([]byte, 32),
+		MessageID: messageID,
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -428,12 +430,14 @@ func (c *ClientRelay) SendMessage(targetPubKey, message string) error {
 		}
 	}
 
+	messageID := make([]byte, 32)
+	rand.Read(messageID)
 	msg := ChatMessage{
 		From:      publicKeyToHex(c.publicKey),
 		To:        targetPubKey,
 		Content:   message,
 		Timestamp: time.Now().Unix(),
-		MessageID: make([]byte, 32),
+		MessageID: messageID,
 	}
 
 	go func() {
@@ -474,11 +478,13 @@ func (c *ClientRelay) SendEncryptedMessage(targetPubKey, message string) error {
 		return fmt.Errorf("failed to encrypt message: %v", err)
 	}
 
+	messageID := make([]byte, 32)
+	rand.Read(messageID)
 	encMsg := EncryptedMessage{
 		From:          publicKeyToHex(c.publicKey),
 		To:            targetPubKey,
 		EncryptedData: encryptedData,
-		MessageID:     make([]byte, 32),
+		MessageID:     messageID,
 	}
 
 	go func() {
@@ -514,12 +520,14 @@ func (c *ClientRelay) RequestConnection(targetPubKey string) error {
 	message := []byte(fmt.Sprintf("connection_request:%s:%s", publicKeyToHex(c.publicKey), targetPubKey))
 	signature := ed25519.Sign(c.privateKey, message)
 
+	messageID := make([]byte, 32)
+	rand.Read(messageID)
 	connReq := ConnectionRequest{
 		From:      publicKeyToHex(c.publicKey),
 		To:        targetPubKey,
 		PublicKey: c.publicKey,
 		Signature: signature,
-		MessageID: make([]byte, 32),
+		MessageID: messageID,
 	}
 
 	go func() {
@@ -541,12 +549,14 @@ func (c *ClientRelay) RequestConnection(targetPubKey string) error {
 }
 
 func (c *ClientRelay) ListConnections() error {
+	messageID := make([]byte, 32)
+	rand.Read(messageID)
 	msg := ChatMessage{
 		From:      publicKeyToHex(c.publicKey),
 		To:        "server",
 		Content:   "/list",
 		Timestamp: time.Now().Unix(),
-		MessageID: make([]byte, 32),
+		MessageID: messageID,
 	}
 
 	go func() {
@@ -567,17 +577,17 @@ func (c *ClientRelay) ListConnections() error {
 
 func (c *ClientRelay) AcceptConnection(targetPubKey string) error {
 	// Find pending connection
-	if pendingConn, exists := c.pendingConnections.Load(targetPubKey); exists {
-		connReq := pendingConn.(*ConnectionRequest)
-
+	if _, exists := c.pendingConnections.Load(targetPubKey); exists {
 		// Send connection response
 		go func() {
+			messageID := make([]byte, 32)
+			rand.Read(messageID)
 			connResp := ConnectionResponse{
 				From:      publicKeyToHex(c.publicKey),
 				To:        targetPubKey,
 				Accepted:  true,
 				Message:   "Connection accepted",
-				MessageID: connReq.MessageID,
+				MessageID: messageID,
 			}
 
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -603,17 +613,17 @@ func (c *ClientRelay) AcceptConnection(targetPubKey string) error {
 
 func (c *ClientRelay) RejectConnection(targetPubKey string) error {
 	// Find pending connection
-	if pendingConn, exists := c.pendingConnections.Load(targetPubKey); exists {
-		connReq := pendingConn.(*ConnectionRequest)
-
+	if _, exists := c.pendingConnections.Load(targetPubKey); exists {
 		// Send connection response
 		go func() {
+			messageID := make([]byte, 32)
+			rand.Read(messageID)
 			connResp := ConnectionResponse{
 				From:      publicKeyToHex(c.publicKey),
 				To:        targetPubKey,
 				Accepted:  false,
 				Message:   "Connection rejected",
-				MessageID: connReq.MessageID,
+				MessageID: messageID,
 			}
 
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -637,12 +647,14 @@ func (c *ClientRelay) RejectConnection(targetPubKey string) error {
 }
 
 func (c *ClientRelay) Disconnect() error {
+	messageID := make([]byte, 32)
+	rand.Read(messageID)
 	disconnectMsg := ChatMessage{
 		From:      publicKeyToHex(c.publicKey),
 		To:        "server",
 		Content:   "/disconnect",
 		Timestamp: time.Now().Unix(),
-		MessageID: make([]byte, 32),
+		MessageID: messageID,
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
