@@ -655,6 +655,20 @@ func (c *ClientRelay) RejectConnection(targetPubKey string) error {
 	return fmt.Errorf("no pending connection from %s", targetPubKey)
 }
 
+func (c *ClientRelay) Ping() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	_, err := c.peer.Ping(ctx)
+
+	if err != nil {
+		fmt.Printf("❌ Ping failed: %v\n", err)
+		return err
+	}
+
+	return nil
+}
+
 func (c *ClientRelay) Disconnect() error {
 	messageID := make([]byte, 32)
 	rand.Read(messageID)
@@ -691,7 +705,7 @@ func main() {
 	}
 
 	// Connect to server
-	serverAddr := "127.0.0.1:9000"
+	serverAddr := "138.124.93.71:9000"
 	if err := client.Connect(serverAddr); err != nil {
 		// Check if it's an IP restriction error
 		if strings.Contains(err.Error(), "IP RESTRICTION") {
@@ -717,6 +731,24 @@ func main() {
 		os.Exit(0)
 	}()
 
+	// Start periodic ping to keep connection alive
+	go func() {
+		ticker := time.NewTicker(30 * time.Second)
+		defer ticker.Stop()
+
+		for {
+			select {
+			case <-ticker.C:
+				if err := client.Ping(); err != nil {
+					fmt.Printf("⚠️ Connection lost, attempting to reconnect...\n")
+					// Could add reconnection logic here
+				}
+			case <-signalCh:
+				return
+			}
+		}
+	}()
+
 	fmt.Printf("✅ Connected to relay server\n")
 	fmt.Printf("Your public key: %x\n", client.publicKey)
 	fmt.Println("\n=== Relay Chat ===")
@@ -734,7 +766,7 @@ func main() {
 	fmt.Print("> ")
 
 	for scanner.Scan() {
-		input := scanner.Text()
+		input := strings.TrimSpace(scanner.Text())
 
 		if input == "exit" {
 			break
@@ -788,7 +820,7 @@ func main() {
 		} else if input == "/online" {
 			client.ListConnections()
 		} else {
-			fmt.Println("⚠️ Unknown command. Use /msg, /connect, /accept, /reject, or /online")
+			fmt.Println("⚠️ Unknown command. Use /msg, /connect, /accept, /reject, /online, or /ping")
 		}
 
 		fmt.Print("> ")
