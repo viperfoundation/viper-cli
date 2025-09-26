@@ -705,7 +705,7 @@ func main() {
 	}
 
 	// Connect to server
-	serverAddr := "138.124.93.71:9000"
+	serverAddr := "127.0.0.1:9000"
 	if err := client.Connect(serverAddr); err != nil {
 		// Check if it's an IP restriction error
 		if strings.Contains(err.Error(), "IP RESTRICTION") {
