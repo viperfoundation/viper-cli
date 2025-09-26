@@ -86,6 +86,8 @@ type ClientRelay struct {
 	pendingConnections sync.Map // map[string]*ConnectionRequest - key is target public key
 	// Accepted connections
 	connections sync.Map // map[string]bool - key is other client's public key
+	// Output synchronization
+	outputMutex sync.Mutex
 }
 
 func NewClientRelay(serverKey string) (*ClientRelay, error) {
@@ -115,6 +117,13 @@ func NewClientRelay(serverKey string) (*ClientRelay, error) {
 	}
 
 	return client, nil
+}
+
+// Output method to send messages with mutex synchronization
+func (c *ClientRelay) Output(message string) {
+	c.outputMutex.Lock()
+	defer c.outputMutex.Unlock()
+	fmt.Print(message)
 }
 
 func (c *ClientRelay) Connect(serverAddr string) error {
@@ -179,7 +188,7 @@ func (c *ClientRelay) handleQuery(transferID []byte, query *rldp.Query) error {
 	case ChatMessage:
 		// Handle server shutdown
 		if data.From == "server" && data.Content == "/server_shutdown" {
-			fmt.Println("\n⚠️ Relay server is shutting down...")
+			c.Output("\n⚠️ Relay server is shutting down...")
 			response := ChatResponse{
 				Success:   true,
 				Message:   "Shutdown acknowledged",
@@ -197,9 +206,9 @@ func (c *ClientRelay) handleQuery(transferID []byte, query *rldp.Query) error {
 
 		// Display received message
 		if data.From == publicKeyToHex(c.publicKey) {
-			fmt.Printf("\n📩 Message to yourself: %s\n", data.Content)
+			c.Output(fmt.Sprintf("\n📩 Message to yourself: %s\n", data.Content))
 		} else {
-			fmt.Printf("\n📩 Message from %s: %s\n", data.From, data.Content)
+			c.Output(fmt.Sprintf("\n📩 Message from %s: %s\n", data.From, data.Content))
 		}
 
 		// Send acknowledgment
@@ -221,9 +230,9 @@ func (c *ClientRelay) handleQuery(transferID []byte, query *rldp.Query) error {
 		// Handle encrypted message - try to decrypt using our private key
 		decryptedText, err := decryptMessage(data.EncryptedData, c.privateKey)
 		if err != nil {
-			fmt.Printf("\n🔒 Encrypted message from %s (failed to decrypt: %v)\n", data.From, err)
+			c.Output(fmt.Sprintf("\n🔒 Encrypted message from %s (failed to decrypt: %v)\n", data.From, err))
 		} else {
-			fmt.Printf("\n🔒 Decrypted message from %s: %s\n", data.From, decryptedText)
+			c.Output(fmt.Sprintf("\n🔒 Decrypted message from %s: %s\n", data.From, decryptedText))
 		}
 
 		// Send acknowledgment
@@ -241,9 +250,10 @@ func (c *ClientRelay) handleQuery(transferID []byte, query *rldp.Query) error {
 			response,
 		)
 
+	// seems unused, added between iterations
 	case KeyExchange:
 		// Handle key exchange
-		fmt.Printf("\n🔑 Key exchange from %s\n", data.From)
+		c.Output(fmt.Sprintf("\n🔑 Key exchange from %s\n", data.From))
 
 		// Send acknowledgment
 		response := ChatResponse{
@@ -262,10 +272,10 @@ func (c *ClientRelay) handleQuery(transferID []byte, query *rldp.Query) error {
 
 	case ConnectionRequest:
 		// Handle connection request - store for manual approval
-		fmt.Printf("\n🔗 Connection request from %s\n", data.From)
-		fmt.Printf("Public key: %x\n", data.PublicKey)
-		fmt.Printf("Signature: %x\n", data.Signature)
-		fmt.Printf("Use /accept %s or /reject %s to respond\n", data.From, data.From)
+		c.Output(fmt.Sprintf("\n🔗 Connection request from %s\n", data.From))
+		c.Output(fmt.Sprintf("Public key: %x\n", data.PublicKey))
+		c.Output(fmt.Sprintf("Signature: %x\n", data.Signature))
+		c.Output(fmt.Sprintf("Use /accept %s or /reject %s to respond\n", data.From, data.From))
 
 		// Store pending connection
 		c.pendingConnections.Store(data.From, &data)
@@ -288,10 +298,10 @@ func (c *ClientRelay) handleQuery(transferID []byte, query *rldp.Query) error {
 	case ConnectionResponse:
 		// Handle connection response
 		if data.Accepted {
-			fmt.Printf("\n✅ Connection accepted by %s: %s\n", data.From, data.Message)
+			c.Output(fmt.Sprintf("\n✅ Connection accepted by %s: %s\n", data.From, data.Message))
 			c.connections.Store(data.From, true)
 		} else {
-			fmt.Printf("\n❌ Connection rejected by %s: %s\n", data.From, data.Message)
+			c.Output(fmt.Sprintf("\n❌ Connection rejected by %s: %s\n", data.From, data.Message))
 		}
 
 		// Send acknowledgment
@@ -503,11 +513,11 @@ func (c *ClientRelay) SendEncryptedMessage(targetPubKey, message string) error {
 		cancel()
 
 		if err != nil {
-			fmt.Printf("⚠️ Failed to send encrypted message: %v\n", err)
+			c.Output(fmt.Sprintf("⚠️ Failed to send encrypted message: %v\n", err))
 		} else if response.Success {
-			fmt.Printf("✅ %s\n", response.Message)
+			c.Output(fmt.Sprintf("✅ %s\n", response.Message))
 		} else {
-			fmt.Printf("❌ %s\n", response.Message)
+			c.Output(fmt.Sprintf("❌ %s\n", response.Message))
 		}
 	}()
 
