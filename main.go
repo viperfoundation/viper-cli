@@ -162,6 +162,15 @@ func (c *ClientRelay) Connect(serverAddr string) error {
 		return fmt.Errorf("failed to register with relay server: %v", err)
 	}
 
+	// Check if registration was successful
+	if !response.Success {
+		// Check if it's an IP restriction error
+		if strings.Contains(response.Message, "IP address") && strings.Contains(response.Message, "already in use") {
+			return fmt.Errorf("❌ IP RESTRICTION: %s\n💡 Only one client per IP address is allowed", response.Message)
+		}
+		return fmt.Errorf("registration failed: %s", response.Message)
+	}
+
 	return nil
 }
 
@@ -684,6 +693,16 @@ func main() {
 	// Connect to server
 	serverAddr := "127.0.0.1:9000"
 	if err := client.Connect(serverAddr); err != nil {
+		// Check if it's an IP restriction error
+		if strings.Contains(err.Error(), "IP RESTRICTION") {
+			fmt.Println("🚫 CONNECTION REJECTED")
+			fmt.Println(err.Error())
+			fmt.Println("\n💡 Solutions:")
+			fmt.Println("   • Disconnect the existing client from this IP")
+			fmt.Println("   • Use a different IP address")
+			fmt.Println("   • Wait for the existing client to disconnect")
+			os.Exit(1)
+		}
 		log.Fatal("Failed to connect to server:", err)
 	}
 
