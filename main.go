@@ -637,7 +637,8 @@ func (c *ClientRelay) Ping() error {
 	_, err := c.peer.Ping(ctx)
 
 	if err != nil {
-		fmt.Printf("❌ Ping failed: %v\n", err)
+		// Or just comment because connect automatically restored by tonutils-go
+		// fmt.Printf("❌ Ping failed: %v\n", err)
 		return err
 	}
 
@@ -680,7 +681,7 @@ func main() {
 	}
 
 	// Connect to server
-	serverAddr := "127.0.0.1:9000"
+	serverAddr := "138.124.93.71:9000"
 	if err := client.Connect(serverAddr); err != nil {
 		// Check if it's an IP restriction error
 		if strings.Contains(err.Error(), "IP RESTRICTION") {
@@ -715,8 +716,9 @@ func main() {
 			select {
 			case <-ticker.C:
 				if err := client.Ping(); err != nil {
-					fmt.Printf("⚠️ Connection lost, attempting to reconnect...\n")
+					// fmt.Printf("⚠️ Connection lost, attempting to reconnect...\n")
 					// Could add reconnection logic here
+					// Or just comment because connect automatically restored by tonutils-go
 				}
 			case <-signalCh:
 				return
