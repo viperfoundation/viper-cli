@@ -339,7 +339,7 @@ func (c *ClientRelay) handleQuery(transferID []byte, query *rldp.Query) error {
 			if err := c.establishNoiseSession(data.From); err != nil {
 				c.Output(fmt.Sprintf("Warning: failed to establish secure session with %s: %v\n", data.From, err))
 			} else {
-				// c.Output(fmt.Sprintf("🔒 Secure session established with %s\n", data.From))
+				c.Output(fmt.Sprintf("🔒 Secure session established with %s\n", data.From))
 			}
 		} else {
 			c.Output(fmt.Sprintf("\n❌ Connection rejected by %s: %s\n", data.From, data.Message))
