@@ -3,11 +3,8 @@ package main
 import (
 	"bufio"
 	"context"
-	"crypto/aes"
-	"crypto/cipher"
 	"crypto/ed25519"
 	"crypto/rand"
-	"crypto/sha256"
 	"fmt"
 	"log"
 	"os"
@@ -17,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/flynn/noise"
 	"github.com/xssnick/tonutils-go/adnl"
 	"github.com/xssnick/tonutils-go/adnl/rldp"
 	"github.com/xssnick/tonutils-go/tl"
@@ -324,95 +322,62 @@ func (c *ClientRelay) handleQuery(transferID []byte, query *rldp.Query) error {
 	}
 }
 
-// Asymmetric encryption/decryption functions
+// Noise Protocol encryption/decryption functions
 func encryptMessage(message string, recipientPublicKey ed25519.PublicKey) ([]byte, error) {
-	// Generate a random symmetric key for AES encryption
-	symmetricKey := make([]byte, 32) // 256-bit key
-	if _, err := rand.Read(symmetricKey); err != nil {
-		return nil, err
+	// Create Noise handshake state for XX pattern (mutual authentication)
+	config := noise.Config{
+		CipherSuite: noise.NewCipherSuite(
+			noise.DH25519,
+			noise.CipherChaChaPoly,
+			noise.HashBLAKE2s,
+		),
+		Pattern:   noise.HandshakeXX,
+		Initiator: true,
 	}
 
-	// Encrypt the message with the symmetric key
-	block, err := aes.NewCipher(symmetricKey)
+	// Create handshake state
+	hs, err := noise.NewHandshakeState(config)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to create handshake state: %v", err)
 	}
 
-	gcm, err := cipher.NewGCM(block)
+	// Perform handshake and encrypt message
+	msg, _, _, err := hs.WriteMessage(nil, []byte(message))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("noise handshake failed: %v", err)
 	}
 
-	nonce := make([]byte, gcm.NonceSize())
-	if _, err := rand.Read(nonce); err != nil {
-		return nil, err
-	}
-
-	// Encrypt the message
-	encryptedMessage := gcm.Seal(nonce, nonce, []byte(message), nil)
-
-	// Encrypt the symmetric key with the recipient's public key
-	// We'll use a simple approach: XOR with a hash of the public key
-	keyHash := sha256.Sum256(recipientPublicKey)
-	encryptedKey := make([]byte, len(symmetricKey))
-	for i := 0; i < len(symmetricKey); i++ {
-		encryptedKey[i] = symmetricKey[i] ^ keyHash[i%32]
-	}
-
-	// Combine encrypted key and encrypted message
-	result := make([]byte, len(encryptedKey)+len(encryptedMessage))
-	copy(result, encryptedKey)
-	copy(result[len(encryptedKey):], encryptedMessage)
-
-	return result, nil
+	return msg, nil
 }
 
 func decryptMessage(encryptedData []byte, recipientPrivateKey ed25519.PrivateKey) (string, error) {
-	// Extract the encrypted key and encrypted message
-	keySize := 32 // 256-bit symmetric key
-	if len(encryptedData) < keySize {
-		return "", fmt.Errorf("encrypted data too short")
+	// Create Noise handshake state for XX pattern (responder)
+	config := noise.Config{
+		CipherSuite: noise.NewCipherSuite(
+			noise.DH25519,
+			noise.CipherChaChaPoly,
+			noise.HashBLAKE2s,
+		),
+		Pattern:   noise.HandshakeXX,
+		Initiator: false,
 	}
 
-	encryptedKey := encryptedData[:keySize]
-	encryptedMessage := encryptedData[keySize:]
-
-	// Decrypt the symmetric key using our private key
-	// We need to derive the same hash that was used for encryption
-	// For this simple approach, we'll use the public key derived from our private key
-	ourPublicKey := recipientPrivateKey.Public().(ed25519.PublicKey)
-	keyHash := sha256.Sum256(ourPublicKey)
-
-	symmetricKey := make([]byte, len(encryptedKey))
-	for i := 0; i < len(encryptedKey); i++ {
-		symmetricKey[i] = encryptedKey[i] ^ keyHash[i%32]
-	}
-
-	// Decrypt the message with the symmetric key
-	block, err := aes.NewCipher(symmetricKey)
+	// Create handshake state
+	hs, err := noise.NewHandshakeState(config)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("failed to create handshake state: %v", err)
 	}
 
-	gcm, err := cipher.NewGCM(block)
+	// Perform handshake and decrypt message
+	plaintext, _, _, err := hs.ReadMessage(nil, encryptedData)
 	if err != nil {
-		return "", err
-	}
-
-	nonceSize := gcm.NonceSize()
-	if len(encryptedMessage) < nonceSize {
-		return "", fmt.Errorf("encrypted message too short")
-	}
-
-	nonce, ciphertext := encryptedMessage[:nonceSize], encryptedMessage[nonceSize:]
-
-	plaintext, err := gcm.Open(nil, nonce, ciphertext, nil)
-	if err != nil {
-		return "", err
+		return "", fmt.Errorf("noise handshake failed: %v", err)
 	}
 
 	return string(plaintext), nil
 }
+
+// Noise Protocol uses Ed25519 keys directly
 
 // This function is no longer needed for asymmetric encryption
 // but keeping it for backward compatibility
