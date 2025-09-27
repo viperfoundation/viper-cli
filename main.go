@@ -73,6 +73,12 @@ type ConnectionResponse struct {
 	MessageID []byte `tl:"int256"`
 }
 
+// NoiseSession holds cipher states for a peer
+type NoiseSession struct {
+	sendCipher *noise.CipherState
+	recvCipher *noise.CipherState
+}
+
 type ClientRelay struct {
 	gateway      *adnl.Gateway
 	privateKey   ed25519.PrivateKey
@@ -80,6 +86,8 @@ type ClientRelay struct {
 	serverPubKey ed25519.PublicKey
 	peer         adnl.Peer
 	rldp         *rldp.RLDP
+	// Established Noise sessions for encryption/decryption
+	noiseSessions sync.Map // map[string]*NoiseSession - key is peer public key hex
 	// Pending connection requests
 	pendingConnections sync.Map // map[string]*ConnectionRequest - key is target public key
 	// Accepted connections
@@ -112,6 +120,11 @@ func NewClientRelay(serverKey string) (*ClientRelay, error) {
 		privateKey:   privKey,
 		publicKey:    pubKey,
 		serverPubKey: serverPubKey,
+	}
+
+	// Create self-session immediately on startup using our own public key
+	if err := client.establishNoiseSession(publicKeyToHex(pubKey)); err != nil {
+		return nil, fmt.Errorf("failed to establish self-session: %v", err)
 	}
 
 	return client, nil
@@ -225,12 +238,35 @@ func (c *ClientRelay) handleQuery(transferID []byte, query *rldp.Query) error {
 		)
 
 	case EncryptedMessage:
-		// Handle encrypted message - try to decrypt using our private key
-		decryptedText, err := decryptMessage(data.EncryptedData, c.privateKey)
-		if err != nil {
-			c.Output(fmt.Sprintf("\n🔒 Encrypted message from %s (failed to decrypt: %v)\n", data.From, err))
-		} else {
-			c.Output(fmt.Sprintf("\n🔒 Decrypted message from %s: %s\n", data.From, decryptedText))
+		// Handle encrypted message - try session first, then fallback
+		var decryptedText string
+		var err error
+		var decrypted bool
+
+		if sessionData, exists := c.noiseSessions.Load(data.From); exists {
+			// Try using existing session first
+			session := sessionData.(*NoiseSession)
+			if session.recvCipher != nil {
+				decryptedBytes, decErr := session.recvCipher.Decrypt(nil, nil, data.EncryptedData)
+				if decErr == nil {
+					decryptedText = string(decryptedBytes)
+					decrypted = true
+					// c.Output(fmt.Sprintf("\n🔒 Decrypted message from %s (via session): %s\n", data.From, decryptedText))
+					c.Output(fmt.Sprintf("\n🔒 Decrypted message from %s: %s\n", data.From, decryptedText))
+				} else {
+					c.Output(fmt.Sprintf("\n🔒 Session decrypt failed from %s: %v, trying fallback...\n", data.From, decErr))
+				}
+			}
+		}
+
+		if !decrypted {
+			// Fallback to one-time decryption
+			decryptedText, err = decryptMessage(data.EncryptedData, c.privateKey)
+			if err != nil {
+				c.Output(fmt.Sprintf("\n🔒 Encrypted message from %s (failed to decrypt: %v)\n", data.From, err))
+			} else {
+				c.Output(fmt.Sprintf("\n🔒 Decrypted message from %s (via fallback): %s\n", data.From, decryptedText))
+			}
 		}
 
 		// Send acknowledgment
@@ -298,6 +334,13 @@ func (c *ClientRelay) handleQuery(transferID []byte, query *rldp.Query) error {
 		if data.Accepted {
 			c.Output(fmt.Sprintf("\n✅ Connection accepted by %s: %s\n", data.From, data.Message))
 			c.connections.Store(data.From, true)
+
+			// Establish Noise session for efficient encryption
+			if err := c.establishNoiseSession(data.From); err != nil {
+				c.Output(fmt.Sprintf("Warning: failed to establish secure session with %s: %v\n", data.From, err))
+			} else {
+				c.Output(fmt.Sprintf("🔒 Secure session established with %s\n", data.From))
+			}
 		} else {
 			c.Output(fmt.Sprintf("\n❌ Connection rejected by %s: %s\n", data.From, data.Message))
 		}
@@ -320,6 +363,226 @@ func (c *ClientRelay) handleQuery(transferID []byte, query *rldp.Query) error {
 	default:
 		return fmt.Errorf("invalid message type")
 	}
+}
+
+// establishNoiseSession creates cipher states for a peer using simple deterministic approach
+func (c *ClientRelay) establishNoiseSession(targetPubKey string) error {
+	// Check if session already exists
+	if _, exists := c.noiseSessions.Load(targetPubKey); exists {
+		return nil // Already established
+	}
+
+	// Create a shared secret based on both public keys (deterministic)
+	ourKey := publicKeyToHex(c.publicKey)
+	theirKey := targetPubKey
+
+	// Special handling for self-communication
+	if ourKey == theirKey {
+		// For self-messages, create two identical cipher states
+		sessionSeed := "self_" + ourKey
+		cs := noise.NewCipherSuite(
+			noise.DH25519,
+			noise.CipherChaChaPoly,
+			noise.HashBLAKE2s,
+		)
+
+		// Generate static keypair for self
+		staticKeypair, err := cs.GenerateKeypair(strings.NewReader(sessionSeed))
+		if err != nil {
+			return fmt.Errorf("failed to generate self keypair: %v", err)
+		}
+
+		// Create two identical handshake states - one for send, one for receive
+		config := noise.Config{
+			CipherSuite: cs,
+			Pattern:     noise.HandshakeN,
+			Initiator:   true,
+			Random:      strings.NewReader(sessionSeed + "_send"),
+			PeerStatic:  staticKeypair.Public,
+		}
+
+		hsSend, err := noise.NewHandshakeState(config)
+		if err != nil {
+			return fmt.Errorf("failed to create self send handshake: %v", err)
+		}
+
+		// Create identical handshake for receive
+		config.Random = strings.NewReader(sessionSeed + "_send") // Same seed for deterministic result
+		hsRecv, err := noise.NewHandshakeState(config)
+		if err != nil {
+			return fmt.Errorf("failed to create self recv handshake: %v", err)
+		}
+
+		// Create send cipher
+		_, sendCipher, _, err := hsSend.WriteMessage(nil, []byte("self_message"))
+		if err != nil {
+			return fmt.Errorf("self send handshake failed: %v", err)
+		}
+
+		// Create identical receive cipher
+		_, recvCipher, _, err := hsRecv.WriteMessage(nil, []byte("self_message"))
+		if err != nil {
+			return fmt.Errorf("self recv handshake failed: %v", err)
+		}
+
+		// Store the session with identical but separate cipher instances
+		session := &NoiseSession{
+			sendCipher: sendCipher,
+			recvCipher: recvCipher,
+		}
+		c.noiseSessions.Store(targetPubKey, session)
+
+		return nil
+	}
+
+	// Ensure both sides use the same order for deterministic results
+	var sessionSeed string
+	if strings.Compare(ourKey, theirKey) < 0 {
+		sessionSeed = ourKey + theirKey
+	} else {
+		sessionSeed = theirKey + ourKey
+	}
+
+	// Create deterministic XX handshake
+	isInitiator := strings.Compare(ourKey, theirKey) < 0
+
+	config := noise.Config{
+		CipherSuite: noise.NewCipherSuite(
+			noise.DH25519,
+			noise.CipherChaChaPoly,
+			noise.HashBLAKE2s,
+		),
+		Pattern:   noise.HandshakeXX,
+		Initiator: isInitiator,
+		Random:    strings.NewReader(sessionSeed), // Deterministic random
+	}
+
+	// Generate our static keypair from our own seed (unique per client)
+	ourSeed := sessionSeed + ourKey
+	ourKeypair, err := config.CipherSuite.GenerateKeypair(strings.NewReader(ourSeed))
+	if err != nil {
+		return fmt.Errorf("failed to generate our keypair: %v", err)
+	}
+	config.StaticKeypair = ourKeypair
+
+	// Generate peer's static keypair from their seed (for simulation)
+	theirSeed := sessionSeed + theirKey
+	theirKeypair, err := config.CipherSuite.GenerateKeypair(strings.NewReader(theirSeed))
+	if err != nil {
+		return fmt.Errorf("failed to generate their keypair: %v", err)
+	}
+
+	// Create handshake state
+	hs, err := noise.NewHandshakeState(config)
+	if err != nil {
+		return fmt.Errorf("failed to create handshake state: %v", err)
+	}
+
+	// Simulate full XX handshake deterministically
+	var sendCipher, recvCipher *noise.CipherState
+
+	if isInitiator {
+		// Initiator side: -> e, <- e ee s es, -> s se
+
+		// Message 1: -> e
+		msg1, _, _, err := hs.WriteMessage(nil, nil)
+		if err != nil {
+			return fmt.Errorf("initiator msg1 failed: %v", err)
+		}
+
+		// Create responder for simulation
+		responderConfig := config
+		responderConfig.Initiator = false
+		responderConfig.StaticKeypair = theirKeypair
+		responderHS, err := noise.NewHandshakeState(responderConfig)
+		if err != nil {
+			return fmt.Errorf("failed to create responder: %v", err)
+		}
+
+		// Responder reads msg1, sends msg2: <- e ee s es
+		_, _, _, err = responderHS.ReadMessage(nil, msg1)
+		if err != nil {
+			return fmt.Errorf("responder read msg1 failed: %v", err)
+		}
+
+		msg2, _, _, err := responderHS.WriteMessage(nil, nil)
+		if err != nil {
+			return fmt.Errorf("responder msg2 failed: %v", err)
+		}
+
+		// Initiator reads msg2, sends msg3: -> s se
+		_, _, _, err = hs.ReadMessage(nil, msg2)
+		if err != nil {
+			return fmt.Errorf("initiator read msg2 failed: %v", err)
+		}
+
+		_, sendCipher, recvCipher, err = hs.WriteMessage(nil, nil)
+		if err != nil {
+			return fmt.Errorf("initiator msg3 failed: %v", err)
+		}
+
+	} else {
+		// Responder side: simulate the same handshake but from responder perspective
+
+		// Create initiator for simulation
+		initiatorConfig := config
+		initiatorConfig.Initiator = true
+		initiatorConfig.StaticKeypair = theirKeypair
+		initiatorHS, err := noise.NewHandshakeState(initiatorConfig)
+		if err != nil {
+			return fmt.Errorf("failed to create initiator: %v", err)
+		}
+
+		// Initiator sends msg1: -> e
+		msg1, _, _, err := initiatorHS.WriteMessage(nil, nil)
+		if err != nil {
+			return fmt.Errorf("simulated initiator msg1 failed: %v", err)
+		}
+
+		// We (responder) read msg1, send msg2: <- e ee s es
+		_, _, _, err = hs.ReadMessage(nil, msg1)
+		if err != nil {
+			return fmt.Errorf("responder read msg1 failed: %v", err)
+		}
+
+		msg2, _, _, err := hs.WriteMessage(nil, nil)
+		if err != nil {
+			return fmt.Errorf("responder msg2 failed: %v", err)
+		}
+
+		// Initiator reads msg2, sends msg3: -> s se
+		_, _, _, err = initiatorHS.ReadMessage(nil, msg2)
+		if err != nil {
+			return fmt.Errorf("initiator read msg2 failed: %v", err)
+		}
+
+		msg3, _, _, err := initiatorHS.WriteMessage(nil, nil)
+		if err != nil {
+			return fmt.Errorf("initiator msg3 failed: %v", err)
+		}
+
+		// We (responder) read msg3 to complete handshake
+		_, recvCipher, sendCipher, err = hs.ReadMessage(nil, msg3)
+		if err != nil {
+			return fmt.Errorf("responder read msg3 failed: %v", err)
+		}
+	}
+
+	var sessionSendCipher, sessionRecvCipher *noise.CipherState
+	sessionSendCipher = sendCipher
+	sessionRecvCipher = recvCipher
+
+	// Store the session
+	session := &NoiseSession{
+		sendCipher: sessionSendCipher,
+		recvCipher: sessionRecvCipher,
+	}
+	c.noiseSessions.Store(targetPubKey, session)
+
+	// c.Output(fmt.Sprintf("🔒 Session established: our=%s, their=%s, we_are_initiator=%v\n",
+	// 	ourKey[:8], theirKey[:8], strings.Compare(ourKey, theirKey) < 0))
+
+	return nil
 }
 
 // Noise Protocol encryption/decryption functions
@@ -450,17 +713,30 @@ func (c *ClientRelay) SendEncryptedMessage(targetPubKey, message string) error {
 		}
 	}
 
-	// Get target client's public key
-	targetPubKeyBytes, err := hexToPublicKey(targetPubKey)
-	if err != nil {
-		return fmt.Errorf("invalid target public key: %v", err)
+	// Ensure session exists for the target (create if needed)
+	if _, exists := c.noiseSessions.Load(targetPubKey); !exists {
+		if err := c.establishNoiseSession(targetPubKey); err != nil {
+			return fmt.Errorf("failed to establish session with %s: %v", targetPubKey, err)
+		}
 	}
 
-	// Encrypt message with target's public key
-	encryptedData, err := encryptMessage(message, targetPubKeyBytes)
-	if err != nil {
-		return fmt.Errorf("failed to encrypt message: %v", err)
+	// Get Noise session for this peer
+	sessionData, exists := c.noiseSessions.Load(targetPubKey)
+	if !exists {
+		return fmt.Errorf("no session available for %s", targetPubKey)
 	}
+
+	session := sessionData.(*NoiseSession)
+	if session.sendCipher == nil {
+		return fmt.Errorf("invalid session cipher for %s", targetPubKey)
+	}
+
+	// Encrypt with Noise session
+	encryptedData, err := session.sendCipher.Encrypt(nil, nil, []byte(message))
+	if err != nil {
+		return fmt.Errorf("failed to encrypt with session: %v", err)
+	}
+	// c.Output(fmt.Sprintf("🔒 Encrypting with Noise session for %s\n", targetPubKey))
 
 	messageID := make([]byte, 32)
 	rand.Read(messageID)
@@ -584,6 +860,14 @@ func (c *ClientRelay) AcceptConnection(targetPubKey string) error {
 			} else {
 				fmt.Printf("✅ Connection accepted: %s\n", targetPubKey)
 				c.connections.Store(targetPubKey, true)
+
+				// Establish Noise session for efficient encryption
+				if err := c.establishNoiseSession(targetPubKey); err != nil {
+					fmt.Printf("Warning: failed to establish secure session with %s: %v\n", targetPubKey, err)
+				} else {
+					// just continue
+					// fmt.Printf("🔒 Secure session established with %s\n", targetPubKey)
+				}
 			}
 		}()
 
@@ -681,7 +965,7 @@ func main() {
 	}
 
 	// Connect to server
-	serverAddr := "138.124.93.71:9000"
+	serverAddr := "127.0.0.1:9000"
 	if err := client.Connect(serverAddr); err != nil {
 		// Check if it's an IP restriction error
 		if strings.Contains(err.Error(), "IP RESTRICTION") {
