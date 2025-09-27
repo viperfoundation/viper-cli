@@ -480,7 +480,11 @@ func (c *ClientRelay) SendEncryptedMessage(targetPubKey, message string) error {
 		if err != nil {
 			c.Output(fmt.Sprintf("⚠️ Failed to send encrypted message: %v\n", err))
 		} else if response.Success {
-			c.Output(fmt.Sprintf("✅ %s\n", response.Message))
+			// For self-messages, add delay to avoid race condition
+			if targetPubKey == publicKeyToHex(c.publicKey) {
+				time.Sleep(100 * time.Millisecond) // Small delay for self-messages
+			}
+			c.Output(response.Message)
 		} else {
 			c.Output(fmt.Sprintf("❌ %s\n", response.Message))
 		}
@@ -681,7 +685,7 @@ func main() {
 	}
 
 	// Connect to server
-	serverAddr := "138.124.93.71:9000"
+	serverAddr := "127.0.0.1:9000"
 	if err := client.Connect(serverAddr); err != nil {
 		// Check if it's an IP restriction error
 		if strings.Contains(err.Error(), "IP RESTRICTION") {
