@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/json"
 	"fmt"
 	"log"
 	"os"
@@ -16,7 +17,10 @@ import (
 
 	"github.com/flynn/noise"
 	"github.com/xssnick/tonutils-go/adnl"
+	"github.com/xssnick/tonutils-go/adnl/dht"
+	"github.com/xssnick/tonutils-go/adnl/keys"
 	"github.com/xssnick/tonutils-go/adnl/rldp"
+	"github.com/xssnick/tonutils-go/liteclient"
 	"github.com/xssnick/tonutils-go/tl"
 )
 
@@ -323,6 +327,7 @@ func (c *ClientRelay) handleQuery(transferID []byte, query *rldp.Query) error {
 }
 
 // Noise Protocol encryption/decryption functions
+// Noise Protocol uses Ed25519 keys directly
 func encryptMessage(message string, recipientPublicKey ed25519.PublicKey) ([]byte, error) {
 	// Create Noise handshake state for XX pattern (mutual authentication)
 	config := noise.Config{
@@ -377,14 +382,81 @@ func decryptMessage(encryptedData []byte, recipientPrivateKey ed25519.PrivateKey
 	return string(plaintext), nil
 }
 
-// Noise Protocol uses Ed25519 keys directly
+// findServerAddress searches for relay server address in DHT
+func findServerAddress(serverPubKeyHex string) (string, ed25519.PublicKey, error) {
+	// Decode server's public key
+	var serverPubKey ed25519.PublicKey = make([]byte, ed25519.PublicKeySize)
+	_, err := fmt.Sscanf(serverPubKeyHex, "%x", &serverPubKey)
+	if err != nil {
+		return "", nil, fmt.Errorf("error decoding server key: %v", err)
+	}
 
-// This function is no longer needed for asymmetric encryption
-// but keeping it for backward compatibility
-func generateSharedKey(privateKey ed25519.PrivateKey, publicKey ed25519.PublicKey) []byte {
-	// This function is deprecated - we now use asymmetric encryption
-	// Return empty key to indicate this should not be used
-	return nil
+	// Create temporary gateway for DHT
+	_, tempPrivKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return "", nil, fmt.Errorf("error generating temp key: %v", err)
+	}
+
+	tempGateway := adnl.NewGateway(tempPrivKey)
+	if err := tempGateway.StartClient(); err != nil {
+		return "", nil, fmt.Errorf("error starting temp gateway: %v", err)
+	}
+	defer tempGateway.Close()
+
+	// Initialize DHT client
+	dhtClient, err := initializeDHTClient(tempGateway)
+	if err != nil {
+		return "", nil, fmt.Errorf("failed to initialize DHT: %v", err)
+	}
+
+	// Get key ID from public key for v1.15.0
+	keyID, err := tl.Hash(keys.PublicKeyED25519{Key: serverPubKey})
+	if err != nil {
+		return "", nil, fmt.Errorf("error creating key ID: %v", err)
+	}
+
+	log.Printf("🔍 Looking for relay server with ID: %x", keyID)
+
+	// Search address in DHT with retries
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	for i := 0; i < 3; i++ {
+		addrList, pubKey, err := dhtClient.FindAddresses(ctx, keyID)
+		if err == nil && len(addrList.Addresses) > 0 {
+			addr := addrList.Addresses[0]
+			serverAddr := fmt.Sprintf("%s:%d", addr.IP.String(), addr.Port)
+			log.Printf("✅ Found relay server at: %s", serverAddr)
+			return serverAddr, pubKey, nil
+		}
+		log.Printf("⚠️ DHT search attempt %d failed: %v", i+1, err)
+		time.Sleep(2 * time.Second)
+	}
+
+	return "", nil, fmt.Errorf("relay server address not found in DHT after all attempts")
+}
+
+// initializeDHTClient initializes DHT client with config.json
+func initializeDHTClient(gateway *adnl.Gateway) (*dht.Client, error) {
+	// Read global config
+	content, err := os.ReadFile("config.json")
+	if err != nil {
+		return nil, fmt.Errorf("error reading config.json: %v", err)
+	}
+
+	// Parse JSON into GlobalConfig struct
+	var globalConfig liteclient.GlobalConfig
+	if err := json.Unmarshal(content, &globalConfig); err != nil {
+		return nil, fmt.Errorf("error parsing config.json: %v", err)
+	}
+
+	// Create DHT client with configuration
+	dhtClient, err := dht.NewClientFromConfig(gateway, &globalConfig)
+	if err != nil {
+		return nil, fmt.Errorf("error creating DHT client: %v", err)
+	}
+
+	return dhtClient, nil
 }
 
 // Helper functions
@@ -684,8 +756,16 @@ func main() {
 		log.Fatal("Failed to create client:", err)
 	}
 
+	// Find server address via DHT or use fallback
+	log.Printf("🔍 Searching for relay server in DHT...")
+	serverAddr, _, err := findServerAddress(serverKey)
+	if err != nil {
+		log.Printf("⚠️ DHT search failed: %v", err)
+		log.Printf("📡 Using fallback address: 127.0.0.1:9000")
+		serverAddr = "127.0.0.1:9000"
+	}
+
 	// Connect to server
-	serverAddr := "127.0.0.1:9000"
 	if err := client.Connect(serverAddr); err != nil {
 		// Check if it's an IP restriction error
 		if strings.Contains(err.Error(), "IP RESTRICTION") {
