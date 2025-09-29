@@ -556,7 +556,7 @@ func (c *ClientRelay) SendEncryptedMessage(targetPubKey, message string) error {
 			if targetPubKey == publicKeyToHex(c.publicKey) {
 				time.Sleep(100 * time.Millisecond) // Small delay for self-messages
 			}
-			c.Output(response.Message)
+			c.Output(fmt.Sprintf("✅ %s\n", response.Message))
 		} else {
 			c.Output(fmt.Sprintf("❌ %s\n", response.Message))
 		}
