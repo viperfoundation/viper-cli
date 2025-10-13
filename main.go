@@ -15,7 +15,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/flynn/noise"
 	"github.com/xssnick/tonutils-go/adnl"
 	"github.com/xssnick/tonutils-go/adnl/dht"
 	"github.com/xssnick/tonutils-go/adnl/keys"
@@ -40,22 +39,6 @@ type ChatMessage struct {
 type ChatResponse struct {
 	Success   bool   `tl:"bool"`
 	Message   string `tl:"string"`
-	MessageID []byte `tl:"int256"`
-}
-
-// Encrypted message structure for relay
-type EncryptedMessage struct {
-	From          string `tl:"string"`
-	To            string `tl:"string"`
-	EncryptedData []byte `tl:"bytes"`
-	MessageID     []byte `tl:"int256"`
-}
-
-// Message encryption key exchange
-type KeyExchange struct {
-	From      string `tl:"string"`
-	To        string `tl:"string"`
-	PublicKey []byte `tl:"bytes"`
 	MessageID []byte `tl:"int256"`
 }
 
@@ -132,8 +115,6 @@ func (c *ClientRelay) Connect(serverAddr string) error {
 	// Register TL structures first
 	tl.Register(ChatMessage{}, "chat.message from:string to:string content:string timestamp:long message_id:int256 = chat.Message")
 	tl.Register(ChatResponse{}, "chat.response success:bool message:string message_id:int256 = chat.Response")
-	tl.Register(EncryptedMessage{}, "chat.encrypted from:string to:string encrypted_data:bytes message_id:int256 = chat.Encrypted")
-	tl.Register(KeyExchange{}, "chat.key_exchange from:string to:string public_key:bytes message_id:int256 = chat.KeyExchange")
 	tl.Register(ConnectionRequest{}, "chat.connection_request from:string to:string public_key:bytes signature:bytes message_id:int256 = chat.ConnectionRequest")
 	tl.Register(ConnectionResponse{}, "chat.connection_response from:string to:string accepted:bool message:string message_id:int256 = chat.ConnectionResponse")
 
@@ -228,50 +209,6 @@ func (c *ClientRelay) handleQuery(transferID []byte, query *rldp.Query) error {
 			response,
 		)
 
-	case EncryptedMessage:
-		// Handle encrypted message - try to decrypt using our private key
-		decryptedText, err := decryptMessage(data.EncryptedData, c.privateKey)
-		if err != nil {
-			c.Output(fmt.Sprintf("\n🔒 Encrypted message from %s (failed to decrypt: %v)\n", data.From, err))
-		} else {
-			c.Output(fmt.Sprintf("\n🔒 Decrypted message from %s: %s\n", data.From, decryptedText))
-		}
-
-		// Send acknowledgment
-		response := ChatResponse{
-			Success:   true,
-			Message:   "Encrypted message received",
-			MessageID: data.MessageID,
-		}
-		return c.rldp.SendAnswer(
-			context.Background(),
-			query.MaxAnswerSize,
-			query.Timeout,
-			query.ID,
-			transferID,
-			response,
-		)
-
-	// seems unused, added between iterations
-	case KeyExchange:
-		// Handle key exchange
-		c.Output(fmt.Sprintf("\n🔑 Key exchange from %s\n", data.From))
-
-		// Send acknowledgment
-		response := ChatResponse{
-			Success:   true,
-			Message:   "Key exchange received",
-			MessageID: data.MessageID,
-		}
-		return c.rldp.SendAnswer(
-			context.Background(),
-			query.MaxAnswerSize,
-			query.Timeout,
-			query.ID,
-			transferID,
-			response,
-		)
-
 	case ConnectionRequest:
 		// Handle connection request - store for manual approval
 		c.Output(fmt.Sprintf("\n🔗 Connection request from %s\n", data.From))
@@ -324,62 +261,6 @@ func (c *ClientRelay) handleQuery(transferID []byte, query *rldp.Query) error {
 	default:
 		return fmt.Errorf("invalid message type")
 	}
-}
-
-// Noise Protocol encryption/decryption functions
-// Noise Protocol uses Ed25519 keys directly
-func encryptMessage(message string, recipientPublicKey ed25519.PublicKey) ([]byte, error) {
-	// Create Noise handshake state for XX pattern (mutual authentication)
-	config := noise.Config{
-		CipherSuite: noise.NewCipherSuite(
-			noise.DH25519,
-			noise.CipherChaChaPoly,
-			noise.HashBLAKE2s,
-		),
-		Pattern:   noise.HandshakeXX,
-		Initiator: true,
-	}
-
-	// Create handshake state
-	hs, err := noise.NewHandshakeState(config)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create handshake state: %v", err)
-	}
-
-	// Perform handshake and encrypt message
-	msg, _, _, err := hs.WriteMessage(nil, []byte(message))
-	if err != nil {
-		return nil, fmt.Errorf("noise handshake failed: %v", err)
-	}
-
-	return msg, nil
-}
-
-func decryptMessage(encryptedData []byte, recipientPrivateKey ed25519.PrivateKey) (string, error) {
-	// Create Noise handshake state for XX pattern (responder)
-	config := noise.Config{
-		CipherSuite: noise.NewCipherSuite(
-			noise.DH25519,
-			noise.CipherChaChaPoly,
-			noise.HashBLAKE2s,
-		),
-		Pattern:   noise.HandshakeXX,
-		Initiator: false,
-	}
-
-	// Create handshake state
-	hs, err := noise.NewHandshakeState(config)
-	if err != nil {
-		return "", fmt.Errorf("failed to create handshake state: %v", err)
-	}
-
-	// Perform handshake and decrypt message
-	plaintext, _, _, err := hs.ReadMessage(nil, encryptedData)
-	if err != nil {
-		return "", fmt.Errorf("noise handshake failed: %v", err)
-	}
-
-	return string(plaintext), nil
 }
 
 // findServerAddress searches for relay server address in DHT
@@ -508,57 +389,6 @@ func (c *ClientRelay) SendMessage(targetPubKey, message string) error {
 			fmt.Printf("✅ %s\n", response.Message)
 		} else {
 			fmt.Printf("❌ %s\n", response.Message)
-		}
-	}()
-
-	return nil
-}
-
-func (c *ClientRelay) SendEncryptedMessage(targetPubKey, message string) error {
-	// Allow sending to self, but require connection for others
-	if targetPubKey != publicKeyToHex(c.publicKey) {
-		if _, exists := c.connections.Load(targetPubKey); !exists {
-			return fmt.Errorf("no accepted connection to %s. Use /connect first", targetPubKey)
-		}
-	}
-
-	// Get target client's public key
-	targetPubKeyBytes, err := hexToPublicKey(targetPubKey)
-	if err != nil {
-		return fmt.Errorf("invalid target public key: %v", err)
-	}
-
-	// Encrypt message with target's public key
-	encryptedData, err := encryptMessage(message, targetPubKeyBytes)
-	if err != nil {
-		return fmt.Errorf("failed to encrypt message: %v", err)
-	}
-
-	messageID := make([]byte, 32)
-	rand.Read(messageID)
-	encMsg := EncryptedMessage{
-		From:          publicKeyToHex(c.publicKey),
-		To:            targetPubKey,
-		EncryptedData: encryptedData,
-		MessageID:     messageID,
-	}
-
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		var response ChatResponse
-		err := c.rldp.DoQuery(ctx, 1024, encMsg, &response)
-		cancel()
-
-		if err != nil {
-			c.Output(fmt.Sprintf("⚠️ Failed to send encrypted message: %v\n", err))
-		} else if response.Success {
-			// For self-messages, add delay to avoid race condition
-			if targetPubKey == publicKeyToHex(c.publicKey) {
-				time.Sleep(100 * time.Millisecond) // Small delay for self-messages
-			}
-			c.Output(fmt.Sprintf("✅ %s\n", response.Message))
-		} else {
-			c.Output(fmt.Sprintf("❌ %s\n", response.Message))
 		}
 	}()
 
@@ -815,7 +645,7 @@ func main() {
 	fmt.Println("\n=== Relay Chat ===")
 	fmt.Println("Commands:")
 	fmt.Println("/online - list connected clients")
-	fmt.Println("/msg <public_key> <text> - send encrypted message to specific client")
+	fmt.Println("/msg <public_key> <text> - send message to specific client")
 	fmt.Println("/connect <public_key> - request connection to another client")
 	fmt.Println("/accept <public_key> - accept connection request")
 	fmt.Println("/reject <public_key> - reject connection request")
@@ -842,7 +672,7 @@ func main() {
 			}
 			targetPubKey := parts[1]
 			messageText := parts[2]
-			if err := client.SendEncryptedMessage(targetPubKey, messageText); err != nil {
+			if err := client.SendMessage(targetPubKey, messageText); err != nil {
 				fmt.Printf("⚠️ %v\n", err)
 			}
 		} else if strings.HasPrefix(input, "/connect ") {
