@@ -27,6 +27,10 @@ const (
 	keyFile = "relay_server_key.txt"
 )
 
+// Gateway ping management
+var gatewayPingTicker *time.Ticker
+var gatewayPingMutex sync.RWMutex
+
 // Chat structures for RLDP chat functionality
 type ChatMessage struct {
 	From      string `tl:"string"`
@@ -73,6 +77,106 @@ type ClientRelay struct {
 	connections sync.Map // map[string]bool - key is other client's public key
 	// Output synchronization
 	outputMutex sync.Mutex
+}
+
+// startGatewayPing starts periodic pinging of the gateway to maintain connection
+func (c *ClientRelay) startGatewayPing() {
+	gatewayPingMutex.Lock()
+	defer gatewayPingMutex.Unlock()
+
+	if gatewayPingTicker != nil {
+		// Already running
+		return
+	}
+
+	log.Printf("🏓 Starting gateway ping goroutine")
+
+	gatewayPingTicker = time.NewTicker(10 * time.Second) // Ping every 10 seconds
+
+	go func() {
+		defer func() {
+			gatewayPingMutex.Lock()
+			gatewayPingTicker = nil
+			gatewayPingMutex.Unlock()
+		}()
+
+		for range gatewayPingTicker.C {
+			if c == nil || c.peer == nil {
+				log.Printf("⚠️ Client is nil, stopping gateway ping")
+				return
+			}
+
+			// Ping the gateway to maintain connection
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_, err := c.peer.Ping(ctx)
+			cancel()
+
+			if err != nil {
+				log.Printf("⚠️ Gateway ping failed: %v", err)
+				log.Printf("🔄 Attempting to reconnect to gateway...")
+
+				// Reconnect to gateway
+				if c != nil && c.peer != nil {
+					// Stop current connection
+					c.peer.Close()
+
+					// Find server address using DHT
+					serverKey := publicKeyToHex(c.serverPubKey)
+					serverAddr, foundPubKey, err := findServerAddress(serverKey)
+					if err != nil {
+						log.Printf("❌ Failed to find server address via DHT: %v", err)
+						// Fallback to hardcoded address
+						serverAddr = "172.20.10.15:9000"
+						log.Printf("🔄 Using fallback address: %s", serverAddr)
+					} else {
+						log.Printf("✅ Found server via DHT: %s", serverAddr)
+						// Update server public key if found
+						if foundPubKey != nil {
+							c.serverPubKey = foundPubKey
+						}
+					}
+
+					// Reconnect to gateway
+					peer, err := c.gateway.RegisterClient(serverAddr, c.serverPubKey)
+					if err != nil {
+						log.Printf("❌ Failed to reconnect to gateway: %v", err)
+					} else {
+						log.Printf("✅ Successfully reconnected to gateway")
+
+						// Update peer and RLDP
+						c.peer = peer
+						c.rldp = rldp.NewClientV2(peer)
+
+						// Set up query handler for new connection
+						c.rldp.SetOnQuery(func(transferID []byte, query *rldp.Query) error {
+							return c.handleQuery(transferID, query)
+						})
+
+						// Re-register with server
+						if err := c.registerWithServer(); err != nil {
+							log.Printf("❌ Failed to re-register with server: %v", err)
+						} else {
+							log.Printf("✅ Successfully re-registered with server")
+						}
+					}
+				}
+			} else {
+				// log.Printf("🏓 Gateway ping successful")
+			}
+		}
+	}()
+}
+
+// stopGatewayPing stops the gateway ping
+func (c *ClientRelay) stopGatewayPing() {
+	gatewayPingMutex.Lock()
+	defer gatewayPingMutex.Unlock()
+
+	if gatewayPingTicker != nil {
+		gatewayPingTicker.Stop()
+		gatewayPingTicker = nil
+		log.Printf("🛑 Stopped gateway ping")
+	}
 }
 
 func NewClientRelay(serverKey string) (*ClientRelay, error) {
@@ -148,6 +252,42 @@ func (c *ClientRelay) Connect(serverAddr string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	var response ChatResponse
 	err = c.rldp.DoQuery(ctx, 1024, registerMsg, &response)
+	cancel()
+
+	if err != nil {
+		return fmt.Errorf("failed to register with relay server: %v", err)
+	}
+
+	// Check if registration was successful
+	if !response.Success {
+		// Check if it's an IP restriction error
+		if strings.Contains(response.Message, "IP address") && strings.Contains(response.Message, "already in use") {
+			return fmt.Errorf("❌ IP RESTRICTION: %s\n💡 Only one client per IP address is allowed", response.Message)
+		}
+		return fmt.Errorf("registration failed: %s", response.Message)
+	}
+
+	// Start gateway ping to maintain connection
+	c.startGatewayPing()
+
+	return nil
+}
+
+// registerWithServer registers the client with the relay server
+func (c *ClientRelay) registerWithServer() error {
+	messageID := make([]byte, 32)
+	rand.Read(messageID)
+	registerMsg := ChatMessage{
+		From:      publicKeyToHex(c.publicKey),
+		To:        "server",
+		Content:   "/register",
+		Timestamp: time.Now().Unix(),
+		MessageID: messageID,
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	var response ChatResponse
+	err := c.rldp.DoQuery(ctx, 1024, registerMsg, &response)
 	cancel()
 
 	if err != nil {
@@ -566,6 +706,9 @@ func (c *ClientRelay) Disconnect() error {
 	var response ChatResponse
 	c.rldp.DoQuery(ctx, 1024, disconnectMsg, &response)
 	cancel()
+
+	// Stop gateway ping
+	c.stopGatewayPing()
 
 	c.peer.Close()
 	return nil
