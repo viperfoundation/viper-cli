@@ -24,7 +24,9 @@ import (
 )
 
 const (
-	keyFile = "relay_server_key.txt"
+	keyFile           = "relay_server_key.txt"
+	clientKeyFile     = "client_key.txt"
+	clientPrivKeyFile = "client_private.key"
 )
 
 // Gateway ping management
@@ -179,11 +181,65 @@ func (c *ClientRelay) stopGatewayPing() {
 	}
 }
 
-func NewClientRelay(serverKey string) (*ClientRelay, error) {
-	// Generate client key
+// loadOrGenerateClientKeys loads existing client keys or generates new ones
+func loadOrGenerateClientKeys() (ed25519.PublicKey, ed25519.PrivateKey, error) {
+	// Try to load existing private key
+	if privKeyData, err := os.ReadFile(clientPrivKeyFile); err == nil {
+		// Parse hex-encoded private key
+		privKeyHex := strings.TrimSpace(string(privKeyData))
+		if len(privKeyHex) == 128 { // 64 bytes * 2 hex chars = 128 chars
+			privKeyBytes := make([]byte, ed25519.PrivateKeySize)
+			_, err := fmt.Sscanf(privKeyHex, "%x", &privKeyBytes)
+			if err == nil {
+				privKey := ed25519.PrivateKey(privKeyBytes)
+				pubKey := privKey.Public().(ed25519.PublicKey)
+				log.Printf("🔑 Loaded existing client keypair from files")
+				log.Printf("📋 Client public key: %x", pubKey)
+				return pubKey, privKey, nil
+			}
+		}
+	}
+
+	// Generate new keypair if loading failed
+	log.Printf("🔧 Generating new client keypair...")
 	pubKey, privKey, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
-		return nil, fmt.Errorf("error generating client keys: %v", err)
+		return nil, nil, fmt.Errorf("error generating client keys: %v", err)
+	}
+
+	// Save the new keys
+	if err := saveClientKeys(pubKey, privKey); err != nil {
+		log.Printf("⚠️ Warning: failed to save client keys: %v", err)
+	} else {
+		log.Printf("💾 Saved new client keypair to files")
+	}
+
+	log.Printf("📋 New client public key: %x", pubKey)
+	return pubKey, privKey, nil
+}
+
+// saveClientKeys saves both client public and private keys to files
+func saveClientKeys(pubKey ed25519.PublicKey, privKey ed25519.PrivateKey) error {
+	// Save public key (hex format)
+	pubKeyHex := fmt.Sprintf("%x", pubKey)
+	if err := os.WriteFile(clientKeyFile, []byte(pubKeyHex), 0644); err != nil {
+		return fmt.Errorf("failed to save client public key: %v", err)
+	}
+
+	// Save private key (hex format, secure permissions)
+	privKeyHex := fmt.Sprintf("%x", privKey)
+	if err := os.WriteFile(clientPrivKeyFile, []byte(privKeyHex), 0600); err != nil { // 0600 = read/write for owner only
+		return fmt.Errorf("failed to save client private key: %v", err)
+	}
+
+	return nil
+}
+
+func NewClientRelay(serverKey string) (*ClientRelay, error) {
+	// Load or generate client keys
+	pubKey, privKey, err := loadOrGenerateClientKeys()
+	if err != nil {
+		return nil, fmt.Errorf("failed to load or generate client keys: %v", err)
 	}
 
 	// Create ADNL gateway
@@ -691,6 +747,18 @@ func (c *ClientRelay) Ping() error {
 	return nil
 }
 
+func (c *ClientRelay) SaveKeys() error {
+	return saveClientKeys(c.publicKey, c.privateKey)
+}
+
+func (c *ClientRelay) LoadKey() (string, error) {
+	data, err := os.ReadFile(clientKeyFile)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(data)), nil
+}
+
 func (c *ClientRelay) Disconnect() error {
 	messageID := make([]byte, 32)
 	rand.Read(messageID)
@@ -751,6 +819,13 @@ func main() {
 			os.Exit(1)
 		}
 		log.Fatal("Failed to connect to server:", err)
+	}
+
+	// Save client keys after successful connection
+	if err := client.SaveKeys(); err != nil {
+		log.Printf("Warning: failed to save client keys: %v", err)
+	} else {
+		fmt.Printf("✅ Client keys saved to %s and %s\n", clientKeyFile, clientPrivKeyFile)
 	}
 
 	// Handle graceful shutdown
