@@ -557,11 +557,11 @@ func hexToPublicKey(hexStr string) (ed25519.PublicKey, error) {
 
 func (c *ClientRelay) SendMessage(targetPubKey, message string) error {
 	// Allow sending to self, but require connection for others
-	if targetPubKey != publicKeyToHex(c.publicKey) {
-		if _, exists := c.connections.Load(targetPubKey); !exists {
-			return fmt.Errorf("no accepted connection to %s. Use /connect first", targetPubKey)
-		}
-	}
+	// if targetPubKey != publicKeyToHex(c.publicKey) {
+	// 	if _, exists := c.connections.Load(targetPubKey); !exists {
+	// 		return fmt.Errorf("no accepted connection to %s. Use /connect first", targetPubKey)
+	// 	}
+	// }
 
 	messageID := make([]byte, 32)
 	rand.Read(messageID)
