@@ -8,6 +8,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -35,34 +36,7 @@ const (
 	keyFile           = "relay_server_key.txt"
 	clientKeyFile     = "client_key.txt"
 	clientPrivKeyFile = "client_private.key"
-	x25519KeysFile    = "x25519_keys.json"
 )
-
-// X25519Key represents a stored X25519 public key
-type X25519Key struct {
-	PeerPubKey   string `json:"peer_pub_key"`   // Peer's Ed25519 public key (hex)
-	X25519PubKey string `json:"x25519_pub_key"` // Peer's X25519 public key (hex)
-	Timestamp    int64  `json:"timestamp"`      // When key was stored
-}
-
-// X25519KeysStorage represents storage for X25519 keys
-type X25519KeysStorage struct {
-	Keys []X25519Key `json:"keys"`
-}
-
-// Get X25519 key request structure
-type GetX25519KeyRequest struct {
-	RequesterPubKey string `tl:"string"` // Who is requesting X25519 key
-	TargetPubKey    string `tl:"string"` // Target's Ed25519 public key
-	MessageID       []byte `tl:"int256"`
-}
-
-// Get X25519 key response structure
-type GetX25519KeyResponse struct {
-	Success      bool   `tl:"bool"`
-	X25519PubKey string `tl:"string"` // Target's X25519 public key (hex)
-	MessageID    []byte `tl:"int256"`
-}
 
 // Message history request structure
 type MessageHistoryRequest struct {
@@ -106,21 +80,19 @@ type StoredMessage struct {
 var gatewayPingTicker *time.Ticker
 var gatewayPingMutex sync.RWMutex
 
-// X25519 encryption functions (same as tonwhisper.go)
+// X25519 encryption functions (correct implementation from 2side.go)
 func deriveX25519FromEd25519(ed25519PrivKey ed25519.PrivateKey) ([32]byte, [32]byte) {
+	// Convert Ed25519 private key → X25519 private key (correct method from 2side.go)
+	h := sha512.Sum512(ed25519PrivKey.Seed())
+	h[0] &= 248
+	h[31] &= 127
+	h[31] |= 64
+
 	var x25519Priv [32]byte
-	var x25519Pub [32]byte
-
-	// Convert ed25519 private key to curve25519 (X25519)
-	hash := sha256.Sum256(ed25519PrivKey.Seed())
-	copy(x25519Priv[:], hash[:])
-
-	// Clamp the private key for X25519
-	x25519Priv[0] &= 248
-	x25519Priv[31] &= 127
-	x25519Priv[31] |= 64
+	copy(x25519Priv[:], h[:32])
 
 	// Generate X25519 public key from private key
+	var x25519Pub [32]byte
 	curve25519.ScalarBaseMult(&x25519Pub, &x25519Priv)
 
 	return x25519Priv, x25519Pub
@@ -205,112 +177,6 @@ func decryptMessage(x25519PrivKey [32]byte, peerX25519PubKey [32]byte, nonce, ci
 	return plaintext, nil
 }
 
-// loadX25519Keys loads X25519 keys from JSON file
-func (c *ClientRelay) loadX25519Keys() error {
-	data, err := os.ReadFile(x25519KeysFile)
-	if err != nil {
-		if os.IsNotExist(err) {
-			// File doesn't exist, start with empty keys
-			return nil
-		}
-		return err
-	}
-
-	var storage X25519KeysStorage
-	if err := json.Unmarshal(data, &storage); err != nil {
-		return err
-	}
-
-	// Load keys into memory
-	for _, key := range storage.Keys {
-		// Convert hex string to [32]byte
-		x25519KeyBytes, err := hex.DecodeString(key.X25519PubKey)
-		if err != nil {
-			log.Printf("⚠️ Failed to decode X25519 key for peer %s: %v", key.PeerPubKey, err)
-			continue
-		}
-
-		if len(x25519KeyBytes) == 32 {
-			var x25519Key [32]byte
-			copy(x25519Key[:], x25519KeyBytes)
-			c.peerX25519Keys.Store(key.PeerPubKey, x25519Key)
-			log.Printf("🔐 Loaded X25519 key for peer %s", key.PeerPubKey)
-		} else {
-			log.Printf("⚠️ Invalid X25519 key length for peer %s: %d", key.PeerPubKey, len(x25519KeyBytes))
-		}
-	}
-
-	log.Printf("🔐 Loaded %d X25519 keys from storage", len(storage.Keys))
-	return nil
-}
-
-// saveX25519Keys saves X25519 keys to JSON file
-func (c *ClientRelay) saveX25519Keys() error {
-	var storage X25519KeysStorage
-
-	// Collect all keys from memory
-	c.peerX25519Keys.Range(func(key, value interface{}) bool {
-		if peerPubKey, ok := key.(string); ok {
-			if x25519Key, ok := value.([32]byte); ok {
-				storage.Keys = append(storage.Keys, X25519Key{
-					PeerPubKey:   peerPubKey,
-					X25519PubKey: hex.EncodeToString(x25519Key[:]),
-					Timestamp:    time.Now().Unix(),
-				})
-			}
-		}
-		return true
-	})
-
-	data, err := json.MarshalIndent(storage, "", "  ")
-	if err != nil {
-		return err
-	}
-
-	return os.WriteFile(x25519KeysFile, data, 0644)
-}
-
-// storeX25519Key stores a single X25519 key for a peer
-func (c *ClientRelay) storeX25519Key(peerPubKey string, x25519PubKey [32]byte) error {
-	// Store in memory
-	c.peerX25519Keys.Store(peerPubKey, x25519PubKey)
-
-	// Save to file
-	return c.saveX25519Keys()
-}
-
-// GetX25519Key fetches X25519 key for a specific peer from relay server
-func (c *ClientRelay) GetX25519Key(targetPubKey string) (string, error) {
-	messageID := make([]byte, 32)
-	for i := range messageID {
-		messageID[i] = byte((i + 6) % 256)
-	}
-
-	getReq := GetX25519KeyRequest{
-		RequesterPubKey: publicKeyToHex(c.publicKey),
-		TargetPubKey:    targetPubKey,
-		MessageID:       messageID,
-	}
-
-	log.Printf("🔐 Requesting X25519 key for peer %s from relay server", targetPubKey)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	var response GetX25519KeyResponse
-	err := c.rldp.DoQuery(ctx, 1024, getReq, &response)
-	cancel()
-
-	if err != nil {
-		return "", fmt.Errorf("failed to get X25519 key: %v", err)
-	}
-
-	if !response.Success {
-		return "", fmt.Errorf("server returned error for X25519 key request")
-	}
-
-	log.Printf("🔐 Successfully fetched X25519 key for peer %s: %s", targetPubKey, response.X25519PubKey)
-	return response.X25519PubKey, nil
-}
-
 // tryDecryptMessage attempts to decrypt a message if it's encrypted
 func (c *ClientRelay) tryDecryptMessage(content string, senderPubKeyHex string) string {
 	// Check if message is encrypted (format: ENC|nonce_base64|ciphertext_base64)
@@ -337,54 +203,27 @@ func (c *ClientRelay) tryDecryptMessage(content string, senderPubKeyHex string) 
 		return content + " [⚠️ Failed to decode ciphertext]"
 	}
 
-	// Get sender's X25519 public key (prefer stored key from connection)
+	// Derive sender's X25519 public key from their Ed25519 public key
 	var senderX25519PubKey [32]byte
-	if storedKey, exists := c.peerX25519Keys.Load(senderPubKeyHex); exists {
-		// Use stored X25519 key from connection exchange
-		senderX25519PubKey = storedKey.([32]byte)
-		log.Printf("🔐 Using stored X25519 key for %s: %x", senderPubKeyHex, senderX25519PubKey)
-	} else if senderPubKeyHex == publicKeyToHex(c.publicKey) {
+	if senderPubKeyHex == publicKeyToHex(c.publicKey) {
 		// Message from self
 		senderX25519PubKey = c.x25519PublicKey
 		log.Printf("🔐 Message from self, using own X25519 key")
 	} else {
-		// Try to get X25519 key from relay server
-		log.Printf("🔐 No stored X25519 key for %s, requesting from relay", senderPubKeyHex)
-		x25519KeyHex, err := c.GetX25519Key(senderPubKeyHex)
-		if err == nil {
-			// Decode and store the key
-			x25519KeyBytes, err := hex.DecodeString(x25519KeyHex)
-			if err == nil && len(x25519KeyBytes) == 32 {
-				var x25519Key [32]byte
-				copy(x25519Key[:], x25519KeyBytes)
-				c.peerX25519Keys.Store(senderPubKeyHex, x25519Key)
-				senderX25519PubKey = x25519Key
-				log.Printf("🔐 Retrieved and stored X25519 key for %s: %s", senderPubKeyHex, x25519KeyHex)
-			} else {
-				log.Printf("⚠️ Failed to decode X25519 key from relay: %v", err)
-				// Fallback to converting ed25519 to X25519
-				senderEd25519PubKey, err := hexToPublicKey(senderPubKeyHex)
-				if err != nil {
-					return content + " [⚠️ Invalid sender public key]"
-				}
-				senderX25519PubKey, err = ed25519PublicKeyToX25519(senderEd25519PubKey)
-				if err != nil {
-					return content + fmt.Sprintf(" [⚠️ Failed to convert sender key: %v]", err)
-				}
-			}
-		} else {
-			log.Printf("⚠️ Failed to get X25519 key from relay: %v", err)
-			// Fallback to converting ed25519 to X25519
-			senderEd25519PubKey, err := hexToPublicKey(senderPubKeyHex)
-			if err != nil {
-				return content + " [⚠️ Invalid sender public key]"
-			}
-			senderX25519PubKey, err = ed25519PublicKeyToX25519(senderEd25519PubKey)
-			if err != nil {
-				return content + fmt.Sprintf(" [⚠️ Failed to convert sender key: %v]", err)
-			}
+		// Derive sender's X25519 public key from their Ed25519 public key
+		senderEd25519PubKey, err := hexToPublicKey(senderPubKeyHex)
+		if err != nil {
+			log.Printf("⚠️ Failed to parse sender's public key: %v", err)
+			return content + " [⚠️ Failed to parse sender's public key]"
 		}
-		log.Printf("⚠️ No stored X25519 key for %s, using converted key (may fail)", senderPubKeyHex)
+
+		senderX25519PubKey, err = ed25519PublicKeyToX25519(senderEd25519PubKey)
+		if err != nil {
+			log.Printf("⚠️ Failed to derive X25519 key from Ed25519: %v", err)
+			return content + " [⚠️ Failed to derive sender's X25519 key]"
+		}
+
+		log.Printf("🔐 Derived X25519 key for sender %s: %x", senderPubKeyHex, senderX25519PubKey)
 	}
 
 	// Decrypt using X25519 ECDH
@@ -411,26 +250,6 @@ type ChatResponse struct {
 	MessageID []byte `tl:"int256"`
 }
 
-// Connection request structure
-type ConnectionRequest struct {
-	From         string `tl:"string"`
-	To           string `tl:"string"`
-	PublicKey    []byte `tl:"bytes"` // Ed25519 public key
-	X25519PubKey []byte `tl:"bytes"` // X25519 public key for encryption
-	Signature    []byte `tl:"bytes"`
-	MessageID    []byte `tl:"int256"`
-}
-
-// Connection response structure
-type ConnectionResponse struct {
-	From         string `tl:"string"`
-	To           string `tl:"string"`
-	Accepted     bool   `tl:"bool"`
-	Message      string `tl:"string"`
-	X25519PubKey []byte `tl:"bytes"` // X25519 public key for encryption (if accepted)
-	MessageID    []byte `tl:"int256"`
-}
-
 type ClientRelay struct {
 	gateway      *adnl.Gateway
 	privateKey   ed25519.PrivateKey
@@ -438,12 +257,6 @@ type ClientRelay struct {
 	serverPubKey ed25519.PublicKey
 	peer         adnl.Peer
 	rldp         *rldp.RLDP
-	// Pending connection requests
-	pendingConnections sync.Map // map[string]*ConnectionRequest - key is target public key
-	// Accepted connections
-	connections sync.Map // map[string]bool - key is other client's public key
-	// X25519 public keys of connected peers
-	peerX25519Keys sync.Map // map[string][32]byte - key is peer's ed25519 public key (hex), value is their X25519 public key
 	// Output synchronization
 	outputMutex sync.Mutex
 	// Encryption keys (X25519 derived from ed25519)
@@ -660,18 +473,10 @@ func (c *ClientRelay) Output(message string) {
 }
 
 func (c *ClientRelay) Connect(serverAddr string) error {
-	// Load X25519 keys from storage
-	if err := c.loadX25519Keys(); err != nil {
-		log.Printf("⚠️ Failed to load X25519 keys: %v", err)
-	}
 
 	// Register TL structures first
 	tl.Register(ChatMessage{}, "chat.message from:string to:string content:string timestamp:long message_id:int256 = chat.Message")
 	tl.Register(ChatResponse{}, "chat.response success:bool message:string message_id:int256 = chat.Response")
-	tl.Register(ConnectionRequest{}, "chat.connection_request from:string to:string public_key:bytes x25519_pub_key:bytes signature:bytes message_id:int256 = chat.ConnectionRequest")
-	tl.Register(ConnectionResponse{}, "chat.connection_response from:string to:string accepted:bool message:string x25519_pub_key:bytes message_id:int256 = chat.ConnectionResponse")
-	tl.Register(GetX25519KeyRequest{}, "chat.get_x25519_key_request requester_pub_key:string target_pub_key:string message_id:int256 = chat.GetX25519KeyRequest")
-	tl.Register(GetX25519KeyResponse{}, "chat.get_x25519_key_response success:bool x25519_pub_key:string message_id:int256 = chat.GetX25519KeyResponse")
 	tl.Register(MessageHistoryRequest{}, "chat.message_history_request from:string peer_key:string message_id:int256 = chat.MessageHistoryRequest")
 	tl.Register(MessageHistoryResponse{}, "chat.message_history_response success:bool messages:string message_id:int256 = chat.MessageHistoryResponse")
 	tl.Register(MessageHistorySizeRequest{}, "chat.message_history_size_request from:string peer_key:string message_id:int256 = chat.MessageHistorySizeRequest")
@@ -807,82 +612,6 @@ func (c *ClientRelay) handleQuery(transferID []byte, query *rldp.Query) error {
 			response,
 		)
 
-	case ConnectionRequest:
-		// Handle connection request - store for manual approval
-		c.Output(fmt.Sprintf("\n🔗 Connection request from %s\n", data.From))
-		c.Output(fmt.Sprintf("Public key: %x\n", data.PublicKey))
-		c.Output(fmt.Sprintf("X25519 pub key: %x\n", data.X25519PubKey))
-		c.Output(fmt.Sprintf("Signature: %x\n", data.Signature))
-		c.Output(fmt.Sprintf("Use /accept %s or /reject %s to respond\n", data.From, data.From))
-
-		// Store peer's X25519 public key
-		if len(data.X25519PubKey) == 32 {
-			var peerX25519PubKey [32]byte
-			copy(peerX25519PubKey[:], data.X25519PubKey)
-
-			// Store in memory and save to file
-			if err := c.storeX25519Key(data.From, peerX25519PubKey); err != nil {
-				log.Printf("⚠️ Failed to store X25519 key for peer %s: %v", data.From, err)
-			} else {
-				log.Printf("🔐 Stored X25519 key for peer %s", data.From)
-			}
-		}
-
-		// Store pending connection
-		c.pendingConnections.Store(data.From, &data)
-
-		// Send acknowledgment
-		ack := ChatResponse{
-			Success:   true,
-			Message:   "Connection request received",
-			MessageID: data.MessageID,
-		}
-		return c.rldp.SendAnswer(
-			context.Background(),
-			query.MaxAnswerSize,
-			query.Timeout,
-			query.ID,
-			transferID,
-			ack,
-		)
-
-	case ConnectionResponse:
-		// Handle connection response
-		if data.Accepted {
-			c.Output(fmt.Sprintf("\n✅ Connection accepted by %s: %s\n", data.From, data.Message))
-			c.connections.Store(data.From, true)
-
-			// Store peer's X25519 public key for encryption
-			if len(data.X25519PubKey) == 32 {
-				var peerX25519Key [32]byte
-				copy(peerX25519Key[:], data.X25519PubKey)
-
-				// Store in memory and save to file
-				if err := c.storeX25519Key(data.From, peerX25519Key); err != nil {
-					log.Printf("⚠️ Failed to store X25519 key for accepted peer %s: %v", data.From, err)
-				} else {
-					log.Printf("🔐 Stored X25519 key for accepted peer %s", data.From)
-				}
-			}
-		} else {
-			c.Output(fmt.Sprintf("\n❌ Connection rejected by %s: %s\n", data.From, data.Message))
-		}
-
-		// Send acknowledgment
-		response := ChatResponse{
-			Success:   true,
-			Message:   "Connection response received",
-			MessageID: data.MessageID,
-		}
-		return c.rldp.SendAnswer(
-			context.Background(),
-			query.MaxAnswerSize,
-			query.Timeout,
-			query.ID,
-			transferID,
-			response,
-		)
-
 	default:
 		return fmt.Errorf("invalid message type")
 	}
@@ -984,59 +713,40 @@ func hexToPublicKey(hexStr string) (ed25519.PublicKey, error) {
 	return ed25519.PublicKey(keyBytes), nil
 }
 
-func (c *ClientRelay) SendMessage(targetPubKey, message string, encrypted bool) error {
-	content := message
-
-	// Encrypt if requested
-	if encrypted {
-		// Get recipient's X25519 public key for encryption
-		var targetX25519PubKey [32]byte
-		if targetPubKey == publicKeyToHex(c.publicKey) {
-			// Sending to self (saved messages) - use own X25519 public key
-			targetX25519PubKey = c.x25519PublicKey
-			log.Printf("🔐 Sending to self (saved messages), using own X25519 key")
-		} else {
-			// Sending to another peer - use THEIR X25519 public key
-			if storedKey, exists := c.peerX25519Keys.Load(targetPubKey); exists {
-				targetX25519PubKey = storedKey.([32]byte)
-				log.Printf("🔐 Using stored X25519 key of peer %s for encryption: %x", targetPubKey, targetX25519PubKey)
-			} else {
-				// Try to get X25519 key from relay server
-				log.Printf("🔐 No stored X25519 key for %s, requesting from relay", targetPubKey)
-				x25519KeyHex, err := c.GetX25519Key(targetPubKey)
-				if err == nil {
-					// Decode and store the key
-					x25519KeyBytes, err := hex.DecodeString(x25519KeyHex)
-					if err == nil && len(x25519KeyBytes) == 32 {
-						var x25519Key [32]byte
-						copy(x25519Key[:], x25519KeyBytes)
-						c.peerX25519Keys.Store(targetPubKey, x25519Key)
-						targetX25519PubKey = x25519Key
-						log.Printf("🔐 Retrieved and stored X25519 key for peer %s: %s", targetPubKey, x25519KeyHex)
-					} else {
-						log.Printf("⚠️ Failed to decode X25519 key from relay: %v", err)
-						return fmt.Errorf("failed to decode X25519 key from relay: %v", err)
-					}
-				} else {
-					log.Printf("⚠️ Failed to get X25519 key from relay: %v", err)
-					return fmt.Errorf("failed to get X25519 key from relay: %v", err)
-				}
-			}
-		}
-
-		// Encrypt message using X25519 ECDH
-		nonce, ciphertext, err := encryptMessage(c.x25519PrivateKey, targetX25519PubKey, []byte(message))
+func (c *ClientRelay) SendMessage(targetPubKey, message string) error {
+	// Always encrypt messages
+	var targetX25519PubKey [32]byte
+	if targetPubKey == publicKeyToHex(c.publicKey) {
+		// Sending to self (saved messages) - use own X25519 public key
+		targetX25519PubKey = c.x25519PublicKey
+		log.Printf("🔐 Sending to self (saved messages), using own X25519 key")
+	} else {
+		// Derive recipient's X25519 public key from their Ed25519 public key
+		targetEd25519PubKey, err := hexToPublicKey(targetPubKey)
 		if err != nil {
-			return fmt.Errorf("failed to encrypt message: %v", err)
+			return fmt.Errorf("failed to parse target public key: %v", err)
 		}
 
-		// Format as ENC|nonce_base64|ciphertext_base64
-		nonceBase64 := base64.StdEncoding.EncodeToString(nonce)
-		ciphertextBase64 := base64.StdEncoding.EncodeToString(ciphertext)
-		content = fmt.Sprintf("ENC|%s|%s", nonceBase64, ciphertextBase64)
+		targetX25519PubKey, err = ed25519PublicKeyToX25519(targetEd25519PubKey)
+		if err != nil {
+			return fmt.Errorf("failed to derive X25519 key from Ed25519: %v", err)
+		}
 
-		log.Printf("🔐 Sending encrypted message to %s", targetPubKey)
+		log.Printf("🔐 Derived X25519 key for peer %s: %x", targetPubKey, targetX25519PubKey)
 	}
+
+	// Encrypt message using X25519 ECDH
+	nonce, ciphertext, err := encryptMessage(c.x25519PrivateKey, targetX25519PubKey, []byte(message))
+	if err != nil {
+		return fmt.Errorf("failed to encrypt message: %v", err)
+	}
+
+	// Format as ENC|nonce_base64|ciphertext_base64
+	nonceBase64 := base64.StdEncoding.EncodeToString(nonce)
+	ciphertextBase64 := base64.StdEncoding.EncodeToString(ciphertext)
+	content := fmt.Sprintf("ENC|%s|%s", nonceBase64, ciphertextBase64)
+
+	log.Printf("🔐 Sending encrypted message to %s", targetPubKey)
 
 	messageID := make([]byte, 32)
 	rand.Read(messageID)
@@ -1057,55 +767,7 @@ func (c *ClientRelay) SendMessage(targetPubKey, message string, encrypted bool) 
 		if err != nil {
 			fmt.Printf("⚠️ Failed to send message: %v\n", err)
 		} else if response.Success {
-			if encrypted {
-				fmt.Printf("✅ %s (encrypted 🔒)\n", response.Message)
-			} else {
-				fmt.Printf("✅ %s\n", response.Message)
-			}
-		} else {
-			fmt.Printf("❌ %s\n", response.Message)
-		}
-	}()
-
-	return nil
-}
-
-func (c *ClientRelay) RequestConnection(targetPubKey string) error {
-	// Don't allow connecting to self
-	if targetPubKey == publicKeyToHex(c.publicKey) {
-		return fmt.Errorf("cannot connect to yourself")
-	}
-
-	// Don't allow connecting to server
-	if targetPubKey == publicKeyToHex(c.serverPubKey) {
-		return fmt.Errorf("cannot connect to server")
-	}
-
-	// Create real signature using Ed25519
-	message := []byte(fmt.Sprintf("connection_request:%s:%s", publicKeyToHex(c.publicKey), targetPubKey))
-	signature := ed25519.Sign(c.privateKey, message)
-
-	messageID := make([]byte, 32)
-	rand.Read(messageID)
-	connReq := ConnectionRequest{
-		From:         publicKeyToHex(c.publicKey),
-		To:           targetPubKey,
-		PublicKey:    c.publicKey,
-		X25519PubKey: c.x25519PublicKey[:], // Send X25519 public key for encryption
-		Signature:    signature,
-		MessageID:    messageID,
-	}
-
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		var response ChatResponse
-		err := c.rldp.DoQuery(ctx, 1024, connReq, &response)
-		cancel()
-
-		if err != nil {
-			fmt.Printf("⚠️ Failed to send connection request: %v\n", err)
-		} else if response.Success {
-			fmt.Printf("✅ %s\n", response.Message)
+			fmt.Printf("✅ %s (encrypted 🔒)\n", response.Message)
 		} else {
 			fmt.Printf("❌ %s\n", response.Message)
 		}
@@ -1139,79 +801,6 @@ func (c *ClientRelay) ListConnections() error {
 	}()
 
 	return nil
-}
-
-func (c *ClientRelay) AcceptConnection(targetPubKey string) error {
-	// Find pending connection
-	if _, exists := c.pendingConnections.Load(targetPubKey); exists {
-		// Send connection response
-		go func() {
-			messageID := make([]byte, 32)
-			rand.Read(messageID)
-			connResp := ConnectionResponse{
-				From:         publicKeyToHex(c.publicKey),
-				To:           targetPubKey,
-				Accepted:     true,
-				Message:      "Connection accepted",
-				X25519PubKey: c.x25519PublicKey[:], // Send X25519 public key for encryption
-				MessageID:    messageID,
-			}
-
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			var response ChatResponse
-			err := c.rldp.DoQuery(ctx, 1024, connResp, &response)
-			cancel()
-
-			if err != nil {
-				fmt.Printf("⚠️ Failed to send connection response: %v\n", err)
-			} else {
-				fmt.Printf("✅ Connection accepted: %s\n", targetPubKey)
-				c.connections.Store(targetPubKey, true)
-			}
-		}()
-
-		// Remove from pending
-		c.pendingConnections.Delete(targetPubKey)
-		return nil
-	}
-
-	return fmt.Errorf("no pending connection from %s", targetPubKey)
-}
-
-func (c *ClientRelay) RejectConnection(targetPubKey string) error {
-	// Find pending connection
-	if _, exists := c.pendingConnections.Load(targetPubKey); exists {
-		// Send connection response
-		go func() {
-			messageID := make([]byte, 32)
-			rand.Read(messageID)
-			connResp := ConnectionResponse{
-				From:         publicKeyToHex(c.publicKey),
-				To:           targetPubKey,
-				Accepted:     false,
-				Message:      "Connection rejected",
-				X25519PubKey: []byte{}, // Empty for rejected connections
-				MessageID:    messageID,
-			}
-
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			var response ChatResponse
-			err := c.rldp.DoQuery(ctx, 1024, connResp, &response)
-			cancel()
-
-			if err != nil {
-				fmt.Printf("⚠️ Failed to send connection response: %v\n", err)
-			} else {
-				fmt.Printf("❌ Connection rejected: %s\n", targetPubKey)
-			}
-		}()
-
-		// Remove from pending
-		c.pendingConnections.Delete(targetPubKey)
-		return nil
-	}
-
-	return fmt.Errorf("no pending connection from %s", targetPubKey)
 }
 
 func (c *ClientRelay) Ping() error {
@@ -1346,35 +935,31 @@ func (c *ClientRelay) GetMessageHistory(peerPubKey string) error {
 								senderX25519PubKey = c.x25519PublicKey
 							} else {
 								// Message to peer - use peer's X25519 public key
-								if storedKey, exists := c.peerX25519Keys.Load(storedMsg.To); exists {
-									if peerKey, ok := storedKey.([32]byte); ok {
-										senderX25519PubKey = peerKey
-										fmt.Printf("🔐 Using peer's X25519 key for self-message decryption to %s\n", storedMsg.To)
-									} else {
-										fmt.Printf("⚠️ Invalid stored X25519 key format for peer %s\n", storedMsg.To)
-										senderX25519PubKey = c.x25519PublicKey
-									}
-								} else {
-									fmt.Printf("🔐 No stored X25519 key for recipient %s, using own key\n", storedMsg.To)
+								// Derive recipient's X25519 public key
+								recipientEd25519PubKey, err := hexToPublicKey(storedMsg.To)
+								if err != nil {
+									fmt.Printf("⚠️ Failed to parse recipient's public key: %v\n", err)
 									senderX25519PubKey = c.x25519PublicKey
+								} else {
+									senderX25519PubKey, err = ed25519PublicKeyToX25519(recipientEd25519PubKey)
+									if err != nil {
+										fmt.Printf("⚠️ Failed to derive recipient's X25519 key: %v\n", err)
+										senderX25519PubKey = c.x25519PublicKey
+									} else {
+										fmt.Printf("🔐 Derived recipient's X25519 key for self-message decryption to %s\n", storedMsg.To)
+									}
 								}
 							}
 						} else {
 							// Check if we have stored X25519 key for this peer
-							if storedKey, exists := c.peerX25519Keys.Load(storedMsg.From); exists {
-								if peerKey, ok := storedKey.([32]byte); ok {
-									senderX25519PubKey = peerKey
-									fmt.Printf("🔐 Using stored X25519 key for history decryption from peer %s\n", storedMsg.From)
-								} else {
-									fmt.Printf("⚠️ Invalid stored X25519 key format for peer %s\n", storedMsg.From)
-									// Fallback to converting ed25519 to X25519
-									senderX25519PubKey, err = ed25519PublicKeyToX25519(senderEd25519PubKey)
-								}
-							} else {
-								// No stored key - use fallback conversion (no relay request to avoid repeated calls)
-								fmt.Printf("🔐 No stored X25519 key for %s, using ed25519->x25519 conversion\n", storedMsg.From)
-								senderX25519PubKey, err = ed25519PublicKeyToX25519(senderEd25519PubKey)
+							// Derive sender's X25519 public key from their Ed25519 public key
+							senderX25519PubKey, err = ed25519PublicKeyToX25519(senderEd25519PubKey)
+							if err != nil {
+								fmt.Printf("⚠️ Failed to derive sender's X25519 key: %v\n", err)
+								messageContent = storedMsg.Content + " [⚠️ Failed to decrypt - invalid sender key]"
+								continue
 							}
+							fmt.Printf("🔐 Derived sender's X25519 key for history decryption from peer %s\n", storedMsg.From)
 						}
 
 						if err == nil {
@@ -1538,18 +1123,12 @@ func main() {
 	fmt.Println("\n=== Relay Chat ===")
 	fmt.Println("Commands:")
 	fmt.Println("/online - list connected clients")
-	fmt.Println("/msg <public_key> <text> - send plaintext message")
-	fmt.Println("/setup <public_key> - load x25519 pub_key for encrypting messages")
-	fmt.Println("/encrypt <public_key> <text> - send encrypted message 🔒")
-	fmt.Println("/connect <public_key> - request connection (exchanges X25519 keys)")
-	fmt.Println("/accept <public_key> - accept connection request")
-	fmt.Println("/reject <public_key> - reject connection request")
+	fmt.Println("/msg <public_key> <text> - send encrypted message 🔒")
 	fmt.Println("/history <public_key> - get message history with peer")
 	fmt.Println("exit - disconnect and exit")
 	fmt.Printf("\n💡 You can send messages to yourself using your public key: %x\n", client.publicKey)
 	fmt.Printf("💡 Use /online to see other connected clients and their public keys\n")
-	fmt.Printf("💡 Encrypted messages are automatically decrypted when received 🔓\n")
-	fmt.Printf("💡 For secure encryption, establish a connection first with /connect\n")
+	fmt.Printf("💡 All messages are automatically encrypted 🔒\n")
 
 	scanner := bufio.NewScanner(os.Stdin)
 	fmt.Print("> ")
@@ -1570,79 +1149,8 @@ func main() {
 			}
 			targetPubKey := parts[1]
 			messageText := parts[2]
-			if err := client.SendMessage(targetPubKey, messageText, false); err != nil {
+			if err := client.SendMessage(targetPubKey, messageText); err != nil {
 				fmt.Printf("⚠️ %v\n", err)
-			}
-		} else if strings.HasPrefix(input, "/encrypt ") {
-			parts := strings.SplitN(input, " ", 3)
-			if len(parts) < 3 {
-				fmt.Println("⚠️ Usage: /encrypt <public_key> <text>")
-				fmt.Print("> ")
-				continue
-			}
-			targetPubKey := parts[1]
-			messageText := parts[2]
-			if err := client.SendMessage(targetPubKey, messageText, true); err != nil {
-				fmt.Printf("⚠️ %v\n", err)
-			}
-		} else if strings.HasPrefix(input, "/setup ") {
-			parts := strings.SplitN(input, " ", 2)
-			if len(parts) < 2 {
-				fmt.Println("⚠️ Usage: /setup <ed25519_public_key>")
-				fmt.Print("> ")
-				continue
-			}
-			targetPubKey := parts[1]
-			// Get X25519 key for the target peer
-			x25519Key, err := client.GetX25519Key(targetPubKey)
-			if err != nil {
-				fmt.Printf("❌ Failed to get X25519 key: %v\n", err)
-			} else {
-				fmt.Printf("🔐 X25519 key for %s: %s\n", targetPubKey, x25519Key)
-				// Store the key locally
-				x25519KeyBytes, err := hex.DecodeString(x25519Key)
-				if err == nil && len(x25519KeyBytes) == 32 {
-					var key [32]byte
-					copy(key[:], x25519KeyBytes)
-					if err := client.storeX25519Key(targetPubKey, key); err != nil {
-						fmt.Printf("⚠️ Failed to store X25519 key locally: %v\n", err)
-					} else {
-						fmt.Printf("✅ X25519 key stored locally for %s\n", targetPubKey)
-					}
-				}
-			}
-		} else if strings.HasPrefix(input, "/connect ") {
-			parts := strings.SplitN(input, " ", 2)
-			if len(parts) < 2 {
-				fmt.Println("⚠️ Usage: /connect <public_key>")
-				fmt.Print("> ")
-				continue
-			}
-			targetPubKey := parts[1]
-			if err := client.RequestConnection(targetPubKey); err != nil {
-				fmt.Printf("⚠️ %v\n", err)
-			}
-		} else if strings.HasPrefix(input, "/accept ") {
-			parts := strings.SplitN(input, " ", 2)
-			if len(parts) < 2 {
-				fmt.Println("⚠️ Usage: /accept <public_key>")
-				fmt.Print("> ")
-				continue
-			}
-			targetPubKey := parts[1]
-			if err := client.AcceptConnection(targetPubKey); err != nil {
-				fmt.Printf("⚠️ Failed to accept connection: %v\n", err)
-			}
-		} else if strings.HasPrefix(input, "/reject ") {
-			parts := strings.SplitN(input, " ", 2)
-			if len(parts) < 2 {
-				fmt.Println("⚠️ Usage: /reject <public_key>")
-				fmt.Print("> ")
-				continue
-			}
-			targetPubKey := parts[1]
-			if err := client.RejectConnection(targetPubKey); err != nil {
-				fmt.Printf("⚠️ Failed to reject connection: %v\n", err)
 			}
 		} else if strings.HasPrefix(input, "/history ") {
 			parts := strings.SplitN(input, " ", 2)
@@ -1658,7 +1166,7 @@ func main() {
 		} else if input == "/online" {
 			client.ListConnections()
 		} else {
-			fmt.Println("⚠️ Unknown command. Use /msg, /encrypt, /connect, /accept, /reject, /history, or /online")
+			fmt.Println("⚠️ Unknown command. Use /msg, /history, or /online")
 		}
 
 		fmt.Print("> ")
