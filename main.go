@@ -144,8 +144,10 @@ func ed25519PublicKeyToX25519(ed25519PubKey ed25519.PublicKey) ([32]byte, error)
 
 func encryptMessage(x25519PrivKey [32]byte, peerX25519PubKey [32]byte, plaintext []byte) (nonce, ciphertext []byte, err error) {
 	// Perform ECDH to get shared secret
-	var sharedSecret [32]byte
-	curve25519.ScalarMult(&sharedSecret, &x25519PrivKey, &peerX25519PubKey)
+	sharedSecret, err := curve25519.X25519(x25519PrivKey[:], peerX25519PubKey[:])
+	if err != nil {
+		return nil, nil, fmt.Errorf("X25519 key exchange failed: %v", err)
+	}
 
 	// Derive AES key from shared secret
 	aesKey := sha256.Sum256(sharedSecret[:])
@@ -175,8 +177,10 @@ func encryptMessage(x25519PrivKey [32]byte, peerX25519PubKey [32]byte, plaintext
 
 func decryptMessage(x25519PrivKey [32]byte, peerX25519PubKey [32]byte, nonce, ciphertext []byte) ([]byte, error) {
 	// Perform ECDH to get shared secret
-	var sharedSecret [32]byte
-	curve25519.ScalarMult(&sharedSecret, &x25519PrivKey, &peerX25519PubKey)
+	sharedSecret, err := curve25519.X25519(x25519PrivKey[:], peerX25519PubKey[:])
+	if err != nil {
+		return nil, fmt.Errorf("X25519 key exchange failed: %v", err)
+	}
 
 	// Derive AES key from shared secret
 	aesKey := sha256.Sum256(sharedSecret[:])
