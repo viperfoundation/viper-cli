@@ -24,6 +24,7 @@ import (
 
 	"filippo.io/edwards25519"
 	"github.com/xssnick/tonutils-go/adnl"
+	"github.com/xssnick/tonutils-go/adnl/address"
 	"github.com/xssnick/tonutils-go/adnl/dht"
 	"github.com/xssnick/tonutils-go/adnl/keys"
 	"github.com/xssnick/tonutils-go/adnl/rldp"
@@ -660,7 +661,7 @@ func findServerAddress(serverPubKeyHex string) (string, ed25519.PublicKey, error
 		addrList, pubKey, err := dhtClient.FindAddresses(ctx, keyID)
 		if err == nil && len(addrList.Addresses) > 0 {
 			addr := addrList.Addresses[0]
-			serverAddr := fmt.Sprintf("%s:%d", addr.IP.String(), addr.Port)
+			serverAddr := fmt.Sprintf("%s:%d", address.IPValue(addr).String(), address.PortValue(addr))
 			log.Printf("✅ Found relay server at: %s", serverAddr)
 			return serverAddr, pubKey, nil
 		}
