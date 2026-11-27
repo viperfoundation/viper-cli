@@ -251,13 +251,20 @@ type ChatResponse struct {
 	MessageID []byte `tl:"int256"`
 }
 
+// relayTransport is the part of *rldp.RLDP the client uses; tests swap in a fake (client_test.go).
+type relayTransport interface {
+	DoQuery(ctx context.Context, maxAnswerSize uint64, query, result tl.Serializable) error
+	SendAnswer(ctx context.Context, maxAnswerSize uint64, timeoutAt uint32, queryId, toTransferId []byte, answer tl.Serializable) error
+	SetOnQuery(handler func(transferId []byte, query *rldp.Query) error)
+}
+
 type ClientRelay struct {
 	gateway      *adnl.Gateway
 	privateKey   ed25519.PrivateKey
 	publicKey    ed25519.PublicKey
 	serverPubKey ed25519.PublicKey
 	peer         adnl.Peer
-	rldp         *rldp.RLDP
+	rldp         relayTransport
 	// Output synchronization
 	outputMutex sync.Mutex
 	// Encryption keys (X25519 derived from ed25519)
@@ -473,15 +480,20 @@ func (c *ClientRelay) Output(message string) {
 	fmt.Print(message)
 }
 
-func (c *ClientRelay) Connect(serverAddr string) error {
-
-	// Register TL structures first
+// registerTL registers the chat wire types (called once, from Connect; tests call it in TestMain).
+func registerTL() {
 	tl.Register(ChatMessage{}, "chat.message from:string to:string content:string timestamp:long message_id:int256 = chat.Message")
 	tl.Register(ChatResponse{}, "chat.response success:bool message:string message_id:int256 = chat.Response")
 	tl.Register(MessageHistoryRequest{}, "chat.message_history_request from:string peer_key:string message_id:int256 = chat.MessageHistoryRequest")
 	tl.Register(MessageHistoryResponse{}, "chat.message_history_response success:bool messages:string message_id:int256 = chat.MessageHistoryResponse")
 	tl.Register(MessageHistorySizeRequest{}, "chat.message_history_size_request from:string peer_key:string message_id:int256 = chat.MessageHistorySizeRequest")
 	tl.Register(MessageHistorySizeResponse{}, "chat.message_history_size_response success:bool message_count:int total_size:int message_id:int256 = chat.MessageHistorySizeResponse")
+}
+
+func (c *ClientRelay) Connect(serverAddr string) error {
+
+	// Register TL structures first
+	registerTL()
 
 	// Connect to relay server
 	peer, err := c.gateway.RegisterClient(serverAddr, c.serverPubKey)
@@ -909,83 +921,9 @@ func (c *ClientRelay) GetMessageHistory(peerPubKey string) error {
 			fmt.Printf("⚠️ Failed to decode message ID: %v\n", err)
 		}
 
-		// Decrypt message content if it's encrypted
-		messageContent := storedMsg.Content
-		if strings.HasPrefix(storedMsg.Content, "ENC|") {
-			fmt.Printf("🔐 Decrypting history message from %s\n", storedMsg.From)
-
-			// Parse encrypted message format: ENC|<nonce_base64>|<ciphertext_base64>
-			parts := strings.Split(storedMsg.Content, "|")
-			if len(parts) == 3 {
-				nonceB64 := parts[1]
-				ciphertextB64 := parts[2]
-
-				nonce, err1 := base64.StdEncoding.DecodeString(nonceB64)
-				ciphertext, err2 := base64.StdEncoding.DecodeString(ciphertextB64)
-
-				if err1 == nil && err2 == nil {
-					// Get sender's X25519 public key
-					senderEd25519PubKey, err := hexToPublicKey(storedMsg.From)
-					if err == nil {
-						var senderX25519PubKey [32]byte
-						if storedMsg.From == publicKeyToHex(c.publicKey) {
-							// Message from self - use recipient's X25519 public key for decryption
-							// (we encrypted with our private key + recipient's public key)
-							if storedMsg.To == publicKeyToHex(c.publicKey) {
-								// Self-to-self message - use our own public key
-								senderX25519PubKey = c.x25519PublicKey
-							} else {
-								// Message to peer - use peer's X25519 public key
-								// Derive recipient's X25519 public key
-								recipientEd25519PubKey, err := hexToPublicKey(storedMsg.To)
-								if err != nil {
-									fmt.Printf("⚠️ Failed to parse recipient's public key: %v\n", err)
-									senderX25519PubKey = c.x25519PublicKey
-								} else {
-									senderX25519PubKey, err = ed25519PublicKeyToX25519(recipientEd25519PubKey)
-									if err != nil {
-										fmt.Printf("⚠️ Failed to derive recipient's X25519 key: %v\n", err)
-										senderX25519PubKey = c.x25519PublicKey
-									} else {
-										fmt.Printf("🔐 Derived recipient's X25519 key for self-message decryption to %s\n", storedMsg.To)
-									}
-								}
-							}
-						} else {
-							// Check if we have stored X25519 key for this peer
-							// Derive sender's X25519 public key from their Ed25519 public key
-							senderX25519PubKey, err = ed25519PublicKeyToX25519(senderEd25519PubKey)
-							if err != nil {
-								fmt.Printf("⚠️ Failed to derive sender's X25519 key: %v\n", err)
-								messageContent = storedMsg.Content + " [⚠️ Failed to decrypt - invalid sender key]"
-								continue
-							}
-							fmt.Printf("🔐 Derived sender's X25519 key for history decryption from peer %s\n", storedMsg.From)
-						}
-
-						if err == nil {
-							// Decrypt message
-							fmt.Printf("🔐 Attempting to decrypt with sender X25519 key: %x\n", senderX25519PubKey)
-							plaintext, err := decryptMessage(c.x25519PrivateKey, senderX25519PubKey, nonce, ciphertext)
-							if err == nil {
-								messageContent = string(plaintext)
-								fmt.Printf("🔓 Successfully decrypted history message: %s\n", messageContent)
-							} else {
-								fmt.Printf("⚠️ Failed to decrypt history message: %v\n", err)
-								fmt.Printf("⚠️ Sender: %s, Nonce: %x, Ciphertext length: %d\n", storedMsg.From, nonce, len(ciphertext))
-							}
-						} else {
-							fmt.Printf("⚠️ Failed to convert sender key to X25519: %v\n", err)
-						}
-					} else {
-						fmt.Printf("⚠️ Failed to parse sender ed25519 key: %v\n", err)
-					}
-				} else {
-					fmt.Printf("⚠️ Failed to decode base64 encrypted data: %v, %v\n", err1, err2)
-				}
-			} else {
-				fmt.Printf("⚠️ Invalid encrypted message format, expected 3 parts, got %d\n", len(parts))
-			}
+		messageContent, ok := c.historyContent(storedMsg)
+		if !ok {
+			continue
 		}
 
 		// Display message
@@ -998,6 +936,89 @@ func (c *ClientRelay) GetMessageHistory(peerPubKey string) error {
 	}
 
 	return nil
+}
+
+// historyContent returns what /history shows for one stored message (decrypted when it can be).
+// ok=false: the message is skipped (sender key not convertible to X25519), as before the refactor.
+func (c *ClientRelay) historyContent(m StoredMessage) (content string, ok bool) {
+	messageContent := m.Content
+	if strings.HasPrefix(m.Content, "ENC|") {
+		fmt.Printf("🔐 Decrypting history message from %s\n", m.From)
+
+		// Parse encrypted message format: ENC|<nonce_base64>|<ciphertext_base64>
+		parts := strings.Split(m.Content, "|")
+		if len(parts) == 3 {
+			nonceB64 := parts[1]
+			ciphertextB64 := parts[2]
+
+			nonce, err1 := base64.StdEncoding.DecodeString(nonceB64)
+			ciphertext, err2 := base64.StdEncoding.DecodeString(ciphertextB64)
+
+			if err1 == nil && err2 == nil {
+				// Get sender's X25519 public key
+				senderEd25519PubKey, err := hexToPublicKey(m.From)
+				if err == nil {
+					var senderX25519PubKey [32]byte
+					if m.From == publicKeyToHex(c.publicKey) {
+						// Message from self - use recipient's X25519 public key for decryption
+						// (we encrypted with our private key + recipient's public key)
+						if m.To == publicKeyToHex(c.publicKey) {
+							// Self-to-self message - use our own public key
+							senderX25519PubKey = c.x25519PublicKey
+						} else {
+							// Message to peer - use peer's X25519 public key
+							// Derive recipient's X25519 public key
+							recipientEd25519PubKey, err := hexToPublicKey(m.To)
+							if err != nil {
+								fmt.Printf("⚠️ Failed to parse recipient's public key: %v\n", err)
+								senderX25519PubKey = c.x25519PublicKey
+							} else {
+								senderX25519PubKey, err = ed25519PublicKeyToX25519(recipientEd25519PubKey)
+								if err != nil {
+									fmt.Printf("⚠️ Failed to derive recipient's X25519 key: %v\n", err)
+									senderX25519PubKey = c.x25519PublicKey
+								} else {
+									fmt.Printf("🔐 Derived recipient's X25519 key for self-message decryption to %s\n", m.To)
+								}
+							}
+						}
+					} else {
+						// Check if we have stored X25519 key for this peer
+						// Derive sender's X25519 public key from their Ed25519 public key
+						senderX25519PubKey, err = ed25519PublicKeyToX25519(senderEd25519PubKey)
+						if err != nil {
+							fmt.Printf("⚠️ Failed to derive sender's X25519 key: %v\n", err)
+							return m.Content + " [⚠️ Failed to decrypt - invalid sender key]", false
+						}
+						fmt.Printf("🔐 Derived sender's X25519 key for history decryption from peer %s\n", m.From)
+					}
+
+					if err == nil {
+						// Decrypt message
+						fmt.Printf("🔐 Attempting to decrypt with sender X25519 key: %x\n", senderX25519PubKey)
+						plaintext, err := decryptMessage(c.x25519PrivateKey, senderX25519PubKey, nonce, ciphertext)
+						if err == nil {
+							messageContent = string(plaintext)
+							fmt.Printf("🔓 Successfully decrypted history message: %s\n", messageContent)
+						} else {
+							fmt.Printf("⚠️ Failed to decrypt history message: %v\n", err)
+							fmt.Printf("⚠️ Sender: %s, Nonce: %x, Ciphertext length: %d\n", m.From, nonce, len(ciphertext))
+						}
+					} else {
+						fmt.Printf("⚠️ Failed to convert sender key to X25519: %v\n", err)
+					}
+				} else {
+					fmt.Printf("⚠️ Failed to parse sender ed25519 key: %v\n", err)
+				}
+			} else {
+				fmt.Printf("⚠️ Failed to decode base64 encrypted data: %v, %v\n", err1, err2)
+			}
+		} else {
+			fmt.Printf("⚠️ Invalid encrypted message format, expected 3 parts, got %d\n", len(parts))
+		}
+	}
+
+	return messageContent, true
 }
 
 func (c *ClientRelay) Disconnect() error {
@@ -1137,36 +1158,24 @@ func main() {
 	for scanner.Scan() {
 		input := strings.TrimSpace(scanner.Text())
 
-		if input == "exit" {
+		cmd := parseCommand(input)
+		if cmd.kind == cmdExit {
 			break
 		}
-
-		if strings.HasPrefix(input, "/msg ") {
-			parts := strings.SplitN(input, " ", 3)
-			if len(parts) < 3 {
-				fmt.Println("⚠️ Usage: /msg <public_key> <text>")
-				fmt.Print("> ")
-				continue
-			}
-			targetPubKey := parts[1]
-			messageText := parts[2]
-			if err := client.SendMessage(targetPubKey, messageText); err != nil {
+		switch cmd.kind {
+		case cmdUsage:
+			fmt.Println(cmd.text)
+		case cmdMsg:
+			if err := client.SendMessage(cmd.key, cmd.text); err != nil {
 				fmt.Printf("⚠️ %v\n", err)
 			}
-		} else if strings.HasPrefix(input, "/history ") {
-			parts := strings.SplitN(input, " ", 2)
-			if len(parts) < 2 {
-				fmt.Println("⚠️ Usage: /history <public_key>")
-				fmt.Print("> ")
-				continue
-			}
-			peerPubKey := parts[1]
-			if err := client.GetMessageHistory(peerPubKey); err != nil {
+		case cmdHistory:
+			if err := client.GetMessageHistory(cmd.key); err != nil {
 				fmt.Printf("⚠️ Failed to get message history: %v\n", err)
 			}
-		} else if input == "/online" {
+		case cmdOnline:
 			client.ListConnections()
-		} else {
+		default:
 			fmt.Println("⚠️ Unknown command. Use /msg, /history, or /online")
 		}
 
@@ -1176,6 +1185,45 @@ func main() {
 	// Disconnect
 	client.Disconnect()
 	fmt.Println("Disconnected from relay server")
+}
+
+type cmdKind int
+
+const (
+	cmdUnknown cmdKind = iota
+	cmdExit
+	cmdUsage // text = usage line to print
+	cmdMsg   // key, text
+	cmdHistory
+	cmdOnline
+)
+
+type command struct {
+	kind      cmdKind
+	key, text string
+}
+
+// parseCommand maps one trimmed input line to a command (same rules as the original main loop).
+func parseCommand(input string) command {
+	switch {
+	case input == "exit":
+		return command{kind: cmdExit}
+	case strings.HasPrefix(input, "/msg "):
+		parts := strings.SplitN(input, " ", 3)
+		if len(parts) < 3 {
+			return command{kind: cmdUsage, text: "⚠️ Usage: /msg <public_key> <text>"}
+		}
+		return command{kind: cmdMsg, key: parts[1], text: parts[2]}
+	case strings.HasPrefix(input, "/history "):
+		parts := strings.SplitN(input, " ", 2)
+		if len(parts) < 2 {
+			return command{kind: cmdUsage, text: "⚠️ Usage: /history <public_key>"}
+		}
+		return command{kind: cmdHistory, key: parts[1]}
+	case input == "/online":
+		return command{kind: cmdOnline}
+	}
+	return command{kind: cmdUnknown}
 }
 
 // TODO: Remove x25519_keys.json, use in-memory storage instead

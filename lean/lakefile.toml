@@ -1,0 +1,5 @@
+name = "viper-cli-lean"
+defaultTargets = ["ViperCli"]
+
+[[lean_lib]]
+name = "ViperCli"
