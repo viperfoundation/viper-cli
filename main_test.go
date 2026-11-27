@@ -217,10 +217,11 @@ func TestEncryptFreshNonce(t *testing.T) {
 // Lean: size_leaks — encryption hides content, not length.
 func TestCiphertextLengthFollowsPlaintext(t *testing.T) {
 	a, b := newParty(t), newParty(t)
-	for _, n := range []int{0, 1, 100, 1000} {
-		_, ct, _ := encryptMessage(a.xPriv, b.xPub, make([]byte, n))
-		if len(ct) != n+16 {
-			t.Fatalf("plaintext %d -> ciphertext %d, want %d", n, len(ct), n+16)
+	for msg, bytesOnWire := range map[string]int{"": 16, "a": 17, "hello": 21, "é": 18, "привет": 28, strings.Repeat("x", 1000): 1016} {
+		// SendMessage encrypts []byte(message): UTF-8 bytes, so "é" (1 character) costs 2 bytes.
+		_, ct, _ := encryptMessage(a.xPriv, b.xPub, []byte(msg))
+		if len(ct) != bytesOnWire {
+			t.Fatalf("%q -> ciphertext %d bytes, want %d", msg, len(ct), bytesOnWire)
 		}
 	}
 }

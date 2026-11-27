@@ -27,6 +27,8 @@ GOPROXY=off nice -n 19 go test -count=1 .      # unit tests, no network
 
 - `main_test.go` — identity files (create, 0600, reload, temp mode, corrupt file), Ed25519→X25519 (public and private paths agree, bad keys), encrypt/decrypt (recipient, sender, outsider, tampered ciphertext/tag/nonce, truncated), `ENC|nonce|ciphertext` parsing, TL and JSON (de)serialization, command parsing.
 - `client_test.go` — relay behaviour through a fake transport (`relayTransport`, the part of `*rldp.RLDP` the client uses): what goes on the wire, invalid keys send nothing, `/history` flow and errors, incoming messages are acknowledged.
+- `vuln_test.go` — expected-vuln tests: pass while a known protocol weakness exists (reflection, replay, unauthenticated time), fail once it is fixed. Findings and the proposed fix: [SECURITY-FINDINGS.md](SECURITY-FINDINGS.md).
+- `crosscheck_test.go` — the same cases as the Lean model, through the real crypto; output must equal `lean/crosscheck.expected`.
 - `integration_test.go` — opt-in, against a real relay, temporary keys only:
   `VIPER_RELAY_KEY=<relay pubkey hex> [VIPER_RELAY_ADDR=host:port] go test -tags integration -run Integration -v .`
 
@@ -37,6 +39,10 @@ GOPROXY=off nice -n 19 go test -count=1 .      # unit tests, no network
 ```sh
 cd lean && ~/.claude/skills/viper-skill/scripts/model-locks/with-lock.sh build lake build < /dev/null
 ```
+
+The header of `Protocol.lean` lists what is outside the model (crypto assumptions, nonce reuse with a static key, no forward secrecy). The theorems `reflection`, `replay_opens` and `ts_not_authenticated` state real protocol weaknesses (see SECURITY-FINDINGS.md).
+
+The link between model and code is checked by a program, not by comments: `python3 -I lean/crosscheck.py` confirms that every Go test named in the model exists and passes under that name, and that Lean `#eval` of `lean/CrossCheck.lean` equals `lean/crosscheck.expected`, which equals the Go output of `TestCrossCheckLean`.
 
 ## Local AI (cs-warrior project)
 

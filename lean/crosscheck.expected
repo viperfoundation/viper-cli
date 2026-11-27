@@ -1,0 +1,13 @@
+recipient=ok:hi
+sender=ok:hi
+outsider=reject
+wrong_claimed_sender=reject
+tampered=reject
+receive=ok:a:hi
+reflection=ok:b:hi
+replay_second=ok:a:hi
+ts_rewrite=ok:a:hi
+history_foreign=raw
+history_mine=ok:hi
+size_hello=21
+size_e_acute=18
