@@ -35,6 +35,9 @@ def main():
             bad.append(f"link: {n}: no such Go test")
         elif n not in passed:
             bad.append(f"link: {n}: not a passing (sub)test name")
+    build = run(["lake", "build"], LEAN)  # a fresh checkout (git archive copy) has no .lake yet
+    if build.returncode != 0:
+        bad.append("lean: lake build failed:\n" + (build.stdout + build.stderr)[-1500:])
     lean = run(["lake", "env", "lean", "CrossCheck.lean"], LEAN)
     expected = (LEAN / "crosscheck.expected").read_text()
     if lean.returncode != 0 or lean.stdout.strip() != expected.strip():
