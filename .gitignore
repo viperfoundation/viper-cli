@@ -1,0 +1,4 @@
+viper-cli
+*.key
+*_key.txt
+.env
