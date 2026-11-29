@@ -5,12 +5,12 @@ package main
 // The two stored peers that every real-relay test and scenario uses (integration_test.go, the gpt-oss agents).
 // They are created once and reused, so runs never add new identities to the relay:
 //
-//	$VIPER_AGENTS_DIR (default ~/.viper-cli-agents)/agent-a/{client_key.txt,client_private.key}   dir 0700, private key 0600
-//	$VIPER_AGENTS_DIR/agent-b/...
+//	$VIPER_AGENTS_DIR (default <repo>/peers)/agent-a/{client_key.txt,client_private.key}   dir 0700, private key 0600
+//	$VIPER_AGENTS_DIR/agent-b/...      (git ignores everything in peers/ but its README: see .gitignore)
 //
 // Create them once (prints only the public keys):  go test -tags integration -run TestMakePeers -v .
-// Reset: move the directory aside (mv ~/.viper-cli-agents ~/.viper-cli-agents.old); the next make-peers creates new ones.
-// The keys are written by the CLI's own code (loadOrGenerateClientKeys), outside any git repo.
+// Reset: move a peer aside (mv peers/agent-a peers/agent-a.old), never delete; the next make-peers creates a new one.
+// The keys are written by the CLI's own code (loadOrGenerateClientKeys).
 
 import (
 	"os"
@@ -28,11 +28,11 @@ func agentsDir(t *testing.T) string {
 	if d := os.Getenv("VIPER_AGENTS_DIR"); d != "" {
 		return d
 	}
-	home, err := os.UserHomeDir()
+	d, err := filepath.Abs("peers") // go test runs in the package dir = repo root
 	if err != nil {
 		t.Fatal(err)
 	}
-	return filepath.Join(home, ".viper-cli-agents")
+	return d
 }
 
 // inDir runs fn with the working directory set to dir: the CLI keeps its key files in the current directory.
