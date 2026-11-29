@@ -4,7 +4,7 @@
 A symbolic model of what `main.go` does with keys and messages. It is NOT a proof that X25519 or AES-GCM is secure.
 `Sealed` is opaque: the plaintext sits inside it, and the only functions that read it are `decrypt` (needs a key of the
 sealing pair and an intact tag) and the size the relay sees. Every theorem names the Go test that checks the same rule
-on the real code (`main_test.go`, `client_test.go`); `tether.py` checks every link and runs the same cases through `#eval` (CrossCheck.lean)
+on the real code (`main_test.go`, `client_test.go`); `proofmap.py` checks every link and runs the same cases through `#eval` (CrossCheck.lean)
 and through Go (`TestCrossCheckLean`) and compares the outputs.
 
 ## Outside the model (assumed or not covered — read before trusting a theorem)
