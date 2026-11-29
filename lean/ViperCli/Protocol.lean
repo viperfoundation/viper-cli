@@ -20,6 +20,28 @@ and through Go (`TestCrossCheckLean`) and compares the outputs.
   `replay_opens`, `ts_not_authenticated` state the consequences.
 - Side channels, key storage on disk beyond the 0600 mode, the relay's own logic, TL framing: not modelled.
 
+Go tests outside the model (proofmap reads this list; each line says why no theorem covers it):
+- `TestParseCommand` — the terminal input grammar (/msg, /history, exit), not protocol logic.
+- `TestEncryptFreshNonce` — nonces are not modelled (see nonce reuse above).
+- `TestX25519FromPublicMatchesFromPrivate` — the X25519 assumption itself (the model takes ECDH as given).
+- `TestChatMessageTLRoundTrip` — TL framing.
+- `TestStoredMessageJSON` — the relay's /history JSON format.
+- `TestListConnections` — /online is a relay query whose answer is printed as is; no protocol rule.
+- `TestRegisterWithServer` — /register answers (accepted, refused, one client per IP): relay policy, not modelled.
+- `TestDisconnect` — connection teardown.
+- `TestPing` — transport keepalive.
+- `TestFindServerAddressBadKey` — DHT lookup input check; the network is not modelled.
+- `TestInitializeDHTClientConfigErrors` — config file loading.
+- `TestShippedConfigHasDHTNodes` — the shipped TON network config.
+- `TestPrintedPublicKeyRoundTrips` — hex encoding of the printed key.
+- `TestHistoryShortSenderDoesNotPanic` — screen formatting of /history (regression for a crash).
+- `TestRegisterTLTwiceDoesNotPanic` — TL registration once per process (regression for a crash).
+- `TestScenarioSavedMessages` — end-to-end user scenario on the in-memory relay (composition of modelled rules).
+- `TestScenarioOfflineRecipient` — store-and-forward is behaviour of the test relay, not of the client.
+- `TestScenarioTypos` — terminal input grammar, end to end.
+- `TestScenarioLogout` — connection teardown, end to end.
+- `TestScenarioLongHistory` — /history answer buffer sizing.
+
 Standalone file on purpose: the cs-warrior plugin `crypto-protocol` compiles it alone with `lean`.
 -/
 namespace ViperCli
@@ -49,6 +71,12 @@ theorem identity_stable (d : Disk) (f1 f2 : Identity) : (start (start d f1).2 f2
 /-- Does NOT follow: "a damaged key file is an error". It is silently replaced by a new identity
 (Go: `TestKeysCorruptFileIsReplaced`, current behaviour). -/
 theorem corrupt_key_replaced (fresh : Identity) : start .corrupt fresh = (fresh, .ok fresh) := rfl
+
+/-- Temp mode (`-temp`): a fresh identity for this run only, the disk stays as it was. -/
+def startTemp (d : Disk) (fresh : Identity) : Identity × Disk := (fresh, d)
+
+/-- Go: `TestKeysTempModeWritesNothing`. -/
+theorem temp_writes_nothing (d : Disk) (fresh : Identity) : (startTemp d fresh).2 = d := rfl
 
 /-! ## Sealing (Go: `encryptMessage` / `decryptMessage`, key = SHA-256(X25519(mine, theirs)), no AAD) -/
 
@@ -118,8 +146,20 @@ def send (s r : Identity) (m : String) (ts : Nat) : Wire := ⟨s, r, ts, sealFor
 /-- The relay reads the header and the ciphertext length. -/
 def relayView (w : Wire) : Identity × Identity × Nat × Nat := (w.src, w.dst, w.ts, wireSize w.body)
 
+/-- `/msg <key> <text>`: the key is parsed first (hex, 32 bytes, on the curve); `none` = not a valid key. -/
+def sendTo (r : Option Identity) (s : Identity) (m : String) (ts : Nat) : List Wire :=
+  match r with
+  | none => []
+  | some r => [send s r m ts]
+
+/-- An invalid key sends nothing at all. Go: `TestSendMessageBadKeySendsNothing`, `TestHexToPublicKey`, `TestX25519FromBadPublicKey`. -/
+theorem invalid_key_sends_nothing (s : Identity) (m : String) (ts : Nat) : sendTo none s m ts = [] := rfl
+
+/-- A valid key sends exactly one message, to that key. Go: `TestSendMessageWire`. -/
+theorem valid_key_sends_one (s r : Identity) (m : String) (ts : Nat) : sendTo (some r) s m ts = [send s r m ts] := rfl
+
 /-- The relay learns nothing about the content beyond its UTF-8 size: equal-size messages look identical to it
-(this replaces the earlier "relay can't read payload" comment with a statement). -/
+(this replaces the earlier "relay can't read payload" comment with a statement). Go: `TestCiphertextLengthFollowsPlaintext` (wire size = UTF-8 bytes + 16). -/
 theorem relay_view_only_size (s r : Identity) (m1 m2 : String) (ts : Nat) (h : m1.utf8ByteSize = m2.utf8ByteSize) :
     relayView (send s r m1 ts) = relayView (send s r m2 ts) := by
   simp [relayView, send, sealFor, wireSize, h]
@@ -139,7 +179,7 @@ theorem size_leaks (s r : Identity) (m1 m2 : String) (ts : Nat) (h : m1.utf8Byte
   simp [relayView, send, sealFor, wireSize] at this
   exact h this
 
-/-- Size is bytes, not characters: "é" is one character and two bytes. -/
+/-- Size is bytes, not characters: "é" is one character and two bytes. Go: `TestCiphertextLengthFollowsPlaintext` ("é" → 18). -/
 theorem size_is_utf8_bytes : wireSize (sealFor ⟨1⟩ ⟨2⟩ "é") = 18 ∧ "é".length = 1 := by decide
 
 /-! ## Receiving (Go: `handleQuery` → `tryDecryptMessage(content, From)`) -/
