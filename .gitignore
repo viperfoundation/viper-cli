@@ -6,3 +6,6 @@ viper-cli
 # test peers: keys stay on this machine (peers/README.md)
 peers/*
 !peers/README.md
+
+# release builds (make dist)
+dist/
