@@ -1091,12 +1091,14 @@ func main() {
 	to := flag.String("to", "", "bot: talk only to this public key")
 	first := flag.String("first", "", "bot: send this first message to -to")
 	turns := flag.Int("turns", 0, "bot: exit after sending this many messages (0 = no limit)")
+	plain := flag.Bool("plain", false, "line interface with explicit commands (for AI agents and scripts); automatic when not a terminal and with -bot")
 	flag.CommandLine.SetOutput(os.Stdout)
 	flag.Usage = func() {
 		fmt.Println("Usage: viper-cli [flags] [relay_public_key_hex]")
 		fmt.Println("Without a key: the default Viper relay " + defaultRelayKey)
 		fmt.Println("Example: viper-cli -addr " + defaultRelayAddr)
 		fmt.Println("Example: viper-cli -temp")
+		fmt.Println("Example: viper-cli -plain   (line mode for scripts and AI agents; the default on a terminal is the full-screen UI)")
 		fmt.Println("Example: viper-cli -bot examples/hiker.md -to <friend public key> -first \"hi\" -turns 6")
 		fmt.Println("\nFlags:")
 		flag.PrintDefaults()
@@ -1114,6 +1116,12 @@ func main() {
 	if *first != "" && (*to == "" || *botFile == "") {
 		fmt.Println(tag("warn") + " -first needs -bot and -to")
 		os.Exit(1)
+	}
+
+	// A person at a terminal gets the full-screen UI (tui.go); -plain, -bot and pipes keep the line interface below.
+	if useTUI(*plain, *botFile != "", isTerminal(os.Stdin), isTerminal(os.Stdout)) {
+		runTUI(serverKey, *addrFlag, *tempMode)
+		return
 	}
 
 	// Create client

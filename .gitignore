@@ -9,3 +9,7 @@ peers/*
 
 # release builds (make dist)
 dist/
+
+# TUI chat log (plaintext, 0600; store.go)
+viper_chats.json
+viper_chats.json.*

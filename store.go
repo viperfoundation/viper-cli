@@ -1,0 +1,125 @@
+package main
+
+// Local chat store for the TUI: the relay deletes a message once it is delivered, so contacts and the chat log
+// live in one JSON file next to the identity (owner-only, 0600). Plaintext on disk, as the app keeps chats on the phone.
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"time"
+)
+
+const chatsFile = "viper_chats.json"
+
+type contact struct {
+	Key  string `json:"key"`
+	Name string `json:"name,omitempty"`
+}
+
+// Message states follow the app: pending (clock), sent (relay accepted), failed; "" = received.
+const (
+	statePending = "pending"
+	stateSent    = "sent"
+	stateFailed  = "failed"
+)
+
+type storedMsg struct {
+	ID    string `json:"id"`
+	Peer  string `json:"peer"`
+	Mine  bool   `json:"mine"`
+	Text  string `json:"text"`
+	At    int64  `json:"at"`
+	State string `json:"state,omitempty"`
+}
+
+type chatStore struct {
+	path     string // "" = memory only (-temp writes nothing)
+	Contacts []contact     `json:"contacts"`
+	Messages []storedMsg   `json:"messages"`
+	Unread   map[string]int `json:"unread,omitempty"`
+}
+
+// loadStore reads path; a missing file is an empty store. An unreadable file is moved aside, never deleted.
+func loadStore(path string) (*chatStore, error) {
+	s := &chatStore{path: path, Unread: map[string]int{}}
+	if path == "" {
+		return s, nil
+	}
+	b, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return s, nil
+	}
+	if err == nil {
+		err = json.Unmarshal(b, s)
+	}
+	if err != nil {
+		aside := fmt.Sprintf("%s.broken-%d", path, time.Now().Unix())
+		os.Rename(path, aside)
+		s = &chatStore{path: path, Unread: map[string]int{}}
+		return s, fmt.Errorf("chat file unreadable (%v), moved to %s", err, aside)
+	}
+	if s.Unread == nil {
+		s.Unread = map[string]int{}
+	}
+	return s, nil
+}
+
+// save writes the whole store via a temp file and rename, owner-only.
+// shortcut: rewrites the full file on every change; move to an append log if chats grow to many MB.
+func (s *chatStore) save() error {
+	if s.path == "" {
+		return nil
+	}
+	b, err := json.MarshalIndent(s, "", " ")
+	if err != nil {
+		return err
+	}
+	tmp := s.path + ".tmp"
+	if err := os.WriteFile(tmp, b, 0600); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmp, 0600); err != nil { // WriteFile keeps the mode of an existing file
+		return err
+	}
+	return os.Rename(tmp, s.path)
+}
+
+func (s *chatStore) contact(key string) *contact {
+	for i := range s.Contacts {
+		if s.Contacts[i].Key == key {
+			return &s.Contacts[i]
+		}
+	}
+	return nil
+}
+
+// addContact adds key (or renames it when name is given) and reports whether it was new.
+func (s *chatStore) addContact(key, name string) bool {
+	if c := s.contact(key); c != nil {
+		if name != "" {
+			c.Name = name
+		}
+		return false
+	}
+	s.Contacts = append(s.Contacts, contact{Key: key, Name: name})
+	return true
+}
+
+func (s *chatStore) setState(id, state string) {
+	for i := range s.Messages {
+		if s.Messages[i].ID == id {
+			s.Messages[i].State = state
+		}
+	}
+}
+
+func (s *chatStore) chat(peer string) []storedMsg {
+	var out []storedMsg
+	for _, m := range s.Messages {
+		if m.Peer == peer {
+			out = append(out, m)
+		}
+	}
+	return out
+}

@@ -1,0 +1,746 @@
+package main
+
+// Full-screen terminal UI (the default for a person at a terminal), modelled on the Viper app: chat list on the left
+// with Saved Messages pinned on top, the open chat on the right with bubbles (mine right in the accent colour),
+// delivery marks, an input bar, and overlays for a new chat, my profile and help. -plain / -bot / pipes keep the
+// line interface (main.go). Chats live in viper_chats.json (store.go), because the relay forgets delivered messages.
+
+import (
+	"fmt"
+	"io"
+	"log"
+	"os"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/atotto/clipboard"
+	"github.com/charmbracelet/bubbles/textinput"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
+)
+
+// useTUI: the full-screen UI only for a person at a terminal; -plain, -bot and pipes get the line interface.
+func useTUI(plain, bot, stdinTTY, stdoutTTY bool) bool {
+	return !plain && !bot && stdinTTY && stdoutTTY
+}
+
+type focusArea int
+
+const (
+	focusList focusArea = iota
+	focusInput
+)
+
+type overlayKind int
+
+const (
+	ovNone overlayKind = iota
+	ovNewChat
+	ovProfile
+	ovHelp
+)
+
+// Messages into the model.
+type incomingMsg struct {
+	from, text string
+	at         time.Time
+}
+type sentMsg struct {
+	id  string
+	err error
+}
+type relayMsg struct {
+	status string // "online", "connecting", or an error text
+	send   func(peer, text string) error
+	ping   func() error
+}
+type presenceMsg struct {
+	key    string
+	online bool
+}
+type pingTick struct{}
+
+type tuiModel struct {
+	st                *chatStore
+	me, relayKey      string
+	relay             string
+	w, h              int
+	sel, scroll       int
+	focus             focusArea
+	ov                overlayKind
+	input             textinput.Model
+	newKey, newName   textinput.Model
+	newField          int
+	newErr, flash     string
+	online            map[string]bool
+	send              func(peer, text string) error
+	ping              func() error
+	copy              func(string) error
+	now               func() time.Time
+	seq               int
+}
+
+func newTUI(st *chatStore, me, relayKey string) tuiModel {
+	in := textinput.New()
+	in.Placeholder = "Message"
+	in.Prompt = ""
+	in.CharLimit = 4000
+	k := textinput.New()
+	k.Placeholder = "64 hex characters"
+	k.Prompt = ""
+	k.CharLimit = 64
+	n := textinput.New()
+	n.Placeholder = "optional, stays on this computer"
+	n.Prompt = ""
+	n.CharLimit = 64
+	return tuiModel{st: st, me: me, relayKey: relayKey, relay: "connecting", w: 100, h: 30, input: in, newKey: k,
+		newName: n, online: map[string]bool{}, copy: clipboard.WriteAll, now: time.Now}
+}
+
+func (m tuiModel) Init() tea.Cmd { return nil }
+
+// rows: Saved Messages first (like the app), then chats by their last message, newest first.
+func (m tuiModel) rows() []string {
+	last := map[string]int64{}
+	for _, msg := range m.st.Messages {
+		last[msg.Peer] = msg.At
+	}
+	var keys []string
+	for _, c := range m.st.Contacts {
+		if c.Key != m.me {
+			keys = append(keys, c.Key)
+		}
+	}
+	sort.SliceStable(keys, func(i, j int) bool { return last[keys[i]] > last[keys[j]] })
+	return append([]string{m.me}, keys...)
+}
+
+func (m tuiModel) current() string {
+	r := m.rows()
+	if m.sel >= len(r) {
+		return r[len(r)-1]
+	}
+	return r[m.sel]
+}
+
+func shortKey(k string) string {
+	if len(k) <= 12 {
+		return k
+	}
+	return k[:6] + "…" + k[len(k)-4:]
+}
+
+func (m tuiModel) name(key string) string {
+	if key == m.me {
+		return "Saved Messages"
+	}
+	if c := m.st.contact(key); c != nil && c.Name != "" {
+		return c.Name
+	}
+	return shortKey(key)
+}
+
+func (m *tuiModel) selectRow(i int) {
+	n := len(m.rows())
+	m.sel = max(0, min(i, n-1))
+	m.scroll = 0
+	if m.st.Unread[m.current()] > 0 {
+		delete(m.st.Unread, m.current())
+		m.save()
+	}
+}
+
+func (m *tuiModel) save() {
+	if err := m.st.save(); err != nil {
+		m.flash = "could not save chats: " + err.Error()
+	}
+}
+
+func (m *tuiModel) focusTo(f focusArea) {
+	m.focus = f
+	if f == focusInput {
+		m.input.Focus()
+	} else {
+		m.input.Blur()
+	}
+}
+
+func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.w, m.h = msg.Width, msg.Height
+		return m, nil
+	case relayMsg:
+		m.relay = msg.status
+		if msg.send != nil {
+			m.send, m.ping = msg.send, msg.ping
+			return m, tea.Tick(5*time.Second, func(time.Time) tea.Msg { return pingTick{} })
+		}
+		return m, nil
+	case pingTick:
+		ping := m.ping
+		return m, func() tea.Msg {
+			if err := ping(); err != nil {
+				return relayMsg{status: "reconnecting", send: m.send, ping: ping}
+			}
+			return relayMsg{status: "online", send: m.send, ping: ping}
+		}
+	case presenceMsg:
+		m.online[msg.key] = msg.online
+		return m, nil
+	case incomingMsg:
+		m.receive(msg)
+		return m, nil
+	case sentMsg:
+		state := stateSent
+		if msg.err != nil {
+			state = stateFailed
+			m.flash = "not sent: " + msg.err.Error()
+		}
+		m.st.setState(msg.id, state)
+		m.save()
+		return m, nil
+	case tea.KeyMsg:
+		return m.key(msg)
+	}
+	return m, nil
+}
+
+func (m *tuiModel) receive(in incomingMsg) {
+	cur := m.current()
+	if m.st.addContact(in.from, "") {
+		m.sel = indexOf(m.rows(), cur) // a new chat must not move the selection
+	}
+	m.seq++
+	m.st.Messages = append(m.st.Messages, storedMsg{ID: fmt.Sprintf("in-%d-%d", in.at.UnixNano(), m.seq),
+		Peer: in.from, Text: in.text, At: in.at.Unix()})
+	if in.from != cur || m.ov != ovNone {
+		m.st.Unread[in.from]++
+	}
+	m.sel = indexOf(m.rows(), cur)
+	m.save()
+}
+
+func indexOf(xs []string, x string) int {
+	for i, v := range xs {
+		if v == x {
+			return i
+		}
+	}
+	return 0
+}
+
+func (m tuiModel) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+	m.flash = ""
+	switch k.String() {
+	case "ctrl+c":
+		return m, tea.Quit
+	case "ctrl+n":
+		m.ov, m.newField, m.newErr = ovNewChat, 0, ""
+		m.newKey.SetValue("")
+		m.newName.SetValue("")
+		m.newKey.Focus()
+		m.newName.Blur()
+		return m, nil
+	case "ctrl+p":
+		m.ov = ovProfile
+		return m, nil
+	}
+	switch m.ov {
+	case ovHelp:
+		if k.String() == "esc" || k.String() == "?" || k.String() == "q" {
+			m.ov = ovNone
+		}
+		return m, nil
+	case ovProfile:
+		switch k.String() {
+		case "esc", "q":
+			m.ov = ovNone
+		case "enter", "c":
+			if err := m.copy(m.me); err != nil {
+				m.flash = "copy failed; select the key with the mouse"
+			} else {
+				m.flash = "Your public key is copied"
+			}
+		}
+		return m, nil
+	case ovNewChat:
+		return m.newChatKey(k)
+	}
+
+	switch k.String() {
+	case "up":
+		m.selectRow(m.sel - 1)
+		return m, nil
+	case "down":
+		m.selectRow(m.sel + 1)
+		return m, nil
+	case "pgup":
+		m.scroll += 5
+		return m, nil
+	case "pgdown":
+		m.scroll = max(0, m.scroll-5)
+		return m, nil
+	case "tab":
+		m.focusTo(1 - m.focus)
+		return m, nil
+	}
+	if m.focus == focusList {
+		switch k.String() {
+		case "enter", "right":
+			m.focusTo(focusInput)
+			return m, nil
+		case "?":
+			m.ov = ovHelp
+			return m, nil
+		}
+		if k.Type != tea.KeyRunes && k.Type != tea.KeySpace {
+			return m, nil
+		}
+		m.focusTo(focusInput) // typing in the list starts a message in the open chat
+	}
+	switch k.String() {
+	case "esc":
+		m.focusTo(focusList)
+		return m, nil
+	case "enter":
+		return m.sendInput()
+	}
+	var cmd tea.Cmd
+	m.input, cmd = m.input.Update(k)
+	return m, cmd
+}
+
+func (m tuiModel) sendInput() (tea.Model, tea.Cmd) {
+	text := strings.TrimSpace(m.input.Value())
+	if text == "" {
+		return m, nil
+	}
+	m.input.SetValue("")
+	peer := m.current()
+	now := m.now()
+	m.seq++
+	id := fmt.Sprintf("out-%d-%d", now.UnixNano(), m.seq)
+	m.st.Messages = append(m.st.Messages, storedMsg{ID: id, Peer: peer, Mine: true, Text: text, At: now.Unix(), State: statePending})
+	m.scroll = 0
+	m.sel = indexOf(m.rows(), peer)
+	if m.send == nil {
+		m.st.setState(id, stateFailed)
+		m.flash = "not connected to the relay yet"
+		m.save()
+		return m, nil
+	}
+	m.save()
+	send := m.send
+	return m, func() tea.Msg { return sentMsg{id: id, err: send(peer, text)} }
+}
+
+func (m tuiModel) newChatKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch k.String() {
+	case "esc":
+		m.ov = ovNone
+		return m, nil
+	case "tab", "shift+tab", "up", "down":
+		m.switchNewField(1 - m.newField)
+		return m, nil
+	case "enter":
+		if m.newField == 0 {
+			m.switchNewField(1)
+			return m, nil
+		}
+		key := strings.ToLower(strings.TrimSpace(m.newKey.Value()))
+		if err := validPeerKey(key); err != nil {
+			m.newErr = err.Error()
+			m.switchNewField(0)
+			return m, nil
+		}
+		if key != m.me {
+			m.st.addContact(key, strings.TrimSpace(m.newName.Value()))
+			m.save()
+		}
+		m.ov = ovNone
+		m.selectRow(indexOf(m.rows(), key))
+		m.focusTo(focusInput)
+		return m, nil
+	}
+	var cmd tea.Cmd
+	if m.newField == 0 {
+		m.newKey, cmd = m.newKey.Update(k)
+	} else {
+		m.newName, cmd = m.newName.Update(k)
+	}
+	return m, cmd
+}
+
+func (m *tuiModel) switchNewField(f int) {
+	m.newField = f
+	if f == 0 {
+		m.newKey.Focus()
+		m.newName.Blur()
+	} else {
+		m.newName.Focus()
+		m.newKey.Blur()
+	}
+}
+
+// validPeerKey: 64 hex characters that are a usable Ed25519 point (the same checks sealedMessage makes).
+func validPeerKey(key string) error {
+	pk, err := hexToPublicKey(key)
+	if err != nil || len(pk) != 32 {
+		return fmt.Errorf("a public key is 64 hex characters")
+	}
+	if _, err := ed25519PublicKeyToX25519(pk); err != nil {
+		return fmt.Errorf("this is not a valid public key")
+	}
+	return nil
+}
+
+// ---- view ----
+
+var (
+	accent    = lipgloss.Color("#3ED9A4") // the app's dark-mode mint
+	accentBg  = lipgloss.Color("#1AAA7E")
+	dim       = lipgloss.NewStyle().Foreground(lipgloss.Color("244"))
+	bold      = lipgloss.NewStyle().Bold(true)
+	green     = lipgloss.NewStyle().Foreground(lipgloss.Color("#3ED9A4"))
+	warn      = lipgloss.NewStyle().Foreground(lipgloss.Color("214"))
+	red       = lipgloss.NewStyle().Foreground(lipgloss.Color("203"))
+	mineStyle = lipgloss.NewStyle().Background(accentBg).Foreground(lipgloss.Color("#FFFFFF")).Padding(0, 1)
+	theirs    = lipgloss.NewStyle().Background(lipgloss.Color("237")).Foreground(lipgloss.Color("255")).Padding(0, 1)
+	selStyle  = lipgloss.NewStyle().Background(lipgloss.Color("236")).Foreground(lipgloss.Color("255"))
+	badge     = lipgloss.NewStyle().Background(accentBg).Foreground(lipgloss.Color("#FFFFFF")).Bold(true).Padding(0, 1)
+)
+
+// pane draws content in a w×h rounded box; lines are cut, never wrapped, so the screen keeps its height.
+func pane(w, h int, active bool, content string) string {
+	c := lipgloss.Color("240")
+	if active {
+		c = accent
+	}
+	ls := strings.Split(content, "\n")
+	ls = ls[:min(len(ls), h-2)]
+	for i, l := range ls {
+		ls[i] = ansi.Truncate(l, w-2, "…")
+	}
+	return lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(c).Width(w - 2).Height(h - 2).
+		Render(strings.Join(ls, "\n"))
+}
+
+func (m tuiModel) clock(at int64) string {
+	t, now := time.Unix(at, 0), m.now()
+	if t.Year() == now.Year() && t.YearDay() == now.YearDay() {
+		return t.Format("15:04")
+	}
+	return t.Format("Jan 2")
+}
+
+// spread puts l at the left and r at the right of a w-wide line.
+func spread(l, r string, w int) string {
+	gap := w - lipgloss.Width(l) - lipgloss.Width(r)
+	if gap < 1 {
+		l = ansi.Truncate(l, max(0, w-lipgloss.Width(r)-2), "…")
+		gap = max(1, w-lipgloss.Width(l)-lipgloss.Width(r))
+	}
+	return l + strings.Repeat(" ", gap) + r
+}
+
+func (m tuiModel) View() string {
+	w, h := max(m.w, 60), max(m.h, 16)
+	lw := min(36, w/3)
+	rw := w - lw
+	bodyH := h - 2
+
+	relay := green.Render("● relay online")
+	switch {
+	case m.relay == "connecting" || m.relay == "reconnecting":
+		relay = warn.Render("◌ " + m.relay + "…")
+	case m.relay != "online":
+		relay = red.Render("○ " + m.relay)
+	}
+	header := spread(" "+lipgloss.NewStyle().Foreground(accent).Bold(true).Render("Viper")+dim.Render("  you ")+shortKey(m.me), relay+" ", w)
+
+	body := lipgloss.JoinHorizontal(lipgloss.Top, m.listView(lw, bodyH), m.chatView(rw, bodyH))
+	switch m.ov {
+	case ovNewChat:
+		body = place(body, m.newChatView(), w)
+	case ovProfile:
+		body = place(body, m.profileView(), w)
+	case ovHelp:
+		body = place(body, helpView(), w)
+	}
+
+	foot := dim.Render(" ↑↓ chats · Enter open/send · Tab focus · Ctrl+N new chat · Ctrl+P profile · ? help · Ctrl+C quit")
+	if m.flash != "" {
+		foot = " " + warn.Render(m.flash)
+	}
+	return header + "\n" + body + "\n" + ansi.Truncate(foot, w, "…")
+}
+
+func (m tuiModel) listView(w, h int) string {
+	iw := w - 2
+	var lines []string
+	cur := m.current()
+	for _, key := range m.rows() {
+		dot := "  "
+		if m.online[key] {
+			dot = green.Render("● ")
+		}
+		var lastText, when string
+		for i := len(m.st.Messages) - 1; i >= 0; i-- {
+			if msg := m.st.Messages[i]; msg.Peer == key {
+				lastText, when = msg.Text, m.clock(msg.At)
+				if msg.Mine && key != m.me {
+					lastText = "You: " + lastText
+				}
+				break
+			}
+		}
+		if lastText == "" && key == m.me {
+			lastText = "notes to yourself"
+		}
+		unread := ""
+		if n := m.st.Unread[key]; n > 0 {
+			unread = badge.Render(fmt.Sprint(n))
+		}
+		l1 := spread(dot+bold.Render(m.name(key)), dim.Render(when), iw)
+		l2 := spread("  "+dim.Render(strings.ReplaceAll(lastText, "\n", " ")), unread, iw)
+		if key == cur {
+			st := selStyle
+			if m.focus == focusList && m.ov == ovNone {
+				st = st.Background(lipgloss.Color("23"))
+			}
+			// plain text inside: nested styles would reset the row background after each span
+			plain := func(s string) string { return st.Width(iw).Render(ansi.Strip(s)) }
+			l1, l2 = plain(l1), plain(l2)
+		}
+		lines = append(lines, l1, l2, "")
+	}
+	inner := h - 2
+	// keep the selected row on screen
+	start := 0
+	if selLine := m.sel*3 + 2; selLine >= inner-1 {
+		start = selLine - inner + 2
+	}
+	lines = lines[min(start, len(lines)):]
+	if len(lines) > inner-1 {
+		lines = lines[:inner-1]
+	}
+	for len(lines) < inner-1 {
+		lines = append(lines, "")
+	}
+	lines = append(lines, dim.Render(" + Ctrl+N  new chat"))
+	return pane(w, h, m.focus == focusList && m.ov == ovNone, strings.Join(lines, "\n"))
+}
+
+func stateMark(s string) string {
+	switch s {
+	case statePending:
+		return " ◷"
+	case stateSent:
+		return " ✓"
+	case stateFailed:
+		return red.Render(" ! not sent")
+	}
+	return ""
+}
+
+func (m tuiModel) chatView(w, h int) string {
+	iw := w - 2
+	peer := m.current()
+	sub := dim.Render(shortKey(peer))
+	if peer == m.me {
+		sub = dim.Render("your notes, encrypted to your own key")
+	} else if m.online[peer] {
+		sub = green.Render("online")
+	}
+	head := []string{
+		spread(" "+bold.Render(m.name(peer))+"  "+sub, "", iw),
+		" " + dim.Render("[e2e] encrypted end to end · the relay only carries ciphertext"),
+		dim.Render(strings.Repeat("─", iw)),
+	}
+
+	maxB := max(20, iw*3/4)
+	var lines []string
+	msgs := m.st.chat(peer)
+	for _, msg := range msgs {
+		meta := m.clock(msg.At)
+		st, pos := theirs, lipgloss.Left
+		if msg.Mine {
+			meta += stateMark(msg.State)
+			st, pos = mineStyle, lipgloss.Right
+		}
+		text := msg.Text
+		if lipgloss.Width(text)+2 > maxB {
+			st = st.Width(maxB)
+		}
+		b := st.Render(text) + "\n" + lipgloss.PlaceHorizontal(lipgloss.Width(st.Render(text)), pos, dim.Render(meta))
+		for _, l := range strings.Split(lipgloss.PlaceHorizontal(iw-2, pos, b), "\n") {
+			lines = append(lines, " "+l)
+		}
+		lines = append(lines, "")
+	}
+	if len(msgs) == 0 {
+		hint := "No messages here yet. Type below and press Enter."
+		if peer == m.me {
+			hint = "Saved Messages: notes to yourself, encrypted to your own key."
+		}
+		lines = append(lines, "", lipgloss.PlaceHorizontal(iw, lipgloss.Center, dim.Render(hint)))
+		if len(m.rows()) == 1 {
+			lines = append(lines, "", lipgloss.PlaceHorizontal(iw, lipgloss.Center,
+				dim.Render("Your account is a key. Ctrl+N starts a chat with a friend's key.")))
+		}
+	}
+
+	areaH := h - 2 - len(head) - 3
+	end := len(lines) - min(m.scroll, max(0, len(lines)-areaH))
+	start := max(0, end-areaH)
+	view := lines[start:end]
+	for len(view) < areaH {
+		view = append([]string{""}, view...)
+	}
+
+	in := m.input
+	in.Width = iw - 6
+	box := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("240")).Width(iw - 2)
+	if m.focus == focusInput && m.ov == ovNone {
+		box = box.BorderForeground(accent)
+	}
+	all := append(append(head, view...), box.Render(in.View()))
+	return pane(w, h, false, strings.Join(all, "\n"))
+}
+
+func card(title string, lines ...string) string {
+	return lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(accent).Padding(1, 2).
+		Render(lipgloss.NewStyle().Foreground(accent).Bold(true).Render(title) + "\n\n" + strings.Join(lines, "\n"))
+}
+
+func (m tuiModel) newChatView() string {
+	field := func(i int, label string, in textinput.Model) string {
+		in.Width = 66
+		c := lipgloss.Color("240")
+		if m.newField == i {
+			c = accent
+		}
+		return label + "\n" + lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(c).Width(68).Render(in.View())
+	}
+	errLine := ""
+	if m.newErr != "" {
+		errLine = red.Render(m.newErr)
+	}
+	return card("New Chat",
+		field(0, "Public key", m.newKey),
+		field(1, "Contact name", m.newName),
+		errLine,
+		dim.Render("Enter next / start chat · Tab switch field · Esc cancel"))
+}
+
+func (m tuiModel) profileView() string {
+	flash := ""
+	if m.flash != "" {
+		flash = green.Render(m.flash)
+	}
+	return card("Your public key",
+		bold.Render(m.me),
+		"",
+		"Anyone with this key can write to you. No phone, no email:",
+		"your account is this key; the private half never leaves this computer.",
+		"",
+		dim.Render("Relay "+shortKey(m.relayKey)+" · "+m.relay),
+		flash,
+		dim.Render("Enter or c copy · Esc close"))
+}
+
+func helpView() string {
+	rows := [][2]string{
+		{"↑ / ↓", "previous / next chat"},
+		{"Enter", "open the chat · send the message"},
+		{"Tab", "switch between the chat list and the input"},
+		{"Esc", "back to the list · close a window"},
+		{"PgUp / PgDn", "scroll the chat"},
+		{"Ctrl+N", "new chat: paste a public key"},
+		{"Ctrl+P", "my profile: show and copy my key"},
+		{"?", "this help (from the list)"},
+		{"Ctrl+C", "quit"},
+	}
+	var ls []string
+	for _, r := range rows {
+		ls = append(ls, lipgloss.NewStyle().Foreground(accent).Width(14).Render(r[0])+r[1])
+	}
+	ls = append(ls, "", dim.Render("For scripts and AI agents: viper-cli -plain (/msg, /history, exit)."))
+	return card("Keys", ls...)
+}
+
+// place draws fg centred over bg (bg is w cells wide).
+func place(bg, fg string, w int) string {
+	bl, fl := strings.Split(bg, "\n"), strings.Split(fg, "\n")
+	fw := lipgloss.Width(fg)
+	x, y := max(0, (w-fw)/2), max(0, (len(bl)-len(fl))/2)
+	for i, l := range fl {
+		j := y + i
+		if j >= len(bl) {
+			break
+		}
+		left := ansi.Truncate(bl[j], x, "")
+		left += strings.Repeat(" ", max(0, x-lipgloss.Width(left)))
+		bl[j] = ansi.Truncate(left+l+ansi.TruncateLeft(bl[j], x+fw, ""), w, "")
+	}
+	return strings.Join(bl, "\n")
+}
+
+// ---- running against the relay ----
+
+// runTUI owns the terminal: the client's own prints and logs are silenced, the screen goes to the real stdout.
+func runTUI(serverKey, addr string, temp bool) {
+	tty := os.Stdout
+	devnull, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err == nil {
+		os.Stdout = devnull
+	}
+	log.SetOutput(io.Discard) // shortcut: logs are dropped in the TUI; run -plain to see them
+
+	client, err := NewClientRelay(serverKey, temp)
+	if err != nil {
+		fmt.Fprintln(tty, tag("error")+" "+err.Error())
+		os.Exit(1)
+	}
+	path := chatsFile
+	if temp {
+		path = ""
+	}
+	st, loadErr := loadStore(path)
+	m := newTUI(st, publicKeyToHex(client.publicKey), serverKey)
+	if loadErr != nil {
+		m.flash = loadErr.Error()
+	}
+	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithOutput(tty))
+	client.onMessage = func(from, text string) { p.Send(incomingMsg{from: from, text: text, at: time.Now()}) }
+	go func() {
+		client.fixedAddr = addr != ""
+		if err := client.Connect(resolveRelayAddr(addr, serverKey, findServerAddress)); err != nil {
+			p.Send(relayMsg{status: "offline: " + strings.SplitN(err.Error(), "\n", 2)[0]})
+			return
+		}
+		if !temp {
+			client.SaveKeys()
+		}
+		send := func(peer, text string) error {
+			msg, err := client.sealedMessage(peer, text)
+			if err != nil {
+				return err
+			}
+			return client.deliver(msg)
+		}
+		p.Send(relayMsg{status: "online", send: send, ping: client.Ping})
+	}()
+	_, err = p.Run()
+	if client.peer != nil {
+		client.Disconnect()
+	}
+	os.Stdout = tty
+	if err != nil {
+		fmt.Println(tag("error") + " " + err.Error())
+		os.Exit(1)
+	}
+}
