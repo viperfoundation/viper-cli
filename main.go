@@ -480,8 +480,13 @@ func (c *ClientRelay) Output(message string) {
 	fmt.Print(message)
 }
 
-// registerTL registers the chat wire types (called once, from Connect; tests call it in TestMain).
-func registerTL() {
+var registerTLOnce sync.Once
+
+// registerTL registers the chat wire types once per process (Connect calls it; tests call it in TestMain).
+// tl.Register panics on a second registration, so a second Connect in the same process used to crash.
+func registerTL() { registerTLOnce.Do(registerTLTypes) }
+
+func registerTLTypes() {
 	tl.Register(ChatMessage{}, "chat.message from:string to:string content:string timestamp:long message_id:int256 = chat.Message")
 	tl.Register(ChatResponse{}, "chat.response success:bool message:string message_id:int256 = chat.Response")
 	tl.Register(MessageHistoryRequest{}, "chat.message_history_request from:string peer_key:string message_id:int256 = chat.MessageHistoryRequest")
