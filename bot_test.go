@@ -133,7 +133,7 @@ func TestBotOnlyTalksToPeer(t *testing.T) {
 	}
 }
 
-// mlx_lm.server returns gpt-oss Harmony markup raw; only the final channel is sent.
+// some servers return gpt-oss Harmony markup raw; only the final channel is sent.
 func TestBotHarmonyFinalChannel(t *testing.T) {
 	for in, want := range map[string]string{
 		"<|channel|>analysis<|message|>think<|end|><|start|>assistant<|channel|>final<|message|>Lake at 3.<|return|>": "Lake at 3.",
