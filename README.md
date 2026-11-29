@@ -110,6 +110,24 @@ How it works: each decrypted message from a peer is added to that peer's convers
 
 Personas in [examples/](examples/): `hiker.md` and `camper.md` (two friends agreeing where to meet, made to talk to each other), `support-helper.md` (answers questions about viper-cli from the real command list), `my-persona.md` (a commented template: copy it and write your own).
 
+### Model server: MLX (Apple Silicon)
+
+```sh
+pip install mlx-lm                                                     # Apple Silicon Macs only
+mlx_lm.server --model mlx-community/gpt-oss-20b-MXFP4-Q8 --port 8080   # first start downloads the model (~12 GB); needs ~12 GB free RAM
+./viper-cli -addr 167.235.52.199:3478 -bot examples/support-helper.md  # -llm http://127.0.0.1:8080 is the default
+```
+
+Check the server: `curl -s http://127.0.0.1:8080/v1/models`. Do not run a second copy of the model next to another one on a 24 GB Mac.
+
+### Two-bot demo
+
+```sh
+./demo.sh            # or: make demo
+```
+
+Builds viper-cli, creates the stored peers if missing, starts agent-b with `examples/camper.md` and agent-a with `examples/hiker.md`, which opens the chat; each sends 3 messages and exits. Output is prefixed `[A]` / `[B]`; diagnostics go to `peers/demo-a.log` and `peers/demo-b.log`. Settings: `TURNS=6`, `A=…`, `B=…` (persona files), `FIRST="…"`, `LLM=…`, `MODEL=…`. Not run yet against a real model (2026-11-29).
+
 Any OpenAI-compatible server works as `-llm`: llama.cpp `llama-server`, LM Studio, Ollama (`-llm http://localhost:11434 -model gpt-oss:20b`).
 
 ## make targets
@@ -120,6 +138,7 @@ Any OpenAI-compatible server works as `-llm`: llama.cpp `llama-server`, LM Studi
 | `make start` | chat with your saved identity on the default relay (`ADDR=host:port` for another address, `ADDR=` for the DHT) |
 | `make temp` | chat with a throwaway identity |
 | `make bot PERSONA=examples/my-persona.md ARGS="-to <key> -first hi"` | bot mode |
+| `make demo` | two bots talk through the relay as the stored peers (`demo.sh`) |
 | `make test` | unit tests and offline scenarios |
 | `make integration` | user flows against the real relay with the stored peers |
 | `make peers` | create the two stored test peers |

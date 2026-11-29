@@ -1,4 +1,4 @@
-# viper-cli: make build | start | temp | bot | test | integration | peers | dist
+# viper-cli: make build | start | temp | bot | demo | test | integration | peers | dist
 # Extra flags: make start ADDR=host:port ARGS=...; make bot PERSONA=examples/my-persona.md ARGS="-to <key> -first hi"
 GO ?= go
 ARGS ?=
@@ -7,7 +7,7 @@ PERSONA ?= examples/support-helper.md
 VERSION := $(shell git describe --always --dirty 2>/dev/null || echo dev)
 TARGETS := darwin/arm64 darwin/amd64 linux/amd64
 
-.PHONY: build start temp bot test integration peers dist
+.PHONY: build start temp bot demo test integration peers dist
 
 build:
 	$(GO) build -o viper-cli .
@@ -23,6 +23,10 @@ temp: build
 # answer incoming messages with a local model (model server: README, Bot)
 bot: build
 	./viper-cli -bot $(PERSONA) $(if $(ADDR),-addr $(ADDR)) $(ARGS)
+
+# two bots talk through the relay as peers/agent-a and peers/agent-b (needs a model server, README: Bot)
+demo:
+	./demo.sh
 
 # unit tests and offline scenarios, no network
 test:
