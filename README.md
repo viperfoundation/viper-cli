@@ -41,6 +41,23 @@ Screens (real run, production relay, the two stored test peers): [chat list](doc
 
 In the TUI the diagnostic log lines are not shown; run `-plain` to see them. The rest of this README describes the `-plain` interface unless it says TUI.
 
+## Download and verify
+
+Builds are on [GitHub Releases](https://github.com/viperfoundation/viper-cli/releases): `viper-cli-linux-amd64`, `viper-cli-linux-arm64`, and for macOS one universal file `viper-cli-macos` (Apple Silicon and Intel), plus `SHA256SUMS` and its signature `SHA256SUMS.sig`.
+
+Every release is signed by **Maksim Chernyshov** with the ed25519 release key in this repo, [`RELEASE_KEY.pub`](RELEASE_KEY.pub) (fingerprint `SHA256:RWp7hG0cDhA5zz3WDfJFUir50pU42fVvz7VNxTskTFk`). To check that a download is his and unchanged (only `ssh-keygen` and `shasum`, which every Mac and Linux has):
+
+```sh
+# 1. the list of hashes was signed with Maksim Chernyshov's release key
+ssh-keygen -Y verify -f allowed_signers -I "Maksim Chernyshov" -n file -s SHA256SUMS.sig < SHA256SUMS
+#    → Good "file" signature for Maksim Chernyshov with ED25519 key SHA256:RWp7hG0c…
+# 2. your file matches the signed list
+shasum -a 256 -c SHA256SUMS --ignore-missing
+#    → viper-cli-linux-amd64: OK
+```
+
+`allowed_signers` is in this repo; compare the fingerprint above with the one printed in step 1. On macOS the file is also signed by Apple as Developer ID Application: Maksim Chernyshov and notarized: `codesign -dv --verbose=2 viper-cli-macos` and `spctl -a -vv -t install viper-cli-macos` show it.
+
 ## Guide for a new user
 
 The three commands:
