@@ -26,6 +26,8 @@ Go tests outside the model (proofmap reads this list; each line says why no theo
 - `TestX25519FromPublicMatchesFromPrivate` — the X25519 assumption itself (the model takes ECDH as given).
 - `TestChatMessageTLRoundTrip` — TL framing.
 - `TestStoredMessageJSON` — the relay's /history JSON format.
+- `TestOnline` — /online <key>: presence query and its screen line; presence is not modelled.
+- `TestPresenceUpdatePush` — a pushed presence update is shown and acknowledged; presence is not modelled.
 - `TestRegisterWithServer` — /register answers (accepted, refused, one client per IP): relay policy, not modelled.
 - `TestDisconnect` — connection teardown.
 - `TestPing` — transport keepalive.

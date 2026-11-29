@@ -7,7 +7,7 @@ var useColor = os.Getenv("NO_COLOR") == "" && isTerminal(os.Stdout)
 
 var tagColors = map[string]string{
 	"ok": "32", "error": "31", "warn": "33", "info": "36", "msg": "1;35",
-	"sent": "34", "crypto": "2;34", "net": "90", "bot": "95",
+	"sent": "34", "crypto": "2;34", "net": "90", "bot": "95", "online": "1;32", "offline": "90",
 }
 
 func isTerminal(f *os.File) bool {

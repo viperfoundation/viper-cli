@@ -154,6 +154,32 @@ func TestIntegrationBotsTalk(t *testing.T) {
 	}
 }
 
+// /online <agent-b>: online while it is connected; offline after it logs out.
+func TestIntegrationPresence(t *testing.T) {
+	key, addr := relayTarget(t)
+	ca, _ := connectPeer(t, peerNames[0], false, key, addr)
+	cb, _ := connectPeer(t, peerNames[1], false, key, addr)
+	b := publicKeyToHex(cb.publicKey)
+	online := func() string {
+		var err error
+		out := captureStdout(t, func() { err = ca.Online(b) })
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("%s", strings.TrimSpace(out))
+		return out
+	}
+	if out := online(); !strings.Contains(out, "[online] "+b+" online now") {
+		t.Errorf("agent-b connected, /online says %q", out)
+	}
+	cb.Disconnect()
+	cb.gateway.Close()
+	time.Sleep(3 * time.Second)
+	if out := online(); !strings.Contains(out, "[offline] "+b+" ") { // the relay sends last_seen 0 here (logged above)
+		t.Errorf("agent-b logged out, /online says %q", out)
+	}
+}
+
 // The /history tests run last: on the production relay a timed-out /history can break the session for the
 // following logins (README, Known issues).
 

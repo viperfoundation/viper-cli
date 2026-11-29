@@ -28,13 +28,14 @@ import (
 type hub struct {
 	mu      sync.Mutex
 	online  map[string]bool         // registered and not disconnected
+	seen    map[string]int64        // when a client disconnected (presence last_seen)
 	clients map[string]*ClientRelay // every client that ever logged in, to deliver to it
 	store   []StoredMessage
 	inbox   map[string]chan ChatMessage // what each client received, in order (for tests and agents)
 }
 
 func newHub() *hub {
-	return &hub{online: map[string]bool{}, clients: map[string]*ClientRelay{}, inbox: map[string]chan ChatMessage{}}
+	return &hub{online: map[string]bool{}, seen: map[string]int64{}, clients: map[string]*ClientRelay{}, inbox: map[string]chan ChatMessage{}}
 }
 
 // hubConn is one client's link to the hub: it plays the role of *rldp.RLDP for that client.
@@ -98,6 +99,7 @@ func (c *hubConn) DoQuery(_ context.Context, max uint64, q, result tl.Serializab
 				*r = ChatResponse{Success: true, Message: "Registered", MessageID: m.MessageID}
 			case "/disconnect":
 				delete(h.online, m.From)
+				h.seen[m.From] = time.Now().Unix()
 				*r = ChatResponse{Success: true, Message: "Disconnected", MessageID: m.MessageID}
 			default:
 				*r = ChatResponse{Success: false, Message: "unknown server command", MessageID: m.MessageID}
@@ -122,6 +124,19 @@ func (c *hubConn) DoQuery(_ context.Context, max uint64, q, result tl.Serializab
 		}
 		inbox <- m
 		*r = ChatResponse{Success: true, Message: "Message delivered", MessageID: m.MessageID}
+		return nil
+	case PresenceSubscribe:
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		var st []string
+		for _, k := range strings.Split(m.PeerPubKeys, ",") {
+			if h.online[k] {
+				st = append(st, k+"|1|0")
+			} else if _, known := h.clients[k]; known {
+				st = append(st, fmt.Sprintf("%s|0|%d", k, h.seen[k]))
+			} // unknown keys: no entry, as a relay that hides them
+		}
+		*result.(*PresenceSubscribeResponse) = PresenceSubscribeResponse{Success: true, Statuses: strings.Join(st, ","), QueryID: m.QueryID}
 		return nil
 	case MessageHistorySizeRequest:
 		body := h.history(m.From, m.PeerKey)
@@ -175,10 +190,14 @@ func run(t *testing.T, c *ClientRelay, line string) string {
 			if err := c.GetMessageHistory(cmd.key); err != nil {
 				fmt.Printf("[warn] Failed to get message history: %v\n", err)
 			}
+		case cmdOnline:
+			if err := c.Online(cmd.key); err != nil {
+				fmt.Printf("[warn] %v\n", err)
+			}
 		case cmdExit:
 			c.Disconnect()
 		default:
-			fmt.Println("[warn] Unknown command. Use /msg or /history")
+			fmt.Println("[warn] Unknown command. Use /msg, /history or /online")
 		}
 		time.Sleep(100 * time.Millisecond) // /msg answers from a goroutine
 	})
@@ -218,12 +237,13 @@ func TestScenarioSavedMessages(t *testing.T) {
 	h.noPlaintext(t, "buy batteries")
 }
 
-// S2. Two users: both online, talk, and both see the same conversation in /history.
+// S2. Two users: Alice sees Bob online (/online <bob>), they talk, and both see the same conversation in /history.
 func TestScenarioTwoUsersChat(t *testing.T) {
 	h := newHub()
 	alice, bob := newParty(t), newParty(t)
 	ca, cb := h.login(t, alice), h.login(t, bob)
 
+	mustContain(t, run(t, ca, "/online "+bob.hex()), "[online] "+bob.hex()+" online now\n")
 	out := run(t, ca, "/msg "+bob.hex()+" meet at the north gate at 6")
 	mustContain(t, out, "[ok] Message delivered (encrypted)", "[msg] Message from "+alice.hex()+": meet at the north gate at 6 (decrypted)")
 	if m := h.next(t, bob.hex()); m.From != alice.hex() {
@@ -264,7 +284,7 @@ func TestScenarioTypos(t *testing.T) {
 	c := h.login(t, newParty(t))
 	mustContain(t, run(t, c, "/msg zz hello"), "[warn] failed to parse target public key")
 	mustContain(t, run(t, c, "/msg abcd"), "[warn] Usage: /msg <public_key> <text>")
-	mustContain(t, run(t, c, "/send abcd hi"), "[warn] Unknown command. Use /msg or /history")
+	mustContain(t, run(t, c, "/send abcd hi"), "[warn] Unknown command. Use /msg, /history or /online")
 	if len(h.store) != 0 {
 		t.Fatalf("relay stored %d messages from typos", len(h.store))
 	}
@@ -283,7 +303,7 @@ func TestScenarioOutsiderCannotRead(t *testing.T) {
 	}
 }
 
-// S6. Logout: exit sends /disconnect; messages to the user wait on the relay again.
+// S6. Logout: exit sends /disconnect; /online shows Bob offline with a last-seen time, and messages wait again.
 func TestScenarioLogout(t *testing.T) {
 	h := newHub()
 	alice, bob := newParty(t), newParty(t)
@@ -293,6 +313,7 @@ func TestScenarioLogout(t *testing.T) {
 	if !cb.peer.(*fakePeer).closed {
 		t.Fatal("exit did not close the connection")
 	}
+	mustContain(t, run(t, ca, "/online "+bob.hex()), "[offline] "+bob.hex()+" last seen "+time.Now().Format("2006-01-02"))
 	mustContain(t, run(t, ca, "/msg "+bob.hex()+" still there?"), "recipient offline")
 }
 
