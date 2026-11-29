@@ -1,5 +1,5 @@
 import ViperCli.Protocol
-/-! Same cases as Go `TestCrossCheckLean` (crosscheck_test.go). `python3 -I crosscheck.py` compares the two outputs.
+/-! Same cases as Go `TestCrossCheckLean` (crosscheck_test.go). `python3 -I proofmap.py` compares the two outputs.
 Parties: a = ⟨1⟩, b = ⟨2⟩, c = ⟨3⟩. Format per line: `case=ok:<text>` | `case=reject` | `case=<number>`. -/
 open ViperCli
 
