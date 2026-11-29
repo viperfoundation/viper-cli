@@ -42,7 +42,21 @@ cd lean && ~/.claude/skills/viper-skill/scripts/model-locks/with-lock.sh build l
 
 The header of `Protocol.lean` lists what is outside the model (crypto assumptions, nonce reuse with a static key, no forward secrecy). The theorems `reflection`, `replay_opens` and `ts_not_authenticated` state real protocol weaknesses (see SECURITY-FINDINGS.md).
 
-The link between model and code is checked by a program, not by comments: `python3 -I lean/crosscheck.py` confirms that every Go test named in the model exists and passes under that name, and that Lean `#eval` of `lean/CrossCheck.lean` equals `lean/crosscheck.expected`, which equals the Go output of `TestCrossCheckLean`.
+The link between model and code is checked by a program, not by comments: **tether** (`lean/tether.py`).
+
+```sh
+python3 -I lean/tether.py                        # exit 0 only if every link holds
+python3 -I lean/tether.py --md lean/TETHER.md    # also regenerate the theorem ↔ test matrix
+python3 -I lean/tether.py --strict               # a theorem without a Go test fails instead of warning
+```
+
+A link is a Go test name in backticks in a theorem's doc comment (`/-- Go: \`TestX/case\` -/`). tether checks, in one run:
+1. **Lean**: every theorem exists, compiles and is proved without `sorry` (`#print axioms`, no `sorryAx`).
+2. **Go**: every linked test exists and passes under that exact name, subtests included (`go test -json`).
+3. **Same cases**: Lean `#eval` of `CrossCheck.lean` = `crosscheck.expected` = Go `TestCrossCheckLean`.
+4. **Coverage both ways**: theorems with no Go test (warning), Go tests no theorem names (listed as outside the model).
+
+The current matrix is in [lean/TETHER.md](lean/TETHER.md). Mutation check: a `sorry` in a proof and a misspelt test name are both reported. `lean/crosscheck.py` is kept as an alias.
 
 ## Local AI (cs-warrior project)
 
