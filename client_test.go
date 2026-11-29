@@ -82,7 +82,7 @@ func TestSendMessageWire(t *testing.T) {
 		if !strings.HasPrefix(m.Content, "ENC|") || strings.Contains(m.Content, text) {
 			t.Fatalf("content not sealed: %q", m.Content)
 		}
-		if got := to.client().tryDecryptMessage(m.Content, m.From); got != text+" 🔓" {
+		if got := to.client().tryDecryptMessage(m.Content, m.From); got != text+" (decrypted)" {
 			t.Fatalf("recipient got %q", got)
 		}
 		if got := c.client().tryDecryptMessage(m.Content, m.From); !strings.Contains(got, "Decryption failed") {
@@ -125,7 +125,7 @@ func TestHistoryContent(t *testing.T) {
 		{"tampered stays sealed", StoredMessage{From: peer.hex(), To: me.hex(), Content: tampered}, tampered, true}, // Lean: tamper_rejected
 		// Lean: history_is_relay_list — the client shows what the relay returned, even a pair it is not part of.
 		{"foreign pair shown raw", StoredMessage{From: other.hex(), To: x.hex(), Content: foreign}, foreign, true},
-		{"unusable sender key skipped", StoredMessage{From: "abcd", To: me.hex(), Content: "ENC|AA==|AA=="}, "ENC|AA==|AA== [⚠️ Failed to decrypt - invalid sender key]", false},
+		{"unusable sender key skipped", StoredMessage{From: "abcd", To: me.hex(), Content: "ENC|AA==|AA=="}, "ENC|AA==|AA== (Failed to decrypt - invalid sender key)", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

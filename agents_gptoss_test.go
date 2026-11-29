@@ -154,7 +154,7 @@ func runAgents(t *testing.T, sc agentScenario, turns int) {
 			t.Fatalf("turn %d: relay saw from=%s plaintext=%v", i+1, got.From[:8], strings.Contains(got.Content, text))
 		}
 		opened := clients[peer].tryDecryptMessage(got.Content, got.From) // what the peer's screen shows
-		read, ok := strings.CutSuffix(opened, " 🔓")
+		read, ok := strings.CutSuffix(opened, " (decrypted)")
 		if !ok || read != text {
 			t.Fatalf("turn %d: peer read %q, sender wrote %q", i+1, opened, text)
 		}
@@ -170,7 +170,7 @@ func runAgents(t *testing.T, sc agentScenario, turns int) {
 	// Offline: the relay stored only ciphertext, and both sides see the whole conversation, decrypted, in /history.
 	for side := 0; h != nil && side < 2; side++ {
 		out := run(t, clients[side], "/history "+keys[1-side])
-		if !strings.Contains(out, fmt.Sprintf("📜 Successfully fetched %d messages", turns)) {
+		if !strings.Contains(out, fmt.Sprintf("[info] Successfully fetched %d messages", turns)) {
 			t.Errorf("%s /history:\n%s", names[side], out)
 		}
 		for i, c := range chats[side] {

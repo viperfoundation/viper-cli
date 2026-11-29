@@ -86,11 +86,11 @@ func TestBotsTalk(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 	})
 	for _, want := range []string{
-		"🤖 [1] to " + kb + ": hi Ben",
-		"🤖 [1] to " + ka + ": B reply 1 to: hi Ben",
-		"🤖 [2] to " + kb + ": A reply 1 to: B reply 1 to: hi Ben",
-		"🤖 [3] to " + ka + ": B reply 3 to: ",
-		"🤖 turn limit (3) reached",
+		"[bot] [1] to " + kb + ": hi Ben",
+		"[bot] [1] to " + ka + ": B reply 1 to: hi Ben",
+		"[bot] [2] to " + kb + ": A reply 1 to: B reply 1 to: hi Ben",
+		"[bot] [3] to " + ka + ": B reply 3 to: ",
+		"[bot] turn limit (3) reached",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("screen lacks %q:\n%s", want, out)
@@ -155,7 +155,7 @@ func TestBotHarmonyFinalChannel(t *testing.T) {
 		waitDone(t, b)
 	})
 	got := h.next(t, publicKeyToHex(ca.publicKey))
-	if txt := ca.tryDecryptMessage(got.Content, got.From); txt != "B reply 1 to: q 🔓" {
+	if txt := ca.tryDecryptMessage(got.Content, got.From); txt != "B reply 1 to: q (decrypted)" {
 		t.Fatalf("A received %q", txt)
 	}
 }
@@ -181,7 +181,7 @@ func TestBotErrors(t *testing.T) {
 		h.next(t, publicKeyToHex(cb.publicKey))
 		time.Sleep(300 * time.Millisecond)
 	})
-	if !strings.Contains(out, "⚠️ bot: model server 500") || b.sent != 0 {
+	if !strings.Contains(out, "[warn] bot: model server 500") || b.sent != 0 {
 		t.Fatalf("sent %d, screen:\n%s", b.sent, out)
 	}
 }

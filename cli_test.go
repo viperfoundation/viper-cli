@@ -67,8 +67,8 @@ func TestListConnections(t *testing.T) {
 		{"ok", func(_, r tl.Serializable) error {
 			*r.(*ChatResponse) = ChatResponse{Success: true, Message: "Online: 2"}
 			return nil
-		}, "🌐 Online: 2\n"},
-		{"transport error", func(_, _ tl.Serializable) error { return errors.New("timeout") }, "⚠️ Failed to get online clients: timeout\n"},
+		}, "[net] Online: 2\n"},
+		{"transport error", func(_, _ tl.Serializable) error { return errors.New("timeout") }, "[warn] Failed to get online clients: timeout\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := &fakeRelay{respond: tc.respond, sent: make(chan struct{}, 1)}
@@ -190,10 +190,10 @@ func TestIncomingMessageOnScreen(t *testing.T) {
 		m    ChatMessage
 		want string
 	}{
-		{"from peer", ChatMessage{From: peer.hex(), To: me.hex(), Content: encFor(t, peer, me, "hi")}, "\n📩 Message from " + peer.hex() + ": hi 🔓\n"},
-		{"to myself", ChatMessage{From: me.hex(), To: me.hex(), Content: encFor(t, me, me, "note")}, "\n📩 Message to yourself: note 🔓\n"},
-		{"plain text", ChatMessage{From: peer.hex(), To: me.hex(), Content: "plain"}, "\n📩 Message from " + peer.hex() + ": plain\n"},
-		{"relay shutdown", ChatMessage{From: "server", Content: "/server_shutdown"}, "\n⚠️ Relay server is shutting down..."},
+		{"from peer", ChatMessage{From: peer.hex(), To: me.hex(), Content: encFor(t, peer, me, "hi")}, "\n[msg] Message from " + peer.hex() + ": hi (decrypted)\n"},
+		{"to myself", ChatMessage{From: me.hex(), To: me.hex(), Content: encFor(t, me, me, "note")}, "\n[msg] Message to yourself: note (decrypted)\n"},
+		{"plain text", ChatMessage{From: peer.hex(), To: me.hex(), Content: "plain"}, "\n[msg] Message from " + peer.hex() + ": plain\n"},
+		{"relay shutdown", ChatMessage{From: "server", Content: "/server_shutdown"}, "\n[warn] Relay server is shutting down..."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := me.client()
@@ -244,10 +244,10 @@ func TestHistoryOnScreen(t *testing.T) {
 		}
 	})
 	for _, want := range []string{
-		"📏 History size: 2 messages",
-		"📜 Successfully fetched 2 messages from history",
-		"📤 [" + stamp + "] You: ping\n",
-		"📥 [" + stamp + "] " + peer.hex()[:8] + "...: pong\n",
+		"[info] History size: 2 messages",
+		"[info] Successfully fetched 2 messages from history",
+		"[sent] [" + stamp + "] You: ping\n",
+		"[msg] [" + stamp + "] " + peer.hex()[:8] + "...: pong\n",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("history output lacks %q:\n%s", want, out)
@@ -350,8 +350,8 @@ func TestResolveRelayAddr(t *testing.T) {
 	}{
 		{"-addr wins", "1.2.3.4:5", other, noDHT, "1.2.3.4:5", ""},
 		{"DHT", "", other, found, "10.0.0.1:1", ""},
-		{"default relay, DHT fails", "", defaultRelayKey, missing, defaultRelayAddr, "⚠️ relay not found in DHT; using the default relay address " + defaultRelayAddr + "\n"},
-		{"other relay, DHT fails", "", other, missing, "127.0.0.1:9000", "⚠️ relay not found in DHT; pass -addr host:port (trying 127.0.0.1:9000)\n"},
+		{"default relay, DHT fails", "", defaultRelayKey, missing, defaultRelayAddr, "[warn] relay not found in DHT; using the default relay address " + defaultRelayAddr + "\n"},
+		{"other relay, DHT fails", "", other, missing, "127.0.0.1:9000", "[warn] relay not found in DHT; pass -addr host:port (trying 127.0.0.1:9000)\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var got string
