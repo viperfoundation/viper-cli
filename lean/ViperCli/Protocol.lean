@@ -69,6 +69,7 @@ Go tests outside the model (proofmap reads this list; each line says why no theo
 - `TestTUIPresenceAndRelayStatus` — relay status and online dot on screen.
 - `TestTUIPresenceSubscribe` — when the TUI subscribes to presence; the relay's presence logic is not modelled.
 - `TestTUIViewFitsTerminal` — screen geometry.
+- `TestTUIOpenChatShowsStoredMessages` — the local chat file shown after a restart: local storage, not modelled.
 
 Standalone file on purpose: the cs-warrior plugin `crypto-protocol` compiles it alone with `lean`.
 -/

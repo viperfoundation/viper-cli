@@ -79,4 +79,4 @@ Go tests outside the model, on purpose (from the `Protocol.lean` header):
 - `TestTUIPresenceAndRelayStatus` — relay status and online dot on screen.
 - `TestTUIPresenceSubscribe` — when the TUI subscribes to presence; the relay's presence logic is not modelled.
 - `TestTUIViewFitsTerminal` — screen geometry.
-- `TestTUIOpenChatShowsStoredMessages` — ✗ not linked and not explained
+- `TestTUIOpenChatShowsStoredMessages` — the local chat file shown after a restart: local storage, not modelled.

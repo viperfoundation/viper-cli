@@ -34,9 +34,9 @@ type storedMsg struct {
 }
 
 type chatStore struct {
-	path     string // "" = memory only (-temp writes nothing)
-	Contacts []contact     `json:"contacts"`
-	Messages []storedMsg   `json:"messages"`
+	path     string         // "" = memory only (-temp writes nothing)
+	Contacts []contact      `json:"contacts"`
+	Messages []storedMsg    `json:"messages"`
 	Unread   map[string]int `json:"unread,omitempty"`
 }
 

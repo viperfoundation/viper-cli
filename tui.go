@@ -70,24 +70,24 @@ type pingTick struct{}
 var pingEvery = 5 * time.Second // tests shorten it
 
 type tuiModel struct {
-	st                *chatStore
-	me, relayKey      string
-	relay             string
-	w, h              int
-	sel, scroll       int
-	focus             focusArea
-	ov                overlayKind
-	input             textinput.Model
-	newKey, newName   textinput.Model
-	newField          int
-	newErr, flash     string
-	online            map[string]bool
-	send              func(peer, text string) error
-	ping              func() error
-	watch             func(peers []string) (map[string]presenceStatus, error)
-	copy              func(string) error
-	now               func() time.Time
-	seq               int
+	st              *chatStore
+	me, relayKey    string
+	relay           string
+	w, h            int
+	sel, scroll     int
+	focus           focusArea
+	ov              overlayKind
+	input           textinput.Model
+	newKey, newName textinput.Model
+	newField        int
+	newErr, flash   string
+	online          map[string]bool
+	send            func(peer, text string) error
+	ping            func() error
+	watch           func(peers []string) (map[string]presenceStatus, error)
+	copy            func(string) error
+	now             func() time.Time
+	seq             int
 }
 
 func newTUI(st *chatStore, me, relayKey string) tuiModel {
