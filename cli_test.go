@@ -1,0 +1,323 @@
+package main
+
+// Client paths not covered by main_test.go / client_test.go: /online, register, disconnect, ping, key files on disk,
+// what the user sees on screen for incoming messages and /history, DHT config loading. No network.
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/xssnick/tonutils-go/adnl"
+	"github.com/xssnick/tonutils-go/adnl/rldp"
+	"github.com/xssnick/tonutils-go/liteclient"
+	"github.com/xssnick/tonutils-go/tl"
+)
+
+// captureStdout returns what fn printed with fmt.Print* (the client writes all user-facing output to stdout).
+func captureStdout(t *testing.T, fn func()) string {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := os.Stdout
+	os.Stdout = w
+	done := make(chan []byte)
+	go func() { b, _ := io.ReadAll(r); done <- b }()
+	defer func() { os.Stdout = old }()
+	fn()
+	w.Close()
+	return string(<-done)
+}
+
+// fakePeer is the part of adnl.Peer the client calls outside RLDP (Ping, Close); any other call panics.
+type fakePeer struct {
+	adnl.Peer
+	pingErr error
+	closed  bool
+}
+
+func (p *fakePeer) Ping(context.Context) (time.Duration, error) { return time.Millisecond, p.pingErr }
+func (p *fakePeer) Close()                                      { p.closed = true }
+
+func serverCmd(t *testing.T, f *fakeRelay, i int) ChatMessage {
+	t.Helper()
+	m, ok := f.queries[i].query.(ChatMessage)
+	if !ok || m.To != "server" || len(m.MessageID) != 32 {
+		t.Fatalf("query %d is not a server command: %+v", i, f.queries[i].query)
+	}
+	return m
+}
+
+func TestListConnections(t *testing.T) {
+	me := newParty(t)
+	for _, tc := range []struct {
+		name    string
+		respond func(q, r tl.Serializable) error
+		want    string
+	}{
+		{"ok", func(_, r tl.Serializable) error {
+			*r.(*ChatResponse) = ChatResponse{Success: true, Message: "Online: 2"}
+			return nil
+		}, "🌐 Online: 2\n"},
+		{"transport error", func(_, _ tl.Serializable) error { return errors.New("timeout") }, "⚠️ Failed to get online clients: timeout\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeRelay{respond: tc.respond, sent: make(chan struct{}, 1)}
+			c := me.client()
+			c.rldp = f
+			out := captureStdout(t, func() {
+				if err := c.ListConnections(); err != nil {
+					t.Fatal(err)
+				}
+				f.wait(t)
+				time.Sleep(50 * time.Millisecond) // the answer is printed by the goroutine after DoQuery returns
+			})
+			if m := serverCmd(t, f, 0); m.Content != "/list" || m.From != me.hex() || f.queries[0].max != 1024 {
+				t.Fatalf("query %+v max %d", m, f.queries[0].max)
+			}
+			if out != tc.want {
+				t.Fatalf("printed %q, want %q", out, tc.want)
+			}
+		})
+	}
+}
+
+func TestRegisterWithServer(t *testing.T) {
+	me := newParty(t)
+	answer := func(ok bool, msg string, err error) func(q, r tl.Serializable) error {
+		return func(_, r tl.Serializable) error {
+			*r.(*ChatResponse) = ChatResponse{Success: ok, Message: msg}
+			return err
+		}
+	}
+	for _, tc := range []struct {
+		name    string
+		respond func(q, r tl.Serializable) error
+		wantErr string
+	}{
+		{"accepted", answer(true, "Registered", nil), ""},
+		{"refused", answer(false, "banned", nil), "registration failed: banned"},
+		{"one client per IP", answer(false, "IP address 1.2.3.4 already in use", nil), "IP RESTRICTION"},
+		{"transport error", answer(false, "", errors.New("timeout")), "failed to register with relay server: timeout"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeRelay{respond: tc.respond}
+			c := me.client()
+			c.rldp = f
+			err := c.registerWithServer()
+			if tc.wantErr == "" && err != nil || tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+				t.Fatalf("err %v, want %q", err, tc.wantErr)
+			}
+			if m := serverCmd(t, f, 0); m.Content != "/register" || m.From != me.hex() {
+				t.Fatalf("query %+v", m)
+			}
+		})
+	}
+}
+
+func TestDisconnect(t *testing.T) {
+	me := newParty(t)
+	// The /disconnect answer is ignored: even a failing relay must not keep the client from closing.
+	f := &fakeRelay{respond: func(_, _ tl.Serializable) error { return errors.New("gone") }}
+	p := &fakePeer{}
+	c := me.client()
+	c.rldp, c.peer = f, p
+	if err := c.Disconnect(); err != nil {
+		t.Fatal(err)
+	}
+	if m := serverCmd(t, f, 0); m.Content != "/disconnect" || m.From != me.hex() {
+		t.Fatalf("query %+v", m)
+	}
+	if !p.closed {
+		t.Fatal("peer not closed")
+	}
+}
+
+func TestPing(t *testing.T) {
+	c := newParty(t).client()
+	c.peer = &fakePeer{}
+	if err := c.Ping(); err != nil {
+		t.Fatal(err)
+	}
+	c.peer = &fakePeer{pingErr: errors.New("lost")}
+	if err := c.Ping(); err == nil {
+		t.Fatal("ping error swallowed")
+	}
+}
+
+func TestSaveKeysAndLoadKey(t *testing.T) {
+	t.Chdir(t.TempDir())
+	me := newParty(t)
+	c := me.client()
+	if _, err := c.LoadKey(); err == nil {
+		t.Fatal("LoadKey without a key file: want error")
+	}
+	if err := c.SaveKeys(); err != nil {
+		t.Fatal(err)
+	}
+	for f, mode := range map[string]os.FileMode{clientKeyFile: 0644, clientPrivKeyFile: 0600} {
+		st, err := os.Stat(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.Mode().Perm() != mode {
+			t.Errorf("%s mode %v, want %v", f, st.Mode().Perm(), mode)
+		}
+	}
+	got, err := c.LoadKey()
+	if err != nil || got != me.hex() {
+		t.Fatal("LoadKey does not return the saved public key", err)
+	}
+	pub, priv, err := loadOrGenerateClientKeys(false) // next launch: same identity from client_private.key
+	if err != nil || !pub.Equal(me.pub) || !priv.Equal(me.priv) {
+		t.Fatal("reload after SaveKeys gave another identity", err)
+	}
+}
+
+func TestIncomingMessageOnScreen(t *testing.T) {
+	me, peer := newParty(t), newParty(t)
+	for _, tc := range []struct {
+		name string
+		m    ChatMessage
+		want string
+	}{
+		{"from peer", ChatMessage{From: peer.hex(), To: me.hex(), Content: encFor(t, peer, me, "hi")}, "\n📩 Message from " + peer.hex() + ": hi 🔓\n"},
+		{"to myself", ChatMessage{From: me.hex(), To: me.hex(), Content: encFor(t, me, me, "note")}, "\n📩 Message to yourself: note 🔓\n"},
+		{"plain text", ChatMessage{From: peer.hex(), To: me.hex(), Content: "plain"}, "\n📩 Message from " + peer.hex() + ": plain\n"},
+		{"relay shutdown", ChatMessage{From: "server", Content: "/server_shutdown"}, "\n⚠️ Relay server is shutting down..."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := me.client()
+			f := &fakeRelay{}
+			c.rldp = f
+			tc.m.MessageID = make([]byte, 32)
+			out := captureStdout(t, func() {
+				if err := c.handleQuery(nil, &rldp.Query{Data: tc.m}); err != nil {
+					t.Fatal(err)
+				}
+			})
+			if out != tc.want {
+				t.Fatalf("printed %q, want %q", out, tc.want)
+			}
+			if len(f.answers) != 1 || !f.answers[0].(ChatResponse).Success {
+				t.Fatalf("not acknowledged: %+v", f.answers)
+			}
+		})
+	}
+}
+
+// historyRelay answers the two /history queries with the given stored messages.
+func historyRelay(msgs []StoredMessage) *fakeRelay {
+	body, _ := json.Marshal(msgs)
+	return &fakeRelay{respond: func(_, r tl.Serializable) error {
+		switch res := r.(type) {
+		case *MessageHistorySizeResponse:
+			*res = MessageHistorySizeResponse{Success: true, MessageCount: int32(len(msgs)), TotalSize: int32(len(body))}
+		case *MessageHistoryResponse:
+			*res = MessageHistoryResponse{Success: true, Messages: string(body)}
+		}
+		return nil
+	}}
+}
+
+func TestHistoryOnScreen(t *testing.T) {
+	me, peer := newParty(t), newParty(t)
+	ts := int64(1767225600)
+	stamp := time.Unix(ts, 0).Format("2006-01-02 15:04:05")
+	c := me.client()
+	c.rldp = historyRelay([]StoredMessage{
+		{From: me.hex(), To: peer.hex(), Content: encFor(t, me, peer, "ping"), Timestamp: ts, MessageID: "00"},
+		{From: peer.hex(), To: me.hex(), Content: encFor(t, peer, me, "pong"), Timestamp: ts, MessageID: "01"},
+	})
+	out := captureStdout(t, func() {
+		if err := c.GetMessageHistory(peer.hex()); err != nil {
+			t.Fatal(err)
+		}
+	})
+	for _, want := range []string{
+		"📏 History size: 2 messages",
+		"📜 Successfully fetched 2 messages from history",
+		"📤 [" + stamp + "] You: ping\n",
+		"📥 [" + stamp + "] " + peer.hex()[:8] + "...: pong\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("history output lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+// Bug (SECURITY-FINDINGS.md): /history printed From[:8], so a relay-supplied sender shorter than 8 chars crashed the client.
+func TestHistoryShortSenderDoesNotPanic(t *testing.T) {
+	me := newParty(t)
+	c := me.client()
+	c.rldp = historyRelay([]StoredMessage{{From: "srv", To: me.hex(), Content: "hello", Timestamp: 1, MessageID: "00"}})
+	out := captureStdout(t, func() {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Errorf("GetMessageHistory panicked on a short sender: %v", r)
+			}
+		}()
+		if err := c.GetMessageHistory("srv"); err != nil {
+			t.Error(err)
+		}
+	})
+	if !strings.Contains(out, "] srv: hello\n") {
+		t.Fatalf("short sender line missing:\n%s", out)
+	}
+}
+
+func TestFindServerAddressBadKey(t *testing.T) {
+	if _, _, err := findServerAddress("zz"); err == nil || !strings.Contains(err.Error(), "error decoding server key") {
+		t.Fatalf("err %v", err) // fails before any gateway or DHT traffic
+	}
+}
+
+func TestInitializeDHTClientConfigErrors(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if _, err := initializeDHTClient(nil); err == nil || !strings.Contains(err.Error(), "error reading config.json") {
+		t.Fatalf("missing config: %v", err)
+	}
+	if err := os.WriteFile("config.json", []byte("{"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := initializeDHTClient(nil); err == nil || !strings.Contains(err.Error(), "error parsing config.json") {
+		t.Fatalf("bad config: %v", err)
+	}
+}
+
+func TestShippedConfigHasDHTNodes(t *testing.T) {
+	b, err := os.ReadFile("config.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var g liteclient.GlobalConfig
+	if err := json.Unmarshal(b, &g); err != nil {
+		t.Fatal(err)
+	}
+	if len(g.DHT.StaticNodes.Nodes) == 0 {
+		t.Fatal("config.json has no DHT static nodes: the relay can never be found")
+	}
+	for i, n := range g.DHT.StaticNodes.Nodes {
+		if len(n.ID.Key) == 0 || len(n.AddrList.Addrs) == 0 {
+			t.Errorf("node %d has no key or address", i)
+		}
+	}
+}
+
+// The public key printed at start ("Your public key: %x") is what peers paste into /msg: it must round-trip.
+func TestPrintedPublicKeyRoundTrips(t *testing.T) {
+	me := newParty(t)
+	k, err := hexToPublicKey(me.hex() + "\n")
+	if err != nil || !bytes.Equal(k, me.pub) || len(k) != ed25519.PublicKeySize {
+		t.Fatalf("got %x, %v", k, err)
+	}
+}
