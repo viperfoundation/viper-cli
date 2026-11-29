@@ -146,7 +146,9 @@ func TestBotHarmonyFinalChannel(t *testing.T) {
 	h := newHub()
 	ca, cb := h.login(t, newParty(t)), h.login(t, newParty(t))
 	l := &fakeLLM{}
-	srv := l.server(t, "B", func(a string) string { return "<|channel|>analysis<|message|>hm<|end|><|channel|>final<|message|>" + a + "<|return|>" })
+	srv := l.server(t, "B", func(a string) string {
+		return "<|channel|>analysis<|message|>hm<|end|><|channel|>final<|message|>" + a + "<|return|>"
+	})
 	b, _ := newBot(cb, writePersona(t, "x"), "m", srv.URL, "", 1)
 	captureStdout(t, func() {
 		ca.SendMessage(publicKeyToHex(cb.publicKey), "q")

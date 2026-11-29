@@ -9,10 +9,13 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -325,4 +328,214 @@ func TestScenarioLongHistory(t *testing.T) {
 	}
 	out := run(t, ca, "/history "+bob.hex())
 	mustContain(t, out, "📜 Successfully fetched 60 messages from history", "] You: line 59 ")
+}
+
+// partyFromKey rebuilds a party from a loaded private key, as NewClientRelay does.
+func partyFromKey(priv ed25519.PrivateKey) party {
+	xp, xP := deriveX25519FromEd25519(priv)
+	return party{priv.Public().(ed25519.PublicKey), priv, xp, xP}
+}
+
+// lineOrder fails unless every want appears in out, in this order.
+func lineOrder(t *testing.T, out string, want ...string) {
+	t.Helper()
+	at := 0
+	for _, w := range want {
+		i := strings.Index(out[at:], w)
+		if i < 0 {
+			t.Fatalf("%q missing or out of order in:\n%s", w, out)
+		}
+		at += i + len(w)
+	}
+}
+
+// S8. Backup and move to another computer: copy client_private.key (and client_key.txt) to a new directory; the
+// same identity starts there and reads the messages that were sent to it meanwhile.
+func TestScenarioBackupRestoreIdentity(t *testing.T) {
+	home, other := t.TempDir(), t.TempDir()
+	var orig ed25519.PrivateKey
+	inTempDir(t, home, func() {
+		_, priv, err := loadOrGenerateClientKeys(false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		orig = priv
+	})
+	for _, f := range []string{clientPrivKeyFile, clientKeyFile} {
+		b, err := os.ReadFile(filepath.Join(home, f))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(other, f), b, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var restored ed25519.PrivateKey
+	inTempDir(t, other, func() {
+		_, priv, err := loadOrGenerateClientKeys(false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		restored = priv
+	})
+	if !restored.Equal(orig) {
+		t.Fatal("the copied key started a different identity")
+	}
+	h := newHub()
+	bob := newParty(t)
+	cb := h.login(t, bob)
+	me := partyFromKey(restored)
+	run(t, cb, "/msg "+me.hex()+" welcome back")
+	cm := h.login(t, me)
+	mustContain(t, run(t, cm, "/history "+bob.hex()), "] "+bob.hex()[:8]+"...: welcome back\n")
+}
+
+// inTempDir runs fn inside dir (the CLI keeps its keys in the current directory).
+func inTempDir(t *testing.T, dir string, fn func()) {
+	t.Helper()
+	old, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(dir); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chdir(old)
+	fn()
+}
+
+// S9. Russian, emoji and a long message arrive exactly as written, live and in /history.
+func TestScenarioUnicodeAndLongText(t *testing.T) {
+	h := newHub()
+	alice, bob := newParty(t), newParty(t)
+	ca, cb := h.login(t, alice), h.login(t, bob)
+	long := strings.Repeat("Длинное сообщение 🚀 ", 1000) + "конец"
+	for _, text := range []string{"Привет, встречаемся у озера в 15:00 🏕️👍", long} {
+		if err := ca.SendMessage(bob.hex(), text); err != nil {
+			t.Fatal(err)
+		}
+		m := h.next(t, bob.hex())
+		if got := cb.tryDecryptMessage(m.Content, m.From); got != text+" 🔓" {
+			t.Fatalf("bob read %d bytes, sent %d", len(got), len(text))
+		}
+	}
+	mustContain(t, run(t, cb, "/history "+alice.hex()), "...: Привет, встречаемся у озера в 15:00 🏕️👍\n", "...: "+long+"\n")
+}
+
+// S10. Text that looks like the wire format (starts with ENC|, contains |) is still just text for the receiver.
+func TestScenarioTextLooksLikeWireFormat(t *testing.T) {
+	h := newHub()
+	alice, bob := newParty(t), newParty(t)
+	ca, cb := h.login(t, alice), h.login(t, bob)
+	for _, text := range []string{"ENC|not|encrypted", "a|b|c", "ENC|", "|"} {
+		out := run(t, ca, "/msg "+bob.hex()+" "+text)
+		mustContain(t, out, "📩 Message from "+alice.hex()+": "+text+" 🔓\n")
+		h.next(t, bob.hex())
+	}
+	lineOrder(t, run(t, cb, "/history "+alice.hex()), "...: ENC|not|encrypted\n", "...: a|b|c\n", "...: ENC|\n", "...: |\n")
+}
+
+// S11. Three users: Alice writes Bob and Carol. Each sees only their own conversation; Carol cannot open Alice -> Bob.
+func TestScenarioThreeUsers(t *testing.T) {
+	h := newHub()
+	alice, bob, carol := newParty(t), newParty(t), newParty(t)
+	ca, cb, cc := h.login(t, alice), h.login(t, bob), h.login(t, carol)
+	run(t, ca, "/msg "+bob.hex()+" for bob only")
+	run(t, ca, "/msg "+carol.hex()+" for carol only")
+	toBob := h.next(t, bob.hex())
+	h.next(t, carol.hex())
+	outB, outC := run(t, cb, "/history "+alice.hex()), run(t, cc, "/history "+alice.hex())
+	mustContain(t, outB, "for bob only")
+	mustContain(t, outC, "for carol only")
+	if strings.Contains(outB, "for carol") || strings.Contains(outC, "for bob") {
+		t.Fatal("a history shows another pair's message")
+	}
+	if got := cc.tryDecryptMessage(toBob.Content, toBob.From); !strings.Contains(got, "Decryption failed") {
+		t.Fatalf("carol opened alice -> bob: %q", got)
+	}
+}
+
+// S12. Several messages while the recipient is offline: after login, /history shows them all, in the order sent.
+func TestScenarioOfflineMessagesInOrder(t *testing.T) {
+	h := newHub()
+	alice, bob := newParty(t), newParty(t)
+	ca := h.login(t, alice)
+	for _, s := range []string{"one", "two", "three"} {
+		mustContain(t, run(t, ca, "/msg "+bob.hex()+" "+s), "recipient offline")
+	}
+	cb := h.login(t, bob)
+	lineOrder(t, run(t, cb, "/history "+alice.hex()), "📏 History size: 3 messages", "...: one\n", "...: two\n", "...: three\n")
+}
+
+// shutdown announces /server_shutdown to every online client, as the relay does before it stops.
+func (h *hub) shutdown(t *testing.T) {
+	h.mu.Lock()
+	var cs []*ClientRelay
+	for k := range h.online {
+		cs = append(cs, h.clients[k])
+	}
+	h.mu.Unlock()
+	for _, c := range cs {
+		if err := c.handleQuery(nil, &rldp.Query{Data: ChatMessage{From: "server", Content: "/server_shutdown", MessageID: make([]byte, 32)}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// S13. The relay announces a shutdown: the user sees it and the client acknowledges.
+func TestScenarioRelayShutdownNotice(t *testing.T) {
+	h := newHub()
+	c := h.login(t, newParty(t))
+	out := captureStdout(t, func() { h.shutdown(t) })
+	mustContain(t, out, "⚠️ Relay server is shutting down...")
+	if a := c.rldp.(*hubConn).acks; len(a) != 1 || a[0].Message != "Shutdown acknowledged" {
+		t.Fatalf("acks %+v", a)
+	}
+}
+
+// S14. The relay restarts and forgets who is online: messages wait until the client registers again (what the
+// keepalive does after it reconnects), then arrive live again. The transport reconnect itself is not exercised here.
+func TestScenarioReconnectAfterRelayRestart(t *testing.T) {
+	h := newHub()
+	alice, bob := newParty(t), newParty(t)
+	ca, cb := h.login(t, alice), h.login(t, bob)
+	h.mu.Lock()
+	h.online = map[string]bool{alice.hex(): true}
+	h.mu.Unlock()
+	mustContain(t, run(t, ca, "/msg "+bob.hex()+" are you there?"), "recipient offline")
+	if err := cb.registerWithServer(); err != nil {
+		t.Fatal(err)
+	}
+	mustContain(t, run(t, ca, "/msg "+bob.hex()+" back online"), "✅ Message delivered", "📩 Message from "+alice.hex()+": back online 🔓")
+	lineOrder(t, run(t, cb, "/history "+alice.hex()), "...: are you there?\n", "...: back online\n")
+}
+
+// S15. A wrong relay key on the command line: a malformed one stops the start with a clear error; a well-formed key
+// of a relay nobody runs ends at the DHT hint.
+func TestScenarioWrongRelayKey(t *testing.T) {
+	if _, err := NewClientRelay("76ecf2b0", true); err == nil || !strings.Contains(err.Error(), "bad relay public key") {
+		t.Fatalf("short key: %v", err)
+	}
+	unknown := newParty(t).hex()
+	out := captureStdout(t, func() {
+		resolveRelayAddr("", unknown, func(string) (string, ed25519.PublicKey, error) { return "", nil, fmt.Errorf("not found") })
+	})
+	mustContain(t, out, "⚠️ relay not found in DHT; pass -addr host:port")
+}
+
+// S16. Notes to yourself and a chat with a friend, interleaved: each /history holds only its own conversation.
+func TestScenarioSelfAndFriendInterleaved(t *testing.T) {
+	h := newHub()
+	alice, bob := newParty(t), newParty(t)
+	ca, cb := h.login(t, alice), h.login(t, bob)
+	for _, l := range []string{alice.hex() + " note 1", bob.hex() + " msg 1", alice.hex() + " note 2", bob.hex() + " msg 2"} {
+		run(t, ca, "/msg "+l)
+	}
+	self, friend := run(t, ca, "/history "+alice.hex()), run(t, ca, "/history "+bob.hex())
+	lineOrder(t, self, "📏 History size: 2 messages", "You: note 1\n", "You: note 2\n")
+	lineOrder(t, friend, "📏 History size: 2 messages", "You: msg 1\n", "You: msg 2\n")
+	if strings.Contains(self, "msg ") || strings.Contains(friend, "note ") {
+		t.Fatal("conversations mixed")
+	}
+	lineOrder(t, run(t, cb, "/history "+alice.hex()), "...: msg 1\n", "...: msg 2\n")
 }

@@ -41,6 +41,21 @@ Go tests outside the model (proofmap reads this list; each line says why no theo
 - `TestScenarioTypos` — terminal input grammar, end to end.
 - `TestScenarioLogout` — connection teardown, end to end.
 - `TestScenarioLongHistory` — /history answer buffer sizing.
+- `TestResolveRelayAddr` — relay address choice at start (-addr, DHT, fallback); network, not modelled.
+- `TestReconnectAddr` — reconnect address choice; network, not modelled.
+- `TestNewClientRelayRejectsBadRelayKey` — command-line input check.
+- `TestBotsTalk` — bot mode: the model call around send/receive; the model is outside the protocol.
+- `TestBotOnlyTalksToPeer` — bot mode filter (-to).
+- `TestBotHarmonyFinalChannel` — bot mode: parsing the model server's answer.
+- `TestBotErrors` — bot mode: persona file and model server errors.
+- `TestScenarioBackupRestoreIdentity` — key file copied to another directory; composition of identity rules.
+- `TestScenarioUnicodeAndLongText` — text encoding end to end (the model treats text as opaque).
+- `TestScenarioTextLooksLikeWireFormat` — text that looks like the wire format; parsing, end to end.
+- `TestScenarioOfflineMessagesInOrder` — store-and-forward order is behaviour of the test relay.
+- `TestScenarioRelayShutdownNotice` — relay control message.
+- `TestScenarioReconnectAfterRelayRestart` — re-registration after a relay restart.
+- `TestScenarioWrongRelayKey` — command-line input check, end to end.
+- `TestScenarioSelfAndFriendInterleaved` — which pair /history asks for; the relay's selection.
 
 Standalone file on purpose: the cs-warrior plugin `crypto-protocol` compiles it alone with `lean`.
 -/
@@ -115,7 +130,7 @@ your own sent messages (Go: `TestEncryptDecrypt/sender_decrypts_too`, `TestHisto
 theorem sender_decrypts (s r : Identity) (m : String) : decrypt s r (sealFor s r m) = some m := by
   simp [decrypt, sealFor, samePair]
 
-/-- Go: `TestEncryptDecrypt/third_party_fails`, `TestSendMessageWire` (outsider), `TestScenarioOutsiderCannotRead`. -/
+/-- Go: `TestEncryptDecrypt/third_party_fails`, `TestSendMessageWire` (outsider), `TestScenarioOutsiderCannotRead`, `TestScenarioThreeUsers`. -/
 theorem outsider_cannot_decrypt (x p s r : Identity) (m : String) (hs : x ≠ s) (hr : x ≠ r) :
     decrypt x p (sealFor s r m) = none := by
   simp [decrypt, sealFor, samePair, hs, hr]
