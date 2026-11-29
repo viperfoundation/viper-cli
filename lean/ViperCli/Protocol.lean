@@ -57,6 +57,19 @@ Go tests outside the model (proofmap reads this list; each line says why no theo
 - `TestScenarioReconnectAfterRelayRestart` — re-registration after a relay restart.
 - `TestScenarioWrongRelayKey` — command-line input check, end to end.
 - `TestScenarioSelfAndFriendInterleaved` — which pair /history asks for; the relay's selection.
+- `TestUseTUI` — mode selection (terminal vs pipe vs -plain vs -bot): user interface, not protocol logic.
+- `TestStoreSaveLoadPerms` — the TUI's local chat file (JSON, 0600): local storage, not modelled.
+- `TestStoreBrokenFileMovedAside` — a damaged chat file is kept aside: local storage, not modelled.
+- `TestTUISavedMessagesPinned` — chat list order on screen.
+- `TestTUINewChat` — the New Chat window (key check reuses hexToPublicKey/ed25519PublicKeyToX25519).
+- `TestTUISendStates` — delivery marks on screen (pending/sent/failed) from the relay's answer.
+- `TestTUIOfflineSendFails` — screen state when not connected.
+- `TestTUIIncomingUnread` — unread counts and auto-created chats on screen.
+- `TestTUIOverlays` — profile, copy, help and key handling on screen.
+- `TestTUIPresenceAndRelayStatus` — relay status and online dot on screen.
+- `TestTUIPresenceSubscribe` — when the TUI subscribes to presence; the relay's presence logic is not modelled.
+- `TestTUIViewFitsTerminal` — screen geometry.
+- `TestTUIOpenChatShowsStoredMessages` — the local chat file shown after a restart: local storage, not modelled.
 
 Standalone file on purpose: the cs-warrior plugin `crypto-protocol` compiles it alone with `lean`.
 -/
@@ -91,7 +104,7 @@ theorem corrupt_key_replaced (fresh : Identity) : start .corrupt fresh = (fresh,
 /-- Temp mode (`-temp`): a fresh identity for this run only, the disk stays as it was. -/
 def startTemp (d : Disk) (fresh : Identity) : Identity × Disk := (fresh, d)
 
-/-- Go: `TestKeysTempModeWritesNothing`. -/
+/-- Go: `TestKeysTempModeWritesNothing`, `TestStoreTempWritesNothing` (the TUI chat store with -temp). -/
 theorem temp_writes_nothing (d : Disk) (fresh : Identity) : (startTemp d fresh).2 = d := rfl
 
 /-! ## Sealing (Go: `encryptMessage` / `decryptMessage`, key = SHA-256(X25519(mine, theirs)), no AAD) -/

@@ -1,6 +1,6 @@
 # viper-cli
 
-Terminal client for Viper. It gives you an Ed25519 identity and end-to-end encrypted chat with other Viper users through the Viper relay (ADNL/RLDP, QUIC over TON). There is no local message store: `/history` fetches the conversation from the relay.
+Terminal client for Viper. It gives you an Ed25519 identity and end-to-end encrypted chat with other Viper users through the Viper relay (ADNL/RLDP, QUIC over TON). The full-screen mode keeps contacts and chats in a local file (`viper_chats.json`), because the relay deletes a message once it is delivered.
 
 Moved here from `viper-private/clientRelay` with its full git history (`git subtree split -P clientRelay`, 25 commits). The relay server, the macOS/iOS bridge and the App Store keys stay in viper-private.
 
@@ -10,6 +10,36 @@ Moved here from `viper-private/clientRelay` with its full git history (`git subt
 - [Lean](#lean) · [Local AI](#local-ai-cs-warrior-project)
 
 A step-by-step run on the production relay with screenshots (Russian): [docs/report-2026-11-29/REPORT.html](docs/report-2026-11-29/REPORT.html).
+
+## Two modes
+
+| | **TUI** (for people) | **`-plain`** (for AI agents and scripts) |
+|---|---|---|
+| When | default when stdin and stdout are a terminal | `-plain`; automatic when stdin or stdout is not a terminal (pipe, file, another program); always with `-bot` |
+| Looks like | the Viper app: chat list left (Saved Messages pinned on top, online dots, unread counts), the open chat right (bubbles, time, ◷ / ✓ / ! not sent), input bar at the bottom | the line interface: explicit commands `/msg`, `/history`, `/online <key>`, `exit`; one `[tag]` per output line (no colors with `NO_COLOR` or a pipe) |
+| Chats | kept locally in `viper_chats.json` (see below) | nothing kept: what you see is the output |
+
+![chat](docs/tui/02-chat.png)
+
+| Key (TUI) | Action |
+|---|---|
+| ↑ / ↓ | previous / next chat (Saved Messages is always first) |
+| Enter | open the chat; in the input: send |
+| Tab | switch focus between the chat list and the input |
+| Esc | back to the list; close a window |
+| PgUp / PgDn | scroll the chat |
+| Ctrl+N | new chat: paste a public key (64 hex), optional local name |
+| Ctrl+P | my profile: my public key in full; Enter or `c` copies it |
+| ? | help (from the list; in the input it is just a character) |
+| Ctrl+C | quit |
+
+Typing a letter while the list has focus starts a message in the selected chat. A message from someone new opens a chat with their short key; Ctrl+N with that key gives it a name. The header shows your short key and the relay state (`● relay online`, `◌ connecting…`, `○ offline: <reason>`); online dots come from the relay's `presence.subscribe` for all your contacts, updated as the relay pushes changes.
+
+**Local chat file.** `viper_chats.json` next to the identity (the current directory), mode 0600, JSON: contacts (key + your local name), every message sent and received in the TUI, unread counts. It is **plaintext on disk**, like the app keeps chats on the phone: protect the folder as you protect `client_private.key`. `-temp` keeps it in memory only. A file that cannot be read is moved to `viper_chats.json.broken-<time>` and a new one is started. Messages sent or received in `-plain` mode are not added to it.
+
+Screens (real run, production relay, the two stored test peers): [chat list](docs/tui/01-chat-list.png) · [chat](docs/tui/02-chat.png) · [the other side](docs/tui/02b-chat-peer.png) · [new chat](docs/tui/03-new-chat.png) · [profile](docs/tui/04-profile.png) · [help](docs/tui/05-help.png) · [-plain next to the TUI](docs/tui/06-plain-vs-tui.png) · [80×24](docs/tui/07-80x24.png)
+
+In the TUI the diagnostic log lines are not shown; run `-plain` to see them. The rest of this README describes the `-plain` interface unless it says TUI.
 
 ## Guide for a new user
 
@@ -35,7 +65,7 @@ Step by step:
    [info] Using persistent keys from files
    Your public key: 3f2a…(64 hex chars)
    ```
-   then the command list and the prompt `> `. The lines starting with a date (`2026/11/29 … [crypto] …`) are diagnostics on stderr; hide them with `2>/dev/null`.
+   then the command list and the prompt `> `. (That is `-plain` mode; in a terminal without `-plain` you get the [TUI](#two-modes) instead, with the same identity.) The lines starting with a date (`2026/11/29 … [crypto] …`) are diagnostics on stderr; hide them with `2>/dev/null`.
 3. **Your public key** is your address. Send that 64-character line to a friend (any channel); they send you theirs. Nobody can write to you without it, and it is safe to share: it is not the secret.
 4. **Write a friend:**
    ```
@@ -149,6 +179,7 @@ viper-cli [flags] [relay_public_key_hex]
 |---|---|
 | `relay_public_key_hex` | Ed25519 public key of the relay, 64 hex chars. Optional: without it, the default Viper relay `76ecf2b069c88b2f23db78e01c394f1dee91d76d943c98896e6cd87ce814d502`. A key that is not 32 bytes stops the start: `Failed to create client:bad relay public key: …`. |
 | `-addr host:port` | Relay address; the DHT is not asked, and reconnects reuse it. Default: `$VIPER_RELAY_ADDR`. |
+| `-plain` | Line interface with explicit commands, for AI agents and scripts ([Two modes](#two-modes)). Automatic when stdin or stdout is not a terminal, and with `-bot`. |
 | `-temp` | Fresh in-memory identity: nothing is read from or written to disk. Without it the identity in the current directory is loaded or created (see [Files](#files-and-identity)). |
 | `-bot file`, `-llm`, `-model`, `-to`, `-first`, `-turns` | [Bot mode](#bot-mode-your-own-ai-on-viper). `-first` without `-bot` and `-to`: `[warn] -first needs -bot and -to`, exit code 1. |
 | `-h` | Usage, examples and all flags. |
@@ -194,6 +225,7 @@ All files are read from and written to the **current directory**.
 |---|---|---|
 | `client_private.key` | Ed25519 private key, 128 hex chars. This is the identity. | 0600 |
 | `client_key.txt` | Ed25519 public key, 64 hex chars (what `Your public key:` prints). | 0644 |
+| `viper_chats.json` | TUI only: contacts, chat log and unread counts, JSON, **plaintext** ([Two modes](#two-modes)). Not with `-temp`. | 0600 |
 | `config.json` | Public TON global network config; only its DHT static nodes are used, to find the relay. In the repo. | — |
 
 - First start without `-temp`: a new identity is created and saved. Later starts load the same identity.
@@ -236,7 +268,7 @@ presence.updateAck success:bool query_id:int256 = presence.UpdateAck
 ## Tests
 
 ```sh
-GOPROXY=off nice -n 19 go test -count=1 .      # unit tests + offline scenarios, no network: 58 tests (112 with subtests)
+GOPROXY=off nice -n 19 go test -count=1 .      # unit tests + offline scenarios, no network: 73 tests (127 with subtests)
 ```
 
 | File | What it covers |
@@ -245,6 +277,7 @@ GOPROXY=off nice -n 19 go test -count=1 .      # unit tests + offline scenarios,
 | `client_test.go` | Relay behaviour through a fake transport (`relayTransport`, the part of `*rldp.RLDP` the client uses): what goes on the wire, invalid keys send nothing, `/history` flow and errors, incoming messages are acknowledged. |
 | `cli_test.go` | `/register` answers (accepted, refused, one client per IP, network error), `exit`/disconnect, ping, `SaveKeys`/`LoadKey` and file modes, the exact screen lines for incoming messages and `/history`, DHT config errors, the shipped `config.json`, the relay address choice (`-addr`, DHT, default relay, reconnect), a bad relay key. Regression tests for two crashes (see [Known issues](#known-issues-and-limits)). |
 | `bot_test.go` | [Bot mode](#bot-mode-your-own-ai-on-viper) with an `httptest` fake of the OpenAI-compatible API on the in-memory relay: two bots talk and stop at `-turns`, `-to` filter, Harmony markup, model server errors, persona comments. No model is run. |
+| `tui_test.go` | [TUI](#two-modes): mode choice (terminal, pipe, `-plain`, `-bot`), chat file (0600, reload, `-temp` writes nothing, a broken file kept aside), the screen model driven by key presses: Saved Messages first, New Chat (bad key refused), delivery marks, offline send, unread counts, overlays, presence subscribe and pushes, stored chats shown after a restart, the screen fits 60×16…200×50 exactly. |
 | `scenario_test.go` | [User scenarios](#user-scenarios) end to end on an in-memory relay. |
 | `vuln_test.go` | Expected-vuln tests: pass while a known protocol weakness exists (reflection, replay, unauthenticated time), fail once it is fixed. Findings and the proposed fix: [SECURITY-FINDINGS.md](SECURITY-FINDINGS.md). |
 | `crosscheck_test.go` | The same cases as the Lean model, through the real crypto; output must equal `lean/crosscheck.expected`. |

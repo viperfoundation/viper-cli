@@ -308,6 +308,8 @@ type ClientRelay struct {
 	fixedAddr  bool
 	// onMessage, if set, gets every incoming message from a peer that decrypted (bot mode).
 	onMessage func(from, text string)
+	// onPresence, if set, gets every pushed presence.update (TUI online dots).
+	onPresence func(key string, online bool)
 }
 
 // startGatewayPing starts periodic pinging of the gateway to maintain connection
@@ -704,6 +706,9 @@ func (c *ClientRelay) handleQuery(transferID []byte, query *rldp.Query) error {
 
 	case PresenceUpdate: // pushed after a /online subscribe
 		c.Output("\n" + presenceLine(data.PubKey, data.Online, data.LastSeen) + "\n")
+		if c.onPresence != nil {
+			c.onPresence(strings.ToLower(data.PubKey), data.Online)
+		}
 		return c.rldp.SendAnswer(context.Background(), query.MaxAnswerSize, query.Timeout, query.ID, transferID,
 			PresenceUpdateAck{Success: true, QueryID: data.QueryID})
 
@@ -727,26 +732,47 @@ func (c *ClientRelay) Online(peer string) error {
 	if k, err := hexToPublicKey(peer); err != nil || len(k) != ed25519.PublicKeySize {
 		return fmt.Errorf("not a public key: %q (want 64 hex chars)", peer)
 	}
-	qid := make([]byte, 32)
-	rand.Read(qid)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	var resp PresenceSubscribeResponse
-	if err := c.rldp.DoQuery(ctx, 1<<20, PresenceSubscribe{OwnerPubKey: publicKeyToHex(c.publicKey), PeerPubKeys: peer, QueryID: qid}, &resp); err != nil {
-		return fmt.Errorf("presence query failed: %v", err)
+	st, err := c.Presence([]string{peer})
+	if err != nil {
+		return err
 	}
-	if !resp.Success {
-		return fmt.Errorf("relay refused presence: %s", resp.Statuses)
-	}
-	for _, entry := range strings.Split(resp.Statuses, ",") {
-		if p := strings.Split(entry, "|"); len(p) == 3 && strings.EqualFold(p[0], peer) {
-			lastSeen, _ := strconv.ParseInt(p[2], 10, 64)
-			fmt.Println(presenceLine(peer, p[1] == "1", lastSeen))
+	for k, p := range st {
+		if strings.EqualFold(k, peer) {
+			fmt.Println(presenceLine(peer, p.online, p.lastSeen))
 			return nil
 		}
 	}
 	fmt.Println(tag("info") + " " + peer + ": the relay shows no presence (hidden or unknown)")
 	return nil
+}
+
+type presenceStatus struct {
+	online   bool
+	lastSeen int64
+}
+
+// Presence subscribes to peers (replacing the previous watch list) and returns the relay's snapshot by key;
+// a peer missing from the map is hidden or unknown. Later changes arrive as pushed presence.update.
+func (c *ClientRelay) Presence(peers []string) (map[string]presenceStatus, error) {
+	qid := make([]byte, 32)
+	rand.Read(qid)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var resp PresenceSubscribeResponse
+	if err := c.rldp.DoQuery(ctx, 1<<20, PresenceSubscribe{OwnerPubKey: publicKeyToHex(c.publicKey), PeerPubKeys: strings.Join(peers, ","), QueryID: qid}, &resp); err != nil {
+		return nil, fmt.Errorf("presence query failed: %v", err)
+	}
+	if !resp.Success {
+		return nil, fmt.Errorf("relay refused presence: %s", resp.Statuses)
+	}
+	out := map[string]presenceStatus{}
+	for _, entry := range strings.Split(resp.Statuses, ",") {
+		if p := strings.Split(entry, "|"); len(p) == 3 {
+			lastSeen, _ := strconv.ParseInt(p[2], 10, 64)
+			out[strings.ToLower(p[0])] = presenceStatus{online: p[1] == "1", lastSeen: lastSeen}
+		}
+	}
+	return out, nil
 }
 
 // findServerAddress searches for relay server address in DHT
@@ -1165,12 +1191,14 @@ func main() {
 	to := flag.String("to", "", "bot: talk only to this public key")
 	first := flag.String("first", "", "bot: send this first message to -to")
 	turns := flag.Int("turns", 0, "bot: exit after sending this many messages (0 = no limit)")
+	plain := flag.Bool("plain", false, "line interface with explicit commands (for AI agents and scripts); automatic when not a terminal and with -bot")
 	flag.CommandLine.SetOutput(os.Stdout)
 	flag.Usage = func() {
 		fmt.Println("Usage: viper-cli [flags] [relay_public_key_hex]")
 		fmt.Println("Without a key: the default Viper relay " + defaultRelayKey)
 		fmt.Println("Example: viper-cli -addr " + defaultRelayAddr)
 		fmt.Println("Example: viper-cli -temp")
+		fmt.Println("Example: viper-cli -plain   (line mode for scripts and AI agents; the default on a terminal is the full-screen UI)")
 		fmt.Println("Example: viper-cli -bot examples/hiker.md -to <friend public key> -first \"hi\" -turns 6")
 		fmt.Println("\nFlags:")
 		flag.PrintDefaults()
@@ -1188,6 +1216,12 @@ func main() {
 	if *first != "" && (*to == "" || *botFile == "") {
 		fmt.Println(tag("warn") + " -first needs -bot and -to")
 		os.Exit(1)
+	}
+
+	// A person at a terminal gets the full-screen UI (tui.go); -plain, -bot and pipes keep the line interface below.
+	if useTUI(*plain, *botFile != "", isTerminal(os.Stdin), isTerminal(os.Stdout)) {
+		runTUI(serverKey, *addrFlag, *tempMode)
+		return
 	}
 
 	// Create client
