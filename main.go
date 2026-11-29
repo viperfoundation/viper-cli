@@ -931,7 +931,11 @@ func (c *ClientRelay) GetMessageHistory(peerPubKey string) error {
 		if storedMsg.From == publicKeyToHex(c.publicKey) {
 			fmt.Printf("📤 [%s] You: %s\n", timestamp, messageContent)
 		} else {
-			fmt.Printf("📥 [%s] %s: %s\n", timestamp, storedMsg.From[:8]+"...", messageContent)
+			from := storedMsg.From // relay-supplied: may be shorter than 8 chars
+			if len(from) >= 8 {
+				from = from[:8] + "..."
+			}
+			fmt.Printf("📥 [%s] %s: %s\n", timestamp, from, messageContent)
 		}
 	}
 
