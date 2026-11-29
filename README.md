@@ -42,21 +42,43 @@ cd lean && ~/.claude/skills/viper-skill/scripts/model-locks/with-lock.sh build l
 
 The header of `Protocol.lean` lists what is outside the model (crypto assumptions, nonce reuse with a static key, no forward secrecy). The theorems `reflection`, `replay_opens` and `ts_not_authenticated` state real protocol weaknesses (see SECURITY-FINDINGS.md).
 
-The link between model and code is checked by a program, not by comments: **proofmap** (`lean/proofmap.py`).
+### proofmap: every theorem tied to the Go tests
+
+`lean/proofmap.py` checks that the Lean model and the Go code say the same thing. Run it after any change to `main.go`, the tests or `lean/`:
 
 ```sh
-python3 -I lean/proofmap.py                        # exit 0 only if every link holds
-python3 -I lean/proofmap.py --md lean/PROOFMAP.md    # also regenerate the theorem ↔ test matrix
-python3 -I lean/proofmap.py --strict               # a theorem without a Go test fails instead of warning
+python3 -I lean/proofmap.py --strict             # what CI should run: exit 0 only if everything below holds
+python3 -I lean/proofmap.py --md lean/PROOFMAP.md # same, and regenerate the theorem → test table (commit it)
 ```
 
-A link is a Go test name in backticks in a theorem's doc comment (`/-- Go: \`TestX/case\` -/`). proofmap checks, in one run:
-1. **Lean**: every theorem exists, compiles and is proved without `sorry` (`#print axioms`, no `sorryAx`).
-2. **Go**: every linked test exists and passes under that exact name, subtests included (`go test -json`).
-3. **Same cases**: Lean `#eval` of `CrossCheck.lean` = `crosscheck.expected` = Go `TestCrossCheckLean`.
-4. **Coverage both ways**: theorems with no Go test (warning), Go tests no theorem names (listed as outside the model).
+What it checks in one run (Go via `go test -json`, Lean via `lake`, no network):
+1. **Proved**: every theorem in `lean/ViperCli/Protocol.lean` compiles and uses no `sorry` (`#print axioms`).
+2. **Tested**: every Go test a theorem names exists and passes under exactly that name, subtests included.
+3. **Same answers**: the shared cases give the same output in Lean (`CrossCheck.lean`), in the file `crosscheck.expected` and in Go (`TestCrossCheckLean`).
+4. **Nothing loose** (`--strict`): every theorem names at least one Go test, and every Go test is either named by a theorem or listed under «Go tests outside the model» in the `Protocol.lean` header with a reason.
 
-The current matrix is in [lean/PROOFMAP.md](lean/PROOFMAP.md). Mutation check: a `sorry` in a proof and a misspelt test name are both reported. `lean/crosscheck.py` is kept as an alias.
+Output, when all is well:
+
+```
+proofmap: 22 theorems, 22 linked to 26 Go (sub)tests, 13 shared cases; 0 problems, 0 warnings
+  outside the model (stated in Protocol.lean): 5 — TestParseCommand, TestEncryptFreshNonce, …
+```
+
+Each problem is one line saying what broke, e.g. `lean: corrupt_key_replaced: sorry`, `link: identity_stable → TestKeysGenerateSaveLoad: fail`, `coverage: Go test TestFoo is neither linked to a theorem nor listed as outside the model`.
+
+**How to link.** Put the Go test name in backticks in the theorem's doc comment:
+
+```lean
+/-- An invalid key sends nothing at all. Go: `TestSendMessageBadKeySendsNothing`, `TestHexToPublicKey`. -/
+theorem invalid_key_sends_nothing (s : Identity) (m : String) (ts : Nat) : sendTo none s m ts = [] := rfl
+```
+
+- **New Go test for a rule the model has** → name it in that theorem's doc comment.
+- **New rule** → add a definition and a theorem to `Protocol.lean`, and a Go test that checks the same rule on the real code.
+- **Go test the model should not cover** (formats, input parsing, crypto assumptions) → add a line `` - `TestName` — why `` to «Go tests outside the model» in the `Protocol.lean` header.
+- **Shared case** → add it to `cases` in `CrossCheck.lean` and to `TestCrossCheckLean`, then update `crosscheck.expected`.
+
+The current table: [lean/PROOFMAP.md](lean/PROOFMAP.md). Checked that it catches breakage: a `sorry` in a proof and a misspelt test name are both reported. `lean/crosscheck.py` still works and runs proofmap.
 
 ## Local AI (cs-warrior project)
 
