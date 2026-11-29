@@ -56,7 +56,7 @@ shasum -a 256 -c SHA256SUMS --ignore-missing
 #    → viper-cli-linux-amd64: OK
 ```
 
-`allowed_signers` is in this repo; compare the fingerprint above with the one printed in step 1. On macOS the build is verified the same way (ed25519). It is not Apple-notarized yet, so a copy downloaded in a browser is blocked by Gatekeeper: after the two checks above run `xattr -d com.apple.quarantine viper-cli-macos && chmod +x viper-cli-macos` (files fetched with `curl` or `gh release download` are not quarantined).
+`allowed_signers` is in this repo; compare the fingerprint above with the one printed in step 1. On macOS the file is also signed by Apple as **Developer ID Application: Maksim Chernyshov (QG7K2G7RJM)** and notarized, so Gatekeeper lets it run. Check it: `codesign -dv --verbose=2 viper-cli-macos` (Authority = that name) and `spctl -a -vv -t install viper-cli-macos` (→ accepted, source=Notarized Developer ID). After downloading: `chmod +x viper-cli-macos`.
 
 ## Guide for a new user
 
