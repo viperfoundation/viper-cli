@@ -42,13 +42,14 @@ Step by step:
    ```
    (the text after [ok] is the relay's answer). A typo in the key: `[warn] failed to parse target public key: …` and nothing is sent.
 5. **Receive.** Messages appear while you type: `[msg] Message from <their key>: hi back (decrypted)` (`(decrypted)` = decrypted for you).
-6. **Notes to yourself:** `/msg <your own key> buy batteries` → `[ok] Delivering to self... (encrypted)`. A relay that delivers it shows `[msg] Message to yourself: buy batteries (decrypted)`; the production relay currently does not (see [Troubleshooting](#troubleshooting)).
+6. **Notes to yourself:** `/msg <your own key> buy batteries` → `[ok] Delivering to self... (encrypted)` and `[msg] Message to yourself: buy batteries (decrypted)`. Reading them back later needs `/history` (see below).
 7. **History:** `/history <their key>` → `[info] History size: N messages, ~B bytes`, then lines `[sent] [2026-11-29 12:00:00] You: …` and `[msg] [time] 3f2a1b4c...: …`. On the production relay this currently times out and can break the session: skip it for now (see [Troubleshooting](#troubleshooting)).
-8. **Throwaway identity:** `./viper-cli -temp -addr 167.235.52.199:3478` uses a new key that is never saved (`[warn] Temporary mode: keys will not be saved`).
-9. **Where the key lives:** `client_private.key` (the secret, mode 0600) and `client_key.txt` (your public key) in the folder you started from. Start from the same folder to be the same person.
-10. **Backup / another computer:** copy `client_private.key` (and `client_key.txt`) to the folder on the other computer and start there: `Your public key:` is the same, so friends reach you there. Keep the backup private: whoever has the file is you.
-11. **Reset:** move the files aside, never delete them: `mkdir old && mv client_private.key client_key.txt old/`. The next start creates a new identity (a new public key; friends need it again).
-12. **Quit:** type `exit` (`Disconnected from relay server`) or press Ctrl-C (`Disconnecting from relay server...`).
+8. **Is my friend online?** `/online <friend's key>` → `[online] <key> online now` or `[offline] <key> …`. Only for one person at a time; there is no list of everyone.
+9. **Throwaway identity:** `./viper-cli -temp -addr 167.235.52.199:3478` uses a new key that is never saved (`[warn] Temporary mode: keys will not be saved`).
+10. **Where the key lives:** `client_private.key` (the secret, mode 0600) and `client_key.txt` (your public key) in the folder you started from. Start from the same folder to be the same person.
+11. **Backup / another computer:** copy `client_private.key` (and `client_key.txt`) to the folder on the other computer and start there: `Your public key:` is the same, so friends reach you there. Keep the backup private: whoever has the file is you.
+12. **Reset:** move the files aside, never delete them: `mkdir old && mv client_private.key client_key.txt old/`. The next start creates a new identity (a new public key; friends need it again).
+13. **Quit:** type `exit` (`Disconnected from relay server`) or press Ctrl-C (`Disconnecting from relay server...`).
 
 The same with make: `make start`, `make temp`, `make bot`, see [make targets](#make-targets).
 
@@ -62,11 +63,10 @@ The same with make: `make start`, `make temp`, `make bot`, see [make targets](#m
 | `[warn] Failed to get message history: failed to get message history: response deadline exceeded…` | Known relay issue (2026-11-29): the relay answers the size of the history, not the history. | Do not use `/history` on the production relay for now: after it times out the session can stop delivering. Live messages between two online users work. |
 | Your messages stop arriving, `Gateway ping failed` / `Failed to re-register` in the log, or `[warn] Failed to send message: … deadline exceeded` | The session broke (seen after a timed-out `/history`). | Quit and start viper-cli again (your friend too, if their replies stop). |
 | `[ok] Message stored (client … is offline)` and the friend never sees it | Known relay issue: stored messages are not pushed at login, and `/history` is down. | Write when both are online. |
-| A note to yourself never shows up | Known relay issue: the relay does not deliver self-messages back. | — |
 | `[warn] failed to parse target public key…` or `[warn] failed to derive X25519 key from Ed25519…` | The key after `/msg` is not 64 hex chars or not a real key. | Copy the whole `Your public key:` line of your friend again. |
 | `Failed to create client:bad relay public key: …` | The relay key argument is wrong. | Leave it out (default relay) or paste the full 64 hex chars. |
 | A different `Your public key:` than last time | Started in another folder, or `client_private.key` was damaged: a damaged file is **replaced by a new identity without asking**. | Start from the folder with your key; restore the file from your backup. |
-| `[warn] Unknown command. Use /msg or /history` | Commands are lowercase and exact. | `/msg`, `/history`, `exit`. |
+| `[warn] Unknown command. Use /msg, /history or /online` | Commands are lowercase and exact. | `/msg`, `/history`, `/online <key>`, `exit`. |
 
 ## Output
 
@@ -83,6 +83,8 @@ Every line starts with a type tag. On a terminal each tag has its own color; wit
 | `[net]` | gray | relay and network: DHT search, address, keepalive |
 | `[crypto]` | dim blue | encryption diagnostics (key derivation, decrypting history) |
 | `[bot]` | purple | bot mode: what the bot sent, turn limit |
+| `[online]` | bold green | `/online <key>`: that person is online now |
+| `[offline]` | gray | `/online <key>`: that person is offline (last seen, if the relay says) |
 
 `(decrypted)` after a text means it was encrypted for you and opened; `(encrypted)` after a relay answer means what you sent was encrypted. A text that could not be opened is shown as it arrived plus the reason in parentheses, e.g. `ENC|… (Decryption failed: cipher: message authentication failed)`.
 
@@ -169,7 +171,9 @@ The input line is trimmed, then matched. Commands are case-sensitive.
 | `/msg <public_key>` | No text. | `[warn] Usage: /msg <public_key> <text>` |
 | `/history <public_key>` | Asks the relay how big the conversation with that key is, then fetches it and decrypts every message it can (yours and theirs). | `[info] History size: N messages, ~B bytes`, `[info] Successfully fetched N messages from history`, then one line per message: `[sent] [YYYY-MM-DD hh:mm:ss] You: <text>` or `[msg] [time] <first 8 hex chars>...: <text>`. A message that cannot be decrypted is shown as it arrived (`ENC|…`); one whose sender key is not a valid Ed25519 point is skipped. The relay's timestamps are shown in local time. |
 | `exit` | Sends `/disconnect`, closes the connection and exits. | `Disconnected from relay server` |
-| anything else | Including an empty line, `/msg` alone, `/history` alone, `/MSG`, `/online` (removed: the production relay does not support it). | `[warn] Unknown command. Use /msg or /history` |
+| `/online <public_key>` | Is this person online now? Asks the relay with `presence.subscribe` for that one key (the key is checked first; a bad one sends nothing). After it, the relay may push changes for that person, shown as they come. | `[online] <key> online now`, `[offline] <key> last seen YYYY-MM-DD hh:mm`, `[offline] <key> offline, last seen unknown` (the production relay sends no time even right after a logout), `[info] <key>: the relay shows no presence (hidden or unknown)`; `[warn] not a public key: …`, `[warn] presence query failed: …`, `[warn] relay refused presence: <reason>` |
+| `/online` | No key. There is no list of everyone online. | `[warn] Usage: /online <public_key>` |
+| anything else | Including an empty line, `/msg` alone, `/history` alone, `/MSG`. | `[warn] Unknown command. Use /msg, /history or /online` |
 
 Messages that arrive while you type are printed as they come:
 
@@ -213,6 +217,16 @@ chat.message_history_request from:string peer_key:string message_id:int256 = cha
 chat.message_history_response success:bool messages:string message_id:int256 = chat.MessageHistoryResponse
 ```
 
+- **Presence** (`/online <key>`), the same messages the app uses:
+
+```
+presence.subscribe owner_pub_key:string peer_pub_keys:string query_id:int256 = presence.Subscribe
+presence.subscribeResponse success:bool statuses:string seq:long query_id:int256 = presence.SubscribeResponse
+presence.update pub_key:string online:bool last_seen:long seq:long query_id:int256 = presence.Update
+presence.updateAck success:bool query_id:int256 = presence.UpdateAck
+```
+
+  `peer_pub_keys` is the one key asked about (comma-separated in general; it replaces the previous watch list); `statuses` is `pubkey|1or0|last_seen_unix,…`, or the reason when `success` is false. Answer up to 1 MB, 10 s timeout. Pushed `presence.update`s are shown and acknowledged with `presence.updateAck`.
 - **Server commands** are `chat.message` with `to = "server"` and content `/register` or `/disconnect`. The relay sends `from = "server"`, content `/server_shutdown` before it stops.
 - **History**: size request (answer up to 1 KB), then history request with an answer buffer of `total_size + 1 KB`; `messages` is a JSON array of `{from, to, content, timestamp, message_id}`.
 - Weaknesses of this design (reflection, replay, unauthenticated time; no forward secrecy) and the proposed v2: [SECURITY-FINDINGS.md](SECURITY-FINDINGS.md).
@@ -220,7 +234,7 @@ chat.message_history_response success:bool messages:string message_id:int256 = c
 ## Tests
 
 ```sh
-GOPROXY=off nice -n 19 go test -count=1 .      # unit tests + offline scenarios, no network: 57 tests (107 with subtests)
+GOPROXY=off nice -n 19 go test -count=1 .      # unit tests + offline scenarios, no network: 58 tests (112 with subtests)
 ```
 
 | File | What it covers |
@@ -261,18 +275,19 @@ make integration          # = go test -tags integration -count=1 -run 'MakePeers
 
 Another relay: `VIPER_RELAY_KEY=<hex> VIPER_RELAY_ADDR=host:port make integration`. Without `VIPER_RELAY_ADDR` the address is chosen like the binary does (DHT, then the default relay's known address), once per run.
 
-Result on the production relay, 2026-11-29:
+Result on the production relay, 2026-11-29 (last full run, 130 s; logins the relay left unanswered were retried and then worked):
 
 | Test | Checks | Result |
 |---|---|---|
 | `TestMakePeers` | creates or reuses agent-a and agent-b | pass |
 | `TestIntegrationPeersChat` | agent-a and agent-b online at once; a → b and b → a, each decrypts the other's text | **pass** |
 | `TestIntegrationUnicodeAndLongText` | Russian, emoji and a ~9 KB message a → b, exact | **pass** |
+| `TestIntegrationSelfAndFriend` | a note to self comes back live, then a message to b arrives | **pass** |
 | `TestIntegrationBotsTalk` | two bots (fake model, no real one) talk a ↔ b through the relay, 2 messages each | **pass** |
+| `TestIntegrationPresence` | `/online <agent-b>`: `[online] … online now` while b is connected; `[offline] …` after b logs out | **pass** (offline came as `last seen unknown`) |
 | `TestIntegrationHistoryBuffer` | diagnostic: logs the history size answer and whether the history query is answered | pass (logs: not answered) |
-| `TestIntegrationSelfMessageViaRelay` | agent-a writes to itself, then finds it in `/history` | fail: `/history` not answered |
-| `TestIntegrationSelfAndFriend` | a note to self comes back live, then a message to b arrives | fail: the relay answers `Delivering to self...` but never delivers it |
 | `TestIntegrationOfflineRecipient` | b offline, a writes (`Message stored (client … is offline)`), b logs in and gets it | fail: nothing is pushed on login, and `/history` is not answered |
+| `TestIntegrationSelfMessageViaRelay` | agent-a writes to itself, then finds it in `/history` | fail: `/history` not answered |
 
 The failures are relay behaviour, not client crashes; they are listed under [Known issues](#known-issues-and-limits). The tests stay as they are: they turn green when the relay does what the client expects.
 
@@ -384,7 +399,7 @@ Open, on the production relay (2026-11-29, see [Real relay](#real-relay)); the r
 
 - **`/history` is not answered**: the size request is (e.g. `[info] History size: 8 messages, ~3101 bytes`), the messages never come; the client prints `response deadline exceeded` after its timeout. Same with the client's buffer and with 1 MB (`TestIntegrationHistoryBuffer`).
 - **After a failed `/history` the session can break** (seen in a live run of agent-a and agent-b, build 57b8a52): the keepalive then loops (`Gateway ping failed`, `Failed to re-register`), a later send failed with `deadline exceeded`, and the peer's reply never arrived; restarting both clients restored delivery. Both clients were on one IP; whether the relay stalls per IP is not verified, and no unit test reproduces it (it needs the real transport). Workaround: do not use `/history` on the production relay; if delivery stops, restart the client.
-- **Notes to yourself are not delivered live**: the relay answers `Delivering to self...`, nothing arrives; with `/history` down they cannot be read back.
+- **Presence has no last-seen time**: `/online <key>` for a user who logged out seconds ago gives `last_seen 0`, shown as `offline, last seen unknown`.
 - **Messages to an offline user** are stored (`Message stored (client … is offline)`) but not pushed when the user logs in; with `/history` down they cannot be read.
 - **`/register` sometimes gets no answer** (5 s timeout) when the same key logs in again a few seconds after it logged out. Starting again works; the real-relay tests retry a login up to 3 times.
 

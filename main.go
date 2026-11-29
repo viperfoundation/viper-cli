@@ -17,6 +17,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -71,6 +72,33 @@ type MessageHistorySizeResponse struct {
 	MessageCount int32  `tl:"int"` // Number of messages
 	TotalSize    int32  `tl:"int"` // Approximate total size in bytes
 	MessageID    []byte `tl:"int256"`
+}
+
+// Presence (relay protocol shared with the app): subscribe to peers, get a snapshot, then pushed updates.
+type PresenceSubscribe struct {
+	OwnerPubKey string `tl:"string"`
+	PeerPubKeys string `tl:"string"` // comma-separated; replaces the previous watch list
+	QueryID     []byte `tl:"int256"`
+}
+
+type PresenceSubscribeResponse struct {
+	Success  bool   `tl:"bool"`
+	Statuses string `tl:"string"` // "pubkey|1or0|lastseen_unix,…"; the reason when Success is false
+	Seq      int64  `tl:"long"`
+	QueryID  []byte `tl:"int256"`
+}
+
+type PresenceUpdate struct {
+	PubKey   string `tl:"string"`
+	Online   bool   `tl:"bool"`
+	LastSeen int64  `tl:"long"`
+	Seq      int64  `tl:"long"`
+	QueryID  []byte `tl:"int256"`
+}
+
+type PresenceUpdateAck struct {
+	Success bool   `tl:"bool"`
+	QueryID []byte `tl:"int256"`
 }
 
 // StoredMessage represents a message in storage format (for JSON parsing)
@@ -528,6 +556,10 @@ func registerTLTypes() {
 	tl.Register(MessageHistoryRequest{}, "chat.message_history_request from:string peer_key:string message_id:int256 = chat.MessageHistoryRequest")
 	tl.Register(MessageHistoryResponse{}, "chat.message_history_response success:bool messages:string message_id:int256 = chat.MessageHistoryResponse")
 	tl.Register(MessageHistorySizeRequest{}, "chat.message_history_size_request from:string peer_key:string message_id:int256 = chat.MessageHistorySizeRequest")
+	tl.Register(PresenceSubscribe{}, "presence.subscribe owner_pub_key:string peer_pub_keys:string query_id:int256 = presence.Subscribe")
+	tl.Register(PresenceSubscribeResponse{}, "presence.subscribeResponse success:bool statuses:string seq:long query_id:int256 = presence.SubscribeResponse")
+	tl.Register(PresenceUpdate{}, "presence.update pub_key:string online:bool last_seen:long seq:long query_id:int256 = presence.Update")
+	tl.Register(PresenceUpdateAck{}, "presence.updateAck success:bool query_id:int256 = presence.UpdateAck")
 	tl.Register(MessageHistorySizeResponse{}, "chat.message_history_size_response success:bool message_count:int total_size:int message_id:int256 = chat.MessageHistorySizeResponse")
 }
 
@@ -670,9 +702,51 @@ func (c *ClientRelay) handleQuery(transferID []byte, query *rldp.Query) error {
 			response,
 		)
 
+	case PresenceUpdate: // pushed after a /online subscribe
+		c.Output("\n" + presenceLine(data.PubKey, data.Online, data.LastSeen) + "\n")
+		return c.rldp.SendAnswer(context.Background(), query.MaxAnswerSize, query.Timeout, query.ID, transferID,
+			PresenceUpdateAck{Success: true, QueryID: data.QueryID})
+
 	default:
 		return fmt.Errorf("invalid message type")
 	}
+}
+
+func presenceLine(key string, online bool, lastSeen int64) string {
+	switch {
+	case online:
+		return tag("online") + " " + key + " online now"
+	case lastSeen == 0: // the production relay sends 0 even right after a logout (2026-11-29)
+		return tag("offline") + " " + key + " offline, last seen unknown"
+	}
+	return tag("offline") + " " + key + " last seen " + time.Unix(lastSeen, 0).Format("2006-01-02 15:04")
+}
+
+// Online asks the relay whether peer is online now (presence.subscribe with that one key) and prints the answer.
+func (c *ClientRelay) Online(peer string) error {
+	if k, err := hexToPublicKey(peer); err != nil || len(k) != ed25519.PublicKeySize {
+		return fmt.Errorf("not a public key: %q (want 64 hex chars)", peer)
+	}
+	qid := make([]byte, 32)
+	rand.Read(qid)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var resp PresenceSubscribeResponse
+	if err := c.rldp.DoQuery(ctx, 1<<20, PresenceSubscribe{OwnerPubKey: publicKeyToHex(c.publicKey), PeerPubKeys: peer, QueryID: qid}, &resp); err != nil {
+		return fmt.Errorf("presence query failed: %v", err)
+	}
+	if !resp.Success {
+		return fmt.Errorf("relay refused presence: %s", resp.Statuses)
+	}
+	for _, entry := range strings.Split(resp.Statuses, ",") {
+		if p := strings.Split(entry, "|"); len(p) == 3 && strings.EqualFold(p[0], peer) {
+			lastSeen, _ := strconv.ParseInt(p[2], 10, 64)
+			fmt.Println(presenceLine(peer, p[1] == "1", lastSeen))
+			return nil
+		}
+	}
+	fmt.Println(tag("info") + " " + peer + ": the relay shows no presence (hidden or unknown)")
+	return nil
 }
 
 // findServerAddress searches for relay server address in DHT
@@ -1197,6 +1271,7 @@ func main() {
 	fmt.Println("Commands:")
 	fmt.Println("/msg <public_key> <text> - send encrypted message")
 	fmt.Println("/history <public_key> - get message history with peer")
+	fmt.Println("/online <public_key> - is this person online now, or when last seen")
 	fmt.Println("exit - disconnect and exit")
 	fmt.Printf("\n%s You can send messages to yourself using your public key: %x\n", tag("info"), client.publicKey)
 	fmt.Printf("%s All messages are automatically encrypted\n", tag("info"))
@@ -1222,8 +1297,12 @@ func main() {
 			if err := client.GetMessageHistory(cmd.key); err != nil {
 				fmt.Printf("%s Failed to get message history: %v\n", tag("warn"), err)
 			}
+		case cmdOnline:
+			if err := client.Online(cmd.key); err != nil {
+				fmt.Printf("%s %v\n", tag("warn"), err)
+			}
 		default:
-			fmt.Println(tag("warn") + " Unknown command. Use /msg or /history")
+			fmt.Println(tag("warn") + " Unknown command. Use /msg, /history or /online")
 		}
 
 		fmt.Print("> ")
@@ -1242,6 +1321,7 @@ const (
 	cmdUsage // text = usage line to print
 	cmdMsg   // key, text
 	cmdHistory
+	cmdOnline
 )
 
 type command struct {
@@ -1266,6 +1346,10 @@ func parseCommand(input string) command {
 			return command{kind: cmdUsage, text: tag("warn") + " Usage: /history <public_key>"}
 		}
 		return command{kind: cmdHistory, key: parts[1]}
+	case strings.HasPrefix(input, "/online "):
+		return command{kind: cmdOnline, key: strings.TrimSpace(strings.TrimPrefix(input, "/online "))}
+	case input == "/online":
+		return command{kind: cmdUsage, text: tag("warn") + " Usage: /online <public_key>"}
 	}
 	return command{kind: cmdUnknown}
 }

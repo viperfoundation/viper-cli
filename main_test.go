@@ -311,7 +311,8 @@ func TestParseCommand(t *testing.T) {
 		want command
 	}{
 		{"exit", command{kind: cmdExit}},
-		{"/online", command{kind: cmdUnknown}}, // removed: the production relay does not support it
+		{"/online abc", command{kind: cmdOnline, key: "abc"}},
+		{"/online", command{kind: cmdUsage, text: "[warn] Usage: /online <public_key>"}},
 		{"/msg abc hello world", command{kind: cmdMsg, key: "abc", text: "hello world"}},
 		{"/msg abc  two  spaces", command{kind: cmdMsg, key: "abc", text: " two  spaces"}},
 		{"/msg abc", command{kind: cmdUsage, text: "[warn] Usage: /msg <public_key> <text>"}},
