@@ -42,7 +42,7 @@ def start (d : Disk) (fresh : Identity) : Identity × Disk :=
   | .ok k => (k, .ok k)
   | _ => (fresh, .ok fresh)
 
-/-- Go: `TestKeysGenerateSaveLoad` — the second start loads the identity the first one saved. -/
+/-- Go: `TestKeysGenerateSaveLoad`, `TestSaveKeysAndLoadKey` — the second start loads the identity the first one saved. -/
 theorem identity_stable (d : Disk) (f1 f2 : Identity) : (start (start d f1).2 f2).1 = (start d f1).1 := by
   cases d <;> rfl
 
@@ -87,7 +87,7 @@ your own sent messages (Go: `TestEncryptDecrypt/sender_decrypts_too`, `TestHisto
 theorem sender_decrypts (s r : Identity) (m : String) : decrypt s r (sealFor s r m) = some m := by
   simp [decrypt, sealFor, samePair]
 
-/-- Go: `TestEncryptDecrypt/third_party_fails`, `TestSendMessageWire` (outsider). -/
+/-- Go: `TestEncryptDecrypt/third_party_fails`, `TestSendMessageWire` (outsider), `TestScenarioOutsiderCannotRead`. -/
 theorem outsider_cannot_decrypt (x p s r : Identity) (m : String) (hs : x ≠ s) (hr : x ≠ r) :
     decrypt x p (sealFor s r m) = none := by
   simp [decrypt, sealFor, samePair, hs, hr]
@@ -147,7 +147,7 @@ theorem size_is_utf8_bytes : wireSize (sealFor ⟨1⟩ ⟨2⟩ "é") = 18 ∧ "�
 /-- What the client shows for an incoming message: claimed sender + plaintext, if it opens with ECDH(me, From). -/
 def receive (me : Identity) (w : Wire) : Option (Identity × String) := (decrypt me w.src w.body).map (w.src, ·)
 
-/-- Go: `TestSendMessageWire`, `TestHandleQuery`. -/
+/-- Go: `TestSendMessageWire`, `TestHandleQuery`, `TestIncomingMessageOnScreen/from_peer`, `TestScenarioTwoUsersChat`. -/
 theorem receive_honest (s r : Identity) (m : String) (ts : Nat) : receive r (send s r m ts) = some (s, m) := by
   simp [receive, recipient_decrypts, send]
 
@@ -222,7 +222,7 @@ theorem history_foreign_raw (me s r : Identity) (m : String) (ts : Nat) (hs : me
   rfl
 
 /-- My own conversation opens in /history from both directions
-(Go: `TestHistoryContent/peer_to_me`, `TestHistoryContent/me_to_peer`). -/
+(Go: `TestHistoryContent/peer_to_me`, `TestHistoryContent/me_to_peer`, `TestHistoryOnScreen`, `TestScenarioTwoUsersChat`). -/
 theorem history_opens_own (me peer : Identity) (m1 m2 : String) (t1 t2 : Nat) (h : me ≠ peer) :
     historyShown me [send peer me m1 t1, send me peer m2 t2] = [.plain m1, .plain m2] := by
   have h' : peer ≠ me := fun e => h e.symm
