@@ -36,7 +36,6 @@ Go tests outside the model, on purpose (from the `Protocol.lean` header):
 - `TestX25519FromPublicMatchesFromPrivate` — the X25519 assumption itself (the model takes ECDH as given).
 - `TestChatMessageTLRoundTrip` — TL framing.
 - `TestStoredMessageJSON` — the relay's /history JSON format.
-- `TestListConnections` — /online is a relay query whose answer is printed as is; no protocol rule.
 - `TestRegisterWithServer` — /register answers (accepted, refused, one client per IP): relay policy, not modelled.
 - `TestDisconnect` — connection teardown.
 - `TestPing` — transport keepalive.

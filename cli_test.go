@@ -1,6 +1,6 @@
 package main
 
-// Client paths not covered by main_test.go / client_test.go: /online, register, disconnect, ping, key files on disk,
+// Client paths not covered by main_test.go / client_test.go: register, disconnect, ping, key files on disk,
 // what the user sees on screen for incoming messages and /history, DHT config loading. No network.
 
 import (
@@ -55,40 +55,6 @@ func serverCmd(t *testing.T, f *fakeRelay, i int) ChatMessage {
 		t.Fatalf("query %d is not a server command: %+v", i, f.queries[i].query)
 	}
 	return m
-}
-
-func TestListConnections(t *testing.T) {
-	me := newParty(t)
-	for _, tc := range []struct {
-		name    string
-		respond func(q, r tl.Serializable) error
-		want    string
-	}{
-		{"ok", func(_, r tl.Serializable) error {
-			*r.(*ChatResponse) = ChatResponse{Success: true, Message: "Online: 2"}
-			return nil
-		}, "[net] Online: 2\n"},
-		{"transport error", func(_, _ tl.Serializable) error { return errors.New("timeout") }, "[warn] Failed to get online clients: timeout\n"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := &fakeRelay{respond: tc.respond, sent: make(chan struct{}, 1)}
-			c := me.client()
-			c.rldp = f
-			out := captureStdout(t, func() {
-				if err := c.ListConnections(); err != nil {
-					t.Fatal(err)
-				}
-				f.wait(t)
-				time.Sleep(50 * time.Millisecond) // the answer is printed by the goroutine after DoQuery returns
-			})
-			if m := serverCmd(t, f, 0); m.Content != "/list" || m.From != me.hex() || f.queries[0].max != 1024 {
-				t.Fatalf("query %+v max %d", m, f.queries[0].max)
-			}
-			if out != tc.want {
-				t.Fatalf("printed %q, want %q", out, tc.want)
-			}
-		})
-	}
 }
 
 func TestRegisterWithServer(t *testing.T) {

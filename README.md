@@ -4,25 +4,124 @@ Terminal client for Viper. It gives you an Ed25519 identity and end-to-end encry
 
 Moved here from `viper-private/clientRelay` with its full git history (`git subtree split -P clientRelay`, 25 commits). The relay server, the macOS/iOS bridge and the App Store keys stay in viper-private.
 
-- [Quick start](#quick-start) · [Build](#build) · [Running](#running) · [Commands](#commands) · [Files](#files-and-identity)
-- [Protocol](#protocol) · [Tests](#tests) · [User scenarios](#user-scenarios) · [Two AI agents (gpt-oss-20b)](#two-ai-agents-talking-through-viper-gpt-oss-20b) · [Known issues](#known-issues-and-limits)
+- [Guide for a new user](#guide-for-a-new-user) · [Troubleshooting](#troubleshooting) · [Output](#output) · [Bot mode](#bot-mode-your-own-ai-on-viper) · [make targets](#make-targets)
+- [Build](#build) · [Running](#running) · [Commands](#commands) · [Files](#files-and-identity) · [Protocol](#protocol)
+- [Tests](#tests) · [User scenarios](#user-scenarios) · [Two AI agents (gpt-oss-20b)](#two-ai-agents-talking-through-viper-gpt-oss-20b) · [Known issues](#known-issues-and-limits)
 - [Lean](#lean) · [Local AI](#local-ai-cs-warrior-project)
 
-## Quick start
+## Guide for a new user
+
+The three commands:
 
 ```sh
-export PATH=~/sdk/go/bin:$PATH
-go build -o viper-cli .
-./viper-cli -temp 76ecf2b069c88b2f23db78e01c394f1dee91d76d943c98896e6cd87ce814d502   # throwaway identity
-> /online
-> /msg <your public key> note to self
-> /history <your public key>
-> exit
+git clone https://github.com/viperfoundation/viper-cli && cd viper-cli
+go build -o viper-cli .                 # needs Go 1.26 (go.dev/dl); or take a ready binary: make dist, see below
+./viper-cli -addr 167.235.52.199:3478   # connects to the default Viper relay
 ```
 
-`76ecf2b0…d502` is the public key of the default Viper relay (the one the app uses). It is a public value, not a secret.
+Step by step:
 
-Caveat (checked 2026-11-29): the binary finds the relay only through the TON DHT, and the DHT lookup for this key failed (`relay server address not found in DHT after all attempts`). The binary then falls back to `127.0.0.1:9000`, so against the production relay it does not connect today. The tests reach the same relay directly with `VIPER_RELAY_ADDR=167.235.52.199:3478`; see [Known issues](#known-issues-and-limits).
+1. **Get Go 1.26** from https://go.dev/dl (or ask for a ready binary: `make dist` builds `dist/viper-cli-<version>-darwin-arm64`, `-darwin-amd64`, `-linux-amd64`; copy one next to `config.json` and run it). Without building: `go run . -addr 167.235.52.199:3478`.
+2. **First start.** Run it in the folder where your identity should live:
+   ```sh
+   ./viper-cli -addr 167.235.52.199:3478
+   ```
+   With no key argument it uses the default Viper relay (`76ecf2b0…d502`, a public value). With `-addr` it goes straight there; without `-addr` it first asks the TON DHT (up to ~30 s), prints `[warn] relay not found in DHT; using the default relay address 167.235.52.199:3478` and connects anyway. You see:
+   ```
+   [ok] Client keys saved to client_key.txt and client_private.key
+   [ok] Connected to relay server
+   [info] Using persistent keys from files
+   Your public key: 3f2a…(64 hex chars)
+   ```
+   then the command list and the prompt `> `. The lines starting with a date (`2026/11/29 … [crypto] …`) are diagnostics on stderr; hide them with `2>/dev/null`.
+3. **Your public key** is your address. Send that 64-character line to a friend (any channel); they send you theirs. Nobody can write to you without it, and it is safe to share: it is not the secret.
+4. **Write a friend:**
+   ```
+   > /msg <friend's public key> hi, it's me
+   [ok] Delivering to <friend's key>... (encrypted)
+   ```
+   (the text after [ok] is the relay's answer). A typo in the key: `[warn] failed to parse target public key: …` and nothing is sent.
+5. **Receive.** Messages appear while you type: `[msg] Message from <their key>: hi back (decrypted)` (`(decrypted)` = decrypted for you).
+6. **Notes to yourself:** `/msg <your own key> buy batteries` → `[ok] Delivering to self... (encrypted)`. A relay that delivers it shows `[msg] Message to yourself: buy batteries (decrypted)`; the production relay currently does not (see [Troubleshooting](#troubleshooting)).
+7. **History:** `/history <their key>` → `[info] History size: N messages, ~B bytes`, then lines `[sent] [2026-11-29 12:00:00] You: …` and `[msg] [time] 3f2a1b4c...: …`. On the production relay this currently times out and can break the session: skip it for now (see [Troubleshooting](#troubleshooting)).
+8. **Throwaway identity:** `./viper-cli -temp -addr 167.235.52.199:3478` uses a new key that is never saved (`[warn] Temporary mode: keys will not be saved`).
+9. **Where the key lives:** `client_private.key` (the secret, mode 0600) and `client_key.txt` (your public key) in the folder you started from. Start from the same folder to be the same person.
+10. **Backup / another computer:** copy `client_private.key` (and `client_key.txt`) to the folder on the other computer and start there: `Your public key:` is the same, so friends reach you there. Keep the backup private: whoever has the file is you.
+11. **Reset:** move the files aside, never delete them: `mkdir old && mv client_private.key client_key.txt old/`. The next start creates a new identity (a new public key; friends need it again).
+12. **Quit:** type `exit` (`Disconnected from relay server`) or press Ctrl-C (`Disconnecting from relay server...`).
+
+The same with make: `make start`, `make temp`, `make bot`, see [make targets](#make-targets).
+
+## Troubleshooting
+
+| You see | Why | Do |
+|---|---|---|
+| `[error] CONNECTION REJECTED` … `Only one client per IP address is allowed` | The relay refused a second client from your IP. | Close the other viper-cli (or app) on this network, wait, or use another network. |
+| `[warn] relay not found in DHT; pass -addr host:port (trying 127.0.0.1:9000)` and then `Failed to connect to server` | You gave a relay key the DHT does not know. | Pass the relay's address: `-addr host:port`. For the default relay: `-addr 167.235.52.199:3478`. |
+| Long pause at start, then `[warn] relay not found in DHT; using the default relay address …` | The DHT has no entry for the default relay. Harmless. | Add `-addr 167.235.52.199:3478` to skip the wait (or `export VIPER_RELAY_ADDR=167.235.52.199:3478`). |
+| `[warn] Failed to get message history: failed to get message history: response deadline exceeded…` | Known relay issue (2026-11-29): the relay answers the size of the history, not the history. | Do not use `/history` on the production relay for now: after it times out the session can stop delivering. Live messages between two online users work. |
+| Your messages stop arriving, `Gateway ping failed` / `Failed to re-register` in the log, or `[warn] Failed to send message: … deadline exceeded` | The session broke (seen after a timed-out `/history`). | Quit and start viper-cli again (your friend too, if their replies stop). |
+| `[ok] Message stored (client … is offline)` and the friend never sees it | Known relay issue: stored messages are not pushed at login, and `/history` is down. | Write when both are online. |
+| A note to yourself never shows up | Known relay issue: the relay does not deliver self-messages back. | — |
+| `[warn] failed to parse target public key…` or `[warn] failed to derive X25519 key from Ed25519…` | The key after `/msg` is not 64 hex chars or not a real key. | Copy the whole `Your public key:` line of your friend again. |
+| `Failed to create client:bad relay public key: …` | The relay key argument is wrong. | Leave it out (default relay) or paste the full 64 hex chars. |
+| A different `Your public key:` than last time | Started in another folder, or `client_private.key` was damaged: a damaged file is **replaced by a new identity without asking**. | Start from the folder with your key; restore the file from your backup. |
+| `[warn] Unknown command. Use /msg or /history` | Commands are lowercase and exact. | `/msg`, `/history`, `exit`. |
+
+## Output
+
+Every line starts with a type tag. On a terminal each tag has its own color; with `NO_COLOR=1`, or when the output goes to a file or a pipe, the tags are plain text.
+
+| Tag | Color | Lines |
+|---|---|---|
+| `[ok]` | green | connected, keys saved, the relay accepted a message (`[ok] Delivering to … (encrypted)`) |
+| `[msg]` | bold magenta | a message for you (`[msg] Message from <key>: <text> (decrypted)`), others' lines in `/history` |
+| `[sent]` | blue | your own lines in `/history` (`[sent] [time] You: <text>`) |
+| `[warn]` | yellow | a problem you can fix or ignore: usage hints, unknown command, failed send, relay shutting down |
+| `[error]` | red | the relay refused (`[error] <answer>`), connection rejected |
+| `[info]` | cyan | key and history information, hints |
+| `[net]` | gray | relay and network: DHT search, address, keepalive |
+| `[crypto]` | dim blue | encryption diagnostics (key derivation, decrypting history) |
+| `[bot]` | purple | bot mode: what the bot sent, turn limit |
+
+`(decrypted)` after a text means it was encrypted for you and opened; `(encrypted)` after a relay answer means what you sent was encrypted. A text that could not be opened is shown as it arrived plus the reason in parentheses, e.g. `ENC|… (Decryption failed: cipher: message authentication failed)`.
+
+## Bot mode: your own AI on Viper
+
+Write who your bot is in a text file, and viper-cli answers every message it receives with a local language model, encrypted as usual. No Go code.
+
+```sh
+./viper-cli -addr 167.235.52.199:3478 -bot examples/support-helper.md                 # answer anyone who writes
+./viper-cli -addr 167.235.52.199:3478 -bot examples/hiker.md -to <friend key> -first "Hi Ben!" -turns 6
+```
+
+| Flag | Meaning | Default |
+|---|---|---|
+| `-bot file` | Persona: the whole file is the system prompt; lines starting with `#` are comments and are not sent. | — |
+| `-llm url` | Model server with the OpenAI-compatible chat API (`POST {url}/v1/chat/completions`). | `http://127.0.0.1:8080` |
+| `-model name` | Model name sent to the server. | `mlx-community/gpt-oss-20b-MXFP4-Q8` |
+| `-to key` | Talk only to this public key; messages from anyone else are shown but not answered. | answer anyone |
+| `-first text` | Send this text to `-to` right after connecting (counts as a message). | — |
+| `-turns n` | Exit after the bot has sent `n` messages. | `0` = no limit |
+
+How it works: each decrypted message from a peer is added to that peer's conversation; the persona plus the last 40 messages go to the model (`max_tokens 2048`, `temperature 0.7`); the answer is encrypted and sent back. One message at a time, in order. gpt-oss Harmony markup in the answer (`<|channel|>final<|message|>…`) is reduced to the final text. On screen: `[msg] Message from …` for what arrives and `[bot] [n] to <key>: <text>` for what the bot sent; `[warn] bot: model server …` if the model server fails (nothing is sent then); `[bot] turn limit (n) reached`, then it disconnects.
+
+Personas in [examples/](examples/): `hiker.md` and `camper.md` (two friends agreeing where to meet, made to talk to each other), `support-helper.md` (answers questions about viper-cli from the real command list), `my-persona.md` (a commented template: copy it and write your own).
+
+Any OpenAI-compatible server works as `-llm`: llama.cpp `llama-server`, LM Studio, Ollama (`-llm http://localhost:11434 -model gpt-oss:20b`).
+
+## make targets
+
+| Target | Does |
+|---|---|
+| `make build` | `go build -o viper-cli .` |
+| `make start` | chat with your saved identity on the default relay (`ADDR=host:port` for another address, `ADDR=` for the DHT) |
+| `make temp` | chat with a throwaway identity |
+| `make bot PERSONA=examples/my-persona.md ARGS="-to <key> -first hi"` | bot mode |
+| `make test` | unit tests and offline scenarios |
+| `make integration` | user flows against the real relay with the stored peers |
+| `make peers` | create the two stored test peers |
+| `make dist` | static binaries for macOS arm64/amd64 and Linux amd64 in `dist/` (git-ignored) with `SHA256SUMS` and `config.json` |
 
 ## Build
 
@@ -39,23 +138,26 @@ On the 24 GB Mac with gpt-oss loaded, run builds through the scheduler: `~/.clau
 ## Running
 
 ```
-viper-cli [-temp] <relay_public_key_hex>
+viper-cli [flags] [relay_public_key_hex]
 ```
 
 | Argument / flag | Meaning |
 |---|---|
-| `<relay_public_key_hex>` | Ed25519 public key of the relay, 64 hex chars. Required; without it the usage text is printed and the exit code is 1. |
-| `-temp` | Use a fresh in-memory identity: nothing is read from or written to disk. Without it the identity in the current directory is loaded or created (see [Files](#files-and-identity)). |
+| `relay_public_key_hex` | Ed25519 public key of the relay, 64 hex chars. Optional: without it, the default Viper relay `76ecf2b069c88b2f23db78e01c394f1dee91d76d943c98896e6cd87ce814d502`. A key that is not 32 bytes stops the start: `Failed to create client:bad relay public key: …`. |
+| `-addr host:port` | Relay address; the DHT is not asked, and reconnects reuse it. Default: `$VIPER_RELAY_ADDR`. |
+| `-temp` | Fresh in-memory identity: nothing is read from or written to disk. Without it the identity in the current directory is loaded or created (see [Files](#files-and-identity)). |
+| `-bot file`, `-llm`, `-model`, `-to`, `-first`, `-turns` | [Bot mode](#bot-mode-your-own-ai-on-viper). `-first` without `-bot` and `-to`: `[warn] -first needs -bot and -to`, exit code 1. |
+| `-h` | Usage, examples and all flags. |
 
-There are no other flags and no environment variables in the binary. What happens at start:
+What happens at start:
 
-1. Load or create the identity (or a temporary one with `-temp`) and derive its X25519 encryption key.
-2. Find the relay's address in the TON DHT by its key (`config.json` from the **current directory**, 3 attempts, 30 s overall). If that fails, it falls back to `127.0.0.1:9000` (a relay on this machine). The address cannot be given on the command line; tests take it from `VIPER_RELAY_ADDR`.
-3. Connect and send `/register`. If the relay answers that the IP address is already in use, the client prints `🚫 CONNECTION REJECTED` with hints and exits with code 1 (the relay may allow one client per IP).
-4. Without `-temp`, save the keys again (`✅ Client keys saved to client_key.txt and client_private.key`).
-5. Print `✅ Connected to relay server`, `Your public key: <hex>` (give this to the people who should write to you), the command list, and the `> ` prompt.
+1. Load or create the identity (or a temporary one with `-temp`) and derive its X25519 encryption key. Check the relay key.
+2. Relay address: `-addr` if given. Else the TON DHT by the relay key (`config.json` from the **current directory**, 3 attempts, 30 s overall). If the DHT fails: the default relay → its known address `167.235.52.199:3478` (`[warn] relay not found in DHT; using the default relay address 167.235.52.199:3478`); any other relay → `127.0.0.1:9000` (`[warn] relay not found in DHT; pass -addr host:port (trying 127.0.0.1:9000)`).
+3. Connect and send `/register`. If the relay answers that the IP address is already in use, the client prints `[error] CONNECTION REJECTED` with hints and exits with code 1 (the relay may allow one client per IP).
+4. Without `-temp`, save the keys again (`[ok] Client keys saved to client_key.txt and client_private.key`).
+5. Print `[ok] Connected to relay server`, `Your public key: <hex>` (give this to the people who should write to you), the command list, and the `> ` prompt. In bot mode there is no prompt.
 
-While running, the client pings the relay every 5 s, and a second keepalive pings every 10 s; when that ping fails it reconnects (DHT lookup again, fallback `172.20.10.15:9000`) and registers again. Ctrl-C or SIGTERM sends `/disconnect` and exits with code 0.
+While running, the client pings the relay every 5 s, and a second keepalive pings every 10 s; when that ping fails it reconnects (to the `-addr` address; else DHT, else the address that worked) and registers again. Ctrl-C or SIGTERM sends `/disconnect` and exits with code 0.
 
 ## Commands
 
@@ -63,21 +165,20 @@ The input line is trimmed, then matched. Commands are case-sensitive.
 
 | Command | What it does | Output |
 |---|---|---|
-| `/msg <public_key> <text>` | Encrypts `<text>` for the owner of `<public_key>` and sends it through the relay. Everything after the second space is the text, spaces included. Your own key sends to yourself ("saved messages"). Sending runs in the background; the prompt comes back at once. | `✅ <relay answer> (encrypted 🔒)`, or `❌ <relay answer>` if the relay refused, or `⚠️ Failed to send message: …` on a network error. A key that is not hex or not a valid Ed25519 point gives `⚠️ failed to parse target public key…` / `⚠️ failed to derive X25519 key…`, and nothing is sent. |
-| `/msg <public_key>` | No text. | `⚠️ Usage: /msg <public_key> <text>` |
-| `/history <public_key>` | Asks the relay how big the conversation with that key is, then fetches it and decrypts every message it can (yours and theirs). | `📏 History size: N messages, ~B bytes`, `📜 Successfully fetched N messages from history`, then one line per message: `📤 [YYYY-MM-DD hh:mm:ss] You: <text>` or `📥 [time] <first 8 hex chars>...: <text>`. A message that cannot be decrypted is shown as it arrived (`ENC|…`); one whose sender key is not a valid Ed25519 point is skipped. The relay's timestamps are shown in local time. |
-| `/online` | Asks the relay for its list of connected clients. | `🌐 <relay answer>` or `⚠️ Failed to get online clients: …` |
+| `/msg <public_key> <text>` | Encrypts `<text>` for the owner of `<public_key>` and sends it through the relay. Everything after the second space is the text, spaces included. Your own key sends to yourself ("saved messages"). Sending runs in the background; the prompt comes back at once. | `[ok] <relay answer> (encrypted)`, or `[error] <relay answer>` if the relay refused, or `[warn] Failed to send message: …` on a network error. A key that is not hex or not a valid Ed25519 point gives `[warn] failed to parse target public key…` / `[warn] failed to derive X25519 key…`, and nothing is sent. |
+| `/msg <public_key>` | No text. | `[warn] Usage: /msg <public_key> <text>` |
+| `/history <public_key>` | Asks the relay how big the conversation with that key is, then fetches it and decrypts every message it can (yours and theirs). | `[info] History size: N messages, ~B bytes`, `[info] Successfully fetched N messages from history`, then one line per message: `[sent] [YYYY-MM-DD hh:mm:ss] You: <text>` or `[msg] [time] <first 8 hex chars>...: <text>`. A message that cannot be decrypted is shown as it arrived (`ENC|…`); one whose sender key is not a valid Ed25519 point is skipped. The relay's timestamps are shown in local time. |
 | `exit` | Sends `/disconnect`, closes the connection and exits. | `Disconnected from relay server` |
-| anything else | Including an empty line, `/msg` alone, `/history` alone, `/MSG`. | `⚠️ Unknown command. Use /msg, /history, or /online` |
+| anything else | Including an empty line, `/msg` alone, `/history` alone, `/MSG`, `/online` (removed: the production relay does not support it). | `[warn] Unknown command. Use /msg or /history` |
 
 Messages that arrive while you type are printed as they come:
 
-- `📩 Message from <sender public key>: <text> 🔓` (🔓 = decrypted), or `📩 Message to yourself: <text> 🔓`;
-- if it cannot be opened, the raw content plus a reason, e.g. `[⚠️ Decryption failed: cipher: message authentication failed]`;
+- `[msg] Message from <sender public key>: <text> (decrypted)`, or `[msg] Message to yourself: <text> (decrypted)`;
+- if it cannot be opened, the raw content plus a reason, e.g. `(Decryption failed: cipher: message authentication failed)`;
 - a plain (not `ENC|`) message is shown as is;
-- `⚠️ Relay server is shutting down...` when the relay announces a shutdown.
+- `[warn] Relay server is shutting down...` when the relay announces a shutdown.
 
-Every incoming message is acknowledged to the relay. Diagnostic lines go to stderr (`log`) and include public keys and derived X25519 public keys; `/history` also prints each decrypted text on a `🔓 Successfully decrypted history message:` line.
+Every incoming message is acknowledged to the relay. Diagnostic lines go to stderr (`log`) and include public keys and derived X25519 public keys; `/history` also prints each decrypted text on a `[crypto] Successfully decrypted history message:` line.
 
 ## Files and identity
 
@@ -112,21 +213,22 @@ chat.message_history_request from:string peer_key:string message_id:int256 = cha
 chat.message_history_response success:bool messages:string message_id:int256 = chat.MessageHistoryResponse
 ```
 
-- **Server commands** are `chat.message` with `to = "server"` and content `/register`, `/list` or `/disconnect`. The relay sends `from = "server"`, content `/server_shutdown` before it stops.
+- **Server commands** are `chat.message` with `to = "server"` and content `/register` or `/disconnect`. The relay sends `from = "server"`, content `/server_shutdown` before it stops.
 - **History**: size request (answer up to 1 KB), then history request with an answer buffer of `total_size + 1 KB`; `messages` is a JSON array of `{from, to, content, timestamp, message_id}`.
 - Weaknesses of this design (reflection, replay, unauthenticated time; no forward secrecy) and the proposed v2: [SECURITY-FINDINGS.md](SECURITY-FINDINGS.md).
 
 ## Tests
 
 ```sh
-GOPROXY=off nice -n 19 go test -count=1 .      # unit tests + offline scenarios, no network: 41 tests (87 with subtests)
+GOPROXY=off nice -n 19 go test -count=1 .      # unit tests + offline scenarios, no network: 57 tests (107 with subtests)
 ```
 
 | File | What it covers |
 |---|---|
 | `main_test.go` | Identity files (create, 0600, reload, temp mode, corrupt file), Ed25519→X25519 (public and private paths agree, bad keys), encrypt/decrypt (recipient, sender, outsider, tampered ciphertext/tag/nonce, truncated), `ENC\|nonce\|ciphertext` parsing, TL and JSON (de)serialization, command parsing. |
 | `client_test.go` | Relay behaviour through a fake transport (`relayTransport`, the part of `*rldp.RLDP` the client uses): what goes on the wire, invalid keys send nothing, `/history` flow and errors, incoming messages are acknowledged. |
-| `cli_test.go` | `/online`, `/register` answers (accepted, refused, one client per IP, network error), `exit`/disconnect, ping, `SaveKeys`/`LoadKey` and file modes, the exact screen lines for incoming messages and `/history`, DHT config errors, the shipped `config.json`. Regression tests for two crashes (see [Known issues](#known-issues-and-limits)). |
+| `cli_test.go` | `/register` answers (accepted, refused, one client per IP, network error), `exit`/disconnect, ping, `SaveKeys`/`LoadKey` and file modes, the exact screen lines for incoming messages and `/history`, DHT config errors, the shipped `config.json`, the relay address choice (`-addr`, DHT, default relay, reconnect), a bad relay key. Regression tests for two crashes (see [Known issues](#known-issues-and-limits)). |
+| `bot_test.go` | [Bot mode](#bot-mode-your-own-ai-on-viper) with an `httptest` fake of the OpenAI-compatible API on the in-memory relay: two bots talk and stop at `-turns`, `-to` filter, Harmony markup, model server errors, persona comments. No model is run. |
 | `scenario_test.go` | [User scenarios](#user-scenarios) end to end on an in-memory relay. |
 | `vuln_test.go` | Expected-vuln tests: pass while a known protocol weakness exists (reflection, replay, unauthenticated time), fail once it is fixed. Findings and the proposed fix: [SECURITY-FINDINGS.md](SECURITY-FINDINGS.md). |
 | `crosscheck_test.go` | The same cases as the Lean model, through the real crypto; output must equal `lean/crosscheck.expected`. |
@@ -151,24 +253,35 @@ go test -tags integration -run TestMakePeers -v .     # once; prints only the tw
 
 ### Real relay
 
+One command (creates the stored peers on first run, then runs every flow against the default Viper relay):
+
 ```sh
-export VIPER_RELAY_KEY=76ecf2b069c88b2f23db78e01c394f1dee91d76d943c98896e6cd87ce814d502   # default Viper relay, public
-export VIPER_RELAY_ADDR=167.235.52.199:3478            # optional; without it the DHT is asked
-go test -tags integration -count=1 -run Integration -v .
+make integration          # = go test -tags integration -count=1 -run 'MakePeers|Integration' -v .
 ```
 
-| Test | Checks |
-|---|---|
-| `TestIntegrationSelfMessageViaRelay` | agent-a writes to itself, then finds the text in `/history`. |
-| `TestIntegrationPeersChat` | agent-a and agent-b online at once; a → b and b → a, each decrypts the other's text. |
-| `TestIntegrationHistoryBuffer` | Diagnostic: the history size answer, then the history query with the client's buffer and with 1 MB. |
+Another relay: `VIPER_RELAY_KEY=<hex> VIPER_RELAY_ADDR=host:port make integration`. Without `VIPER_RELAY_ADDR` the address is chosen like the binary does (DHT, then the default relay's known address), once per run.
+
+Result on the production relay, 2026-11-29:
+
+| Test | Checks | Result |
+|---|---|---|
+| `TestMakePeers` | creates or reuses agent-a and agent-b | pass |
+| `TestIntegrationPeersChat` | agent-a and agent-b online at once; a → b and b → a, each decrypts the other's text | **pass** |
+| `TestIntegrationUnicodeAndLongText` | Russian, emoji and a ~9 KB message a → b, exact | **pass** |
+| `TestIntegrationBotsTalk` | two bots (fake model, no real one) talk a ↔ b through the relay, 2 messages each | **pass** |
+| `TestIntegrationHistoryBuffer` | diagnostic: logs the history size answer and whether the history query is answered | pass (logs: not answered) |
+| `TestIntegrationSelfMessageViaRelay` | agent-a writes to itself, then finds it in `/history` | fail: `/history` not answered |
+| `TestIntegrationSelfAndFriend` | a note to self comes back live, then a message to b arrives | fail: the relay answers `Delivering to self...` but never delivers it |
+| `TestIntegrationOfflineRecipient` | b offline, a writes (`Message stored (client … is offline)`), b logs in and gets it | fail: nothing is pushed on login, and `/history` is not answered |
+
+The failures are relay behaviour, not client crashes; they are listed under [Known issues](#known-issues-and-limits). The tests stay as they are: they turn green when the relay does what the client expects.
 
 Environment variables (tests only):
 
 | Variable | Used by | Default |
 |---|---|---|
-| `VIPER_RELAY_KEY` | integration tests; AI agents over a real relay | unset = skip / offline |
-| `VIPER_RELAY_ADDR` | same | DHT lookup |
+| `VIPER_RELAY_KEY` | integration tests (default: the default relay); AI agents (set = over a real relay, unset = offline) | default relay / offline |
+| `VIPER_RELAY_ADDR` | same; also the default of the binary's `-addr` | DHT, then the default relay's address |
 | `VIPER_AGENTS_DIR` | stored peers | `<repo>/peers` |
 | `VIPER_AGENT_SCENARIO` | AI agents: `meetup`, `support`, `all` | `meetup` |
 | `VIPER_AGENT_TURNS` | AI agents: number of messages in total | `6` |
@@ -186,26 +299,36 @@ go test -count=1 -run Scenario -v .
 
 | # | Test | A user… |
 |---|---|---|
-| S1 | `TestScenarioSavedMessages` | writes `/msg <own key> buy batteries`, sees `📩 Message to yourself`, finds it in `/history`. The relay stored only ciphertext. |
-| S2 | `TestScenarioTwoUsersChat` | Alice and Bob: `/online` lists both; Alice writes, Bob sees `📩 Message from <alice>`, answers; both `/history` views show both lines decrypted (`You:` for your own). |
+| S1 | `TestScenarioSavedMessages` | writes `/msg <own key> buy batteries`, sees `[msg] Message to yourself`, finds it in `/history`. The relay stored only ciphertext. |
+| S2 | `TestScenarioTwoUsersChat` | Alice and Bob online; Alice writes, Bob sees `[msg] Message from <alice>`, answers; both `/history` views show both lines decrypted (`You:` for your own). |
 | S3 | `TestScenarioOfflineRecipient` | writes to Bob while he is offline; after Bob logs in, he finds it in `/history`. |
 | S4 | `TestScenarioTypos` | mistypes a key, forgets the text, types an unknown command: each gives its hint and nothing is sent. |
 | S5 | `TestScenarioOutsiderCannotRead` | a third user handed the stored message cannot open it. |
-| S6 | `TestScenarioLogout` | Bob types `exit`; Alice's `/online` no longer lists him. |
+| S6 | `TestScenarioLogout` | Bob types `exit`; Alice's next message to him waits on the relay (`recipient offline`). |
 | S7 | `TestScenarioLongHistory` | 60 messages; `/history` sizes its buffer and fetches all of them. |
+| S8 | `TestScenarioBackupRestoreIdentity` | copies `client_private.key` and `client_key.txt` to another folder: same identity there, and reads what Bob wrote meanwhile. |
+| S9 | `TestScenarioUnicodeAndLongText` | writes Russian with emoji and a 39 KB message: both arrive exactly, live and in `/history`. |
+| S10 | `TestScenarioTextLooksLikeWireFormat` | writes `ENC\|not\|encrypted`, `a\|b\|c`, `ENC\|`, `\|`: the receiver shows exactly that text (no mis-parse). |
+| S11 | `TestScenarioThreeUsers` | Alice writes Bob and Carol: each history holds only its own pair; Carol cannot open Alice → Bob. |
+| S12 | `TestScenarioOfflineMessagesInOrder` | three messages while Bob is offline: after login `/history` shows them in the order sent. |
+| S13 | `TestScenarioRelayShutdownNotice` | the relay announces a shutdown: `[warn] Relay server is shutting down...`, acknowledged. |
+| S14 | `TestScenarioReconnectAfterRelayRestart` | the relay restarts and forgets Bob: messages wait; after Bob registers again (what the keepalive does after reconnecting) they arrive live again. The network reconnect itself is not exercised. |
+| S15 | `TestScenarioWrongRelayKey` | starts with a malformed relay key (clear error), or a well-formed key nobody runs (DHT hint). |
+| S16 | `TestScenarioSelfAndFriendInterleaved` | notes to self and messages to a friend, interleaved: each `/history` holds only its own conversation, in order. |
+| — | `TestBotsTalk` (bot_test.go) | two bots with a fake model talk through the relay and stop at `-turns`. |
 
 Identity scenarios (first start creates and saves a key, the next start loads it, `-temp` writes nothing, a corrupt key is replaced) are `TestKeysGenerateSaveLoad`, `TestKeysTempModeWritesNothing`, `TestKeysCorruptFileIsReplaced` and `TestSaveKeysAndLoadKey`.
 
-The same against the real relay with the stored peers: `TestIntegrationPeersChat` (S2 without `/online`) and `TestIntegrationSelfMessageViaRelay` (S1).
+The same flows against the real relay: [Real relay](#real-relay).
 
-By hand, two terminals, two identities (each in its own directory, so the key files do not collide). This needs a relay the binary can find (in the DHT, or on `127.0.0.1:9000`); see the caveat in [Quick start](#quick-start):
+By hand, two terminals, two identities (each in its own folder, so the key files do not collide):
 
 ```sh
-mkdir -p /tmp/alice /tmp/bob
-(cd /tmp/alice && cp ~/Desktop/viper-cli/config.json . && ~/Desktop/viper-cli/viper-cli 76ecf2b069c88b2f23db78e01c394f1dee91d76d943c98896e6cd87ce814d502)
-# terminal 2: the same in /tmp/bob
-# alice> /msg <bob's "Your public key"> hi      bob sees: 📩 Message from <alice>: hi 🔓
-# bob>   /history <alice's key>
+mkdir -p ~/viper-alice ~/viper-bob
+cd ~/viper-alice && ~/viper-cli/viper-cli -addr 167.235.52.199:3478     # terminal 1
+cd ~/viper-bob && ~/viper-cli/viper-cli -addr 167.235.52.199:3478       # terminal 2
+# alice> /msg <bob's "Your public key"> hi      bob sees: [msg] Message from <alice>: hi (decrypted)
+# bob>   /msg <alice's key> hi back             alice sees: [msg] Message from <bob>: hi back (decrypted)
 ```
 
 ## Two AI agents talking through Viper (gpt-oss-20b)
@@ -252,15 +375,24 @@ Fixed in this branch, each proven by a failing test first:
 
 - `/history` crashed (`slice bounds out of range [:8]`) when the relay returned a sender shorter than 8 characters. Test: `TestHistoryShortSenderDoesNotPanic`.
 - A second `Connect` in the same process panicked (`tl object has already been registered`): the wire types were registered on every connect. This made the integration test crash before it reached the relay. Test: `TestRegisterTLTwiceDoesNotPanic`.
+- The binary could not reach the production relay: the address came only from the DHT, which has no entry for it, and the fallback was `127.0.0.1:9000`. Now `-addr`, and the default relay's known address when the DHT fails. Tests: `TestResolveRelayAddr`, `TestScenarioWrongRelayKey`.
+- Reconnect after a failed DHT lookup went to a hard-coded private address `172.20.10.15:9000`; now it reuses the address that worked (or `-addr`). Test: `TestReconnectAddr`.
+- A relay key of the wrong length was accepted at start. Test: `TestNewClientRelayRejectsBadRelayKey`.
+- The usage text named the old path `go run clientRelay/main.go`.
 
-Open:
+Open, on the production relay (2026-11-29, see [Real relay](#real-relay)); the relay code is not in this repo, so the causes are not checked:
 
-- **`/history` times out against the production relay** (2026-11-29, relay `76ecf2b0…`): the size request is answered (e.g. `2 messages, 731 bytes`), the history request is not, both with the client's buffer and with a 1 MB buffer (`TestIntegrationHistoryBuffer`). So `TestIntegrationSelfMessageViaRelay` fails. The cause is on the relay side or in a protocol change there; not checked (the relay code is not in this repo).
-- **The binary cannot reach the production relay**: the relay address cannot be set on the command line (DHT, else `127.0.0.1:9000`), and on 2026-11-29 the DHT lookup for `76ecf2b0…` found nothing (`TestIntegrationPeersChat` without `VIPER_RELAY_ADDR` fails at the lookup; with the address it passes). A `-addr host:port` flag would fix it; not added (product change, founder decision). The reconnect path falls back to a different hard-coded address, `172.20.10.15:9000`.
+- **`/history` is not answered**: the size request is (e.g. `[info] History size: 8 messages, ~3101 bytes`), the messages never come; the client prints `response deadline exceeded` after its timeout. Same with the client's buffer and with 1 MB (`TestIntegrationHistoryBuffer`).
+- **After a failed `/history` the session can break** (seen in a live run of agent-a and agent-b, build 57b8a52): the keepalive then loops (`Gateway ping failed`, `Failed to re-register`), a later send failed with `deadline exceeded`, and the peer's reply never arrived; restarting both clients restored delivery. Both clients were on one IP; whether the relay stalls per IP is not verified, and no unit test reproduces it (it needs the real transport). Workaround: do not use `/history` on the production relay; if delivery stops, restart the client.
+- **Notes to yourself are not delivered live**: the relay answers `Delivering to self...`, nothing arrives; with `/history` down they cannot be read back.
+- **Messages to an offline user** are stored (`Message stored (client … is offline)`) but not pushed when the user logs in; with `/history` down they cannot be read.
+- **`/register` sometimes gets no answer** (5 s timeout) when the same key logs in again a few seconds after it logged out. Starting again works; the real-relay tests retry a login up to 3 times.
+
+Open, client:
+
 - `Disconnect` closes the connection but not the ADNL gateway; logging in again with the same key in the same process then hangs on `/register` (the tests close the gateway themselves).
 - The keepalive ticker is global: with two clients in one process only the first one gets it.
-- `/online` accepts an answer of at most 1 KB; a long list of clients fails.
-- The usage text still says `go run clientRelay/main.go` (the old path); `relay_server_key.txt` (`keyFile`) is declared and never used.
+- `relay_server_key.txt` (`keyFile`) is declared and never used.
 - A corrupt `client_private.key` is replaced by a new identity without asking.
 - Protocol weaknesses (reflection, replay, unauthenticated time, static key per pair, no forward secrecy): [SECURITY-FINDINGS.md](SECURITY-FINDINGS.md).
 

@@ -54,21 +54,6 @@ func TestIntegrationPeersChat(t *testing.T) {
 	}
 }
 
-// /online while both peers are connected lists both.
-func TestIntegrationOnline(t *testing.T) {
-	key, addr := relayTarget(t)
-	ca, _ := connectPeer(t, peerNames[0], false, key, addr)
-	cb, _ := connectPeer(t, peerNames[1], false, key, addr)
-	out := captureStdout(t, func() {
-		ca.ListConnections()
-		time.Sleep(4 * time.Second)
-	})
-	t.Logf("%.300s", out)
-	if !strings.Contains(out, "[net]") || !strings.Contains(out, publicKeyToHex(cb.publicKey)[:16]) {
-		t.Errorf("/online does not list agent-b")
-	}
-}
-
 // Russian, emoji and a ~9 KB message arrive exactly as written.
 func TestIntegrationUnicodeAndLongText(t *testing.T) {
 	key, addr := relayTarget(t)

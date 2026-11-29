@@ -46,7 +46,7 @@ var agentScenarios = []agentScenario{
 	{
 		name: "support",
 		a:    "You are a new viper-cli user. You want to know how to send a message to yourself and how to read the conversation history later. Ask one question at a time." + agentRules,
-		b: "You are an experienced viper-cli user helping a friend. The only commands are: /online (list connected clients), " +
+		b: "You are an experienced viper-cli user helping a friend. The only commands are: " +
 			"/msg <public_key> <text> (send an encrypted message; your own key = saved messages), /history <public_key> (fetch the conversation from the relay), exit. " +
 			"The -temp flag uses keys that are not saved. Do not invent other commands." + agentRules,
 		opener: "Ask your first question.",

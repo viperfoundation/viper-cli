@@ -849,33 +849,6 @@ func (c *ClientRelay) deliver(msg ChatMessage) error {
 	return err
 }
 
-func (c *ClientRelay) ListConnections() error {
-	messageID := make([]byte, 32)
-	rand.Read(messageID)
-	msg := ChatMessage{
-		From:      publicKeyToHex(c.publicKey),
-		To:        "server",
-		Content:   "/list",
-		Timestamp: time.Now().Unix(),
-		MessageID: messageID,
-	}
-
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		var response ChatResponse
-		err := c.rldp.DoQuery(ctx, 1024, msg, &response)
-		cancel()
-
-		if err != nil {
-			fmt.Printf("%s Failed to get online clients: %v\n", tag("warn"), err)
-		} else {
-			fmt.Printf("%s %s\n", tag("net"), response.Message)
-		}
-	}()
-
-	return nil
-}
-
 func (c *ClientRelay) Ping() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -1222,12 +1195,10 @@ func main() {
 	fmt.Printf("Your public key: %x\n", client.publicKey)
 	fmt.Println("\n=== Relay Chat ===")
 	fmt.Println("Commands:")
-	fmt.Println("/online - list connected clients")
 	fmt.Println("/msg <public_key> <text> - send encrypted message")
 	fmt.Println("/history <public_key> - get message history with peer")
 	fmt.Println("exit - disconnect and exit")
 	fmt.Printf("\n%s You can send messages to yourself using your public key: %x\n", tag("info"), client.publicKey)
-	fmt.Printf("%s Use /online to see other connected clients and their public keys\n", tag("info"))
 	fmt.Printf("%s All messages are automatically encrypted\n", tag("info"))
 
 	scanner := bufio.NewScanner(os.Stdin)
@@ -1251,10 +1222,8 @@ func main() {
 			if err := client.GetMessageHistory(cmd.key); err != nil {
 				fmt.Printf("%s Failed to get message history: %v\n", tag("warn"), err)
 			}
-		case cmdOnline:
-			client.ListConnections()
 		default:
-			fmt.Println(tag("warn") + " Unknown command. Use /msg, /history, or /online")
+			fmt.Println(tag("warn") + " Unknown command. Use /msg or /history")
 		}
 
 		fmt.Print("> ")
@@ -1273,7 +1242,6 @@ const (
 	cmdUsage // text = usage line to print
 	cmdMsg   // key, text
 	cmdHistory
-	cmdOnline
 )
 
 type command struct {
@@ -1298,8 +1266,6 @@ func parseCommand(input string) command {
 			return command{kind: cmdUsage, text: tag("warn") + " Usage: /history <public_key>"}
 		}
 		return command{kind: cmdHistory, key: parts[1]}
-	case input == "/online":
-		return command{kind: cmdOnline}
 	}
 	return command{kind: cmdUnknown}
 }

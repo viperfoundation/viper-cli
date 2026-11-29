@@ -4,8 +4,8 @@ package main
 // with an in-memory relay (hub) in place of the network. Run: go test -run Scenario -v .
 //
 // The hub is NOT the production relay (that lives in viper-private). It implements only what the client needs:
-// /register, /list, /disconnect, routing chat.message to an online peer, storing every message for /history,
-// and the RLDP answer-size limit. Its /list text and offline behaviour are this file's choice, not the relay's.
+// /register, /disconnect, routing chat.message to an online peer, storing every message for /history,
+// and the RLDP answer-size limit. Its offline behaviour are this file's choice, not the relay's.
 
 import (
 	"context"
@@ -16,7 +16,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -100,17 +99,6 @@ func (c *hubConn) DoQuery(_ context.Context, max uint64, q, result tl.Serializab
 			case "/disconnect":
 				delete(h.online, m.From)
 				*r = ChatResponse{Success: true, Message: "Disconnected", MessageID: m.MessageID}
-			case "/list":
-				keys := make([]string, 0, len(h.online))
-				for k := range h.online {
-					keys = append(keys, k)
-				}
-				sort.Strings(keys)
-				msg := fmt.Sprintf("Online clients (%d): %s", len(keys), strings.Join(keys, ", "))
-				if err := fit(max, msg); err != nil {
-					return err
-				}
-				*r = ChatResponse{Success: true, Message: msg, MessageID: m.MessageID}
 			default:
 				*r = ChatResponse{Success: false, Message: "unknown server command", MessageID: m.MessageID}
 			}
@@ -187,14 +175,12 @@ func run(t *testing.T, c *ClientRelay, line string) string {
 			if err := c.GetMessageHistory(cmd.key); err != nil {
 				fmt.Printf("[warn] Failed to get message history: %v\n", err)
 			}
-		case cmdOnline:
-			c.ListConnections()
 		case cmdExit:
 			c.Disconnect()
 		default:
-			fmt.Println("[warn] Unknown command. Use /msg, /history, or /online")
+			fmt.Println("[warn] Unknown command. Use /msg or /history")
 		}
-		time.Sleep(100 * time.Millisecond) // /msg and /online answer from a goroutine
+		time.Sleep(100 * time.Millisecond) // /msg answers from a goroutine
 	})
 }
 
@@ -232,16 +218,13 @@ func TestScenarioSavedMessages(t *testing.T) {
 	h.noPlaintext(t, "buy batteries")
 }
 
-// S2. Two users: both online, see each other in /online, talk, and both see the same conversation in /history.
+// S2. Two users: both online, talk, and both see the same conversation in /history.
 func TestScenarioTwoUsersChat(t *testing.T) {
 	h := newHub()
 	alice, bob := newParty(t), newParty(t)
 	ca, cb := h.login(t, alice), h.login(t, bob)
 
-	out := run(t, ca, "/online")
-	mustContain(t, out, "[net] Online clients (2):", alice.hex(), bob.hex())
-
-	out = run(t, ca, "/msg "+bob.hex()+" meet at the north gate at 6")
+	out := run(t, ca, "/msg "+bob.hex()+" meet at the north gate at 6")
 	mustContain(t, out, "[ok] Message delivered (encrypted)", "[msg] Message from "+alice.hex()+": meet at the north gate at 6 (decrypted)")
 	if m := h.next(t, bob.hex()); m.From != alice.hex() {
 		t.Fatalf("bob got %+v", m)
@@ -281,7 +264,7 @@ func TestScenarioTypos(t *testing.T) {
 	c := h.login(t, newParty(t))
 	mustContain(t, run(t, c, "/msg zz hello"), "[warn] failed to parse target public key")
 	mustContain(t, run(t, c, "/msg abcd"), "[warn] Usage: /msg <public_key> <text>")
-	mustContain(t, run(t, c, "/send abcd hi"), "[warn] Unknown command. Use /msg, /history, or /online")
+	mustContain(t, run(t, c, "/send abcd hi"), "[warn] Unknown command. Use /msg or /history")
 	if len(h.store) != 0 {
 		t.Fatalf("relay stored %d messages from typos", len(h.store))
 	}
@@ -300,7 +283,7 @@ func TestScenarioOutsiderCannotRead(t *testing.T) {
 	}
 }
 
-// S6. Logout: exit sends /disconnect; the user disappears from /online.
+// S6. Logout: exit sends /disconnect; messages to the user wait on the relay again.
 func TestScenarioLogout(t *testing.T) {
 	h := newHub()
 	alice, bob := newParty(t), newParty(t)
@@ -310,8 +293,7 @@ func TestScenarioLogout(t *testing.T) {
 	if !cb.peer.(*fakePeer).closed {
 		t.Fatal("exit did not close the connection")
 	}
-	out := run(t, ca, "/online")
-	mustContain(t, out, "Online clients (1): "+alice.hex())
+	mustContain(t, run(t, ca, "/msg "+bob.hex()+" still there?"), "recipient offline")
 }
 
 // S7. A long conversation still fits: /history sizes its answer buffer from the size query (TotalSize + 1 KB).
