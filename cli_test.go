@@ -332,3 +332,54 @@ func TestRegisterTLTwiceDoesNotPanic(t *testing.T) {
 	}()
 	registerTL()
 }
+
+// -addr skips the DHT; without it the DHT is asked; when the DHT fails, the default relay falls back to its known
+// address and any other relay to 127.0.0.1:9000, with a hint on screen.
+func TestResolveRelayAddr(t *testing.T) {
+	other := newParty(t).hex()
+	found := func(string) (string, ed25519.PublicKey, error) { return "10.0.0.1:1", nil, nil }
+	missing := func(string) (string, ed25519.PublicKey, error) { return "", nil, errors.New("not found") }
+	noDHT := func(string) (string, ed25519.PublicKey, error) { t.Fatal("DHT asked although -addr was given"); return "", nil, nil }
+	for _, tc := range []struct {
+		name, addr, key string
+		find            func(string) (string, ed25519.PublicKey, error)
+		want, screen    string
+	}{
+		{"-addr wins", "1.2.3.4:5", other, noDHT, "1.2.3.4:5", ""},
+		{"DHT", "", other, found, "10.0.0.1:1", ""},
+		{"default relay, DHT fails", "", defaultRelayKey, missing, defaultRelayAddr, "⚠️ relay not found in DHT; using the default relay address " + defaultRelayAddr + "\n"},
+		{"other relay, DHT fails", "", other, missing, "127.0.0.1:9000", "⚠️ relay not found in DHT; pass -addr host:port (trying 127.0.0.1:9000)\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got string
+			out := captureStdout(t, func() { got = resolveRelayAddr(tc.addr, tc.key, tc.find) })
+			if got != tc.want || out != tc.screen {
+				t.Fatalf("got %q, screen %q; want %q, %q", got, out, tc.want, tc.screen)
+			}
+		})
+	}
+}
+
+// Keepalive reconnect: with -addr it reuses that address (no DHT); after a failed DHT lookup it reuses the address
+// that worked, not a hard-coded one.
+func TestReconnectAddr(t *testing.T) {
+	c := newParty(t).client()
+	c.serverAddr = "1.2.3.4:5"
+	missing := func(string) (string, ed25519.PublicKey, error) { return "", nil, errors.New("not found") }
+	if got := c.reconnectAddr(missing); got != "1.2.3.4:5" {
+		t.Fatalf("after DHT failure: %q", got)
+	}
+	c.fixedAddr = true
+	if got := c.reconnectAddr(func(string) (string, ed25519.PublicKey, error) { t.Fatal("DHT asked with -addr"); return "", nil, nil }); got != "1.2.3.4:5" {
+		t.Fatalf("with -addr: %q", got)
+	}
+}
+
+// A wrong relay key on the command line must stop the start, before any socket is opened.
+func TestNewClientRelayRejectsBadRelayKey(t *testing.T) {
+	for _, k := range []string{"zz", "abcd", defaultRelayKey + "00"} {
+		if _, err := NewClientRelay(k, true); err == nil || !strings.Contains(err.Error(), "relay public key") {
+			t.Errorf("%q: err %v", k, err)
+		}
+	}
+}
