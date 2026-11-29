@@ -339,7 +339,10 @@ func TestResolveRelayAddr(t *testing.T) {
 	other := newParty(t).hex()
 	found := func(string) (string, ed25519.PublicKey, error) { return "10.0.0.1:1", nil, nil }
 	missing := func(string) (string, ed25519.PublicKey, error) { return "", nil, errors.New("not found") }
-	noDHT := func(string) (string, ed25519.PublicKey, error) { t.Fatal("DHT asked although -addr was given"); return "", nil, nil }
+	noDHT := func(string) (string, ed25519.PublicKey, error) {
+		t.Fatal("DHT asked although -addr was given")
+		return "", nil, nil
+	}
 	for _, tc := range []struct {
 		name, addr, key string
 		find            func(string) (string, ed25519.PublicKey, error)

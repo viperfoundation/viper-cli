@@ -37,6 +37,11 @@ const (
 	keyFile           = "relay_server_key.txt"
 	clientKeyFile     = "client_key.txt"
 	clientPrivKeyFile = "client_private.key"
+
+	// The default Viper relay (the one the app uses). Public values. The DHT has no entry for it (2026-11-29),
+	// so its address is built in as the fallback.
+	defaultRelayKey  = "76ecf2b069c88b2f23db78e01c394f1dee91d76d943c98896e6cd87ce814d502"
+	defaultRelayAddr = "167.235.52.199:3478"
 )
 
 // Message history request structure
@@ -270,6 +275,11 @@ type ClientRelay struct {
 	// Encryption keys (X25519 derived from ed25519)
 	x25519PrivateKey [32]byte
 	x25519PublicKey  [32]byte
+	// Relay address in use; fixedAddr = given with -addr, so reconnects never ask the DHT.
+	serverAddr string
+	fixedAddr  bool
+	// onMessage, if set, gets every incoming message from a peer that decrypted (bot mode).
+	onMessage func(from, text string)
 }
 
 // startGatewayPing starts periodic pinging of the gateway to maintain connection
@@ -313,21 +323,7 @@ func (c *ClientRelay) startGatewayPing() {
 					// Stop current connection
 					c.peer.Close()
 
-					// Find server address using DHT
-					serverKey := publicKeyToHex(c.serverPubKey)
-					serverAddr, foundPubKey, err := findServerAddress(serverKey)
-					if err != nil {
-						log.Printf("❌ Failed to find server address via DHT: %v", err)
-						// Fallback to hardcoded address
-						serverAddr = "172.20.10.15:9000"
-						log.Printf("🔄 Using fallback address: %s", serverAddr)
-					} else {
-						log.Printf("✅ Found server via DHT: %s", serverAddr)
-						// Update server public key if found
-						if foundPubKey != nil {
-							c.serverPubKey = foundPubKey
-						}
-					}
+					serverAddr := c.reconnectAddr(findServerAddress)
 
 					// Reconnect to gateway
 					peer, err := c.gateway.RegisterClient(serverAddr, c.serverPubKey)
@@ -358,6 +354,43 @@ func (c *ClientRelay) startGatewayPing() {
 			}
 		}
 	}()
+}
+
+// reconnectAddr is where the keepalive reconnects: the -addr address as is, else the DHT, else the address that worked.
+func (c *ClientRelay) reconnectAddr(find func(string) (string, ed25519.PublicKey, error)) string {
+	if c.fixedAddr {
+		return c.serverAddr
+	}
+	addr, foundPubKey, err := find(publicKeyToHex(c.serverPubKey))
+	if err != nil {
+		log.Printf("❌ Failed to find server address via DHT: %v; reusing %s", err, c.serverAddr)
+		return c.serverAddr
+	}
+	log.Printf("✅ Found server via DHT: %s", addr)
+	if foundPubKey != nil {
+		c.serverPubKey = foundPubKey
+	}
+	return addr
+}
+
+// resolveRelayAddr picks the relay address at start: -addr as is (no DHT), else the DHT, else a fallback with a hint.
+func resolveRelayAddr(addr, serverKey string, find func(string) (string, ed25519.PublicKey, error)) string {
+	if addr != "" {
+		log.Printf("📡 Using relay address from -addr: %s", addr)
+		return addr
+	}
+	log.Printf("🔍 Searching for relay server in DHT...")
+	found, _, err := find(serverKey)
+	if err == nil {
+		return found
+	}
+	log.Printf("⚠️ DHT search failed: %v", err)
+	if strings.EqualFold(strings.TrimSpace(serverKey), defaultRelayKey) {
+		fmt.Printf("⚠️ relay not found in DHT; using the default relay address %s\n", defaultRelayAddr)
+		return defaultRelayAddr
+	}
+	fmt.Printf("⚠️ relay not found in DHT; pass -addr host:port (trying 127.0.0.1:9000)\n")
+	return "127.0.0.1:9000"
 }
 
 // stopGatewayPing stops the gateway ping
@@ -444,16 +477,19 @@ func NewClientRelay(serverKey string, useTemp bool) (*ClientRelay, error) {
 		return nil, fmt.Errorf("failed to load or generate client keys: %v", err)
 	}
 
+	// Parse server public key (before any socket is opened)
+	serverPubKey, err := hexToPublicKey(serverKey)
+	if err == nil && len(serverPubKey) != ed25519.PublicKeySize {
+		err = fmt.Errorf("%d bytes, want %d (64 hex chars)", len(serverPubKey), ed25519.PublicKeySize)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("bad relay public key: %v", err)
+	}
+
 	// Create ADNL gateway
 	gateway := adnl.NewGateway(privKey)
 	if err := gateway.StartClient(); err != nil {
 		return nil, fmt.Errorf("failed to start client: %v", err)
-	}
-
-	// Parse server public key
-	serverPubKey, err := hexToPublicKey(serverKey)
-	if err != nil {
-		return nil, fmt.Errorf("failed to parse server public key: %v", err)
 	}
 
 	// Derive X25519 keys from ed25519 for encryption
@@ -507,6 +543,7 @@ func (c *ClientRelay) Connect(serverAddr string) error {
 	}
 
 	c.peer = peer
+	c.serverAddr = serverAddr
 
 	// Create RLDP client
 	c.rldp = rldp.NewClientV2(peer)
@@ -613,6 +650,9 @@ func (c *ClientRelay) handleQuery(transferID []byte, query *rldp.Query) error {
 			c.Output(fmt.Sprintf("\n📩 Message to yourself: %s\n", decryptedContent))
 		} else {
 			c.Output(fmt.Sprintf("\n📩 Message from %s: %s\n", data.From, decryptedContent))
+			if text, ok := strings.CutSuffix(decryptedContent, " 🔓"); ok && c.onMessage != nil && strings.HasPrefix(data.Content, "ENC|") {
+				c.onMessage(data.From, text)
+			}
 		}
 
 		// Send acknowledgment
@@ -731,7 +771,18 @@ func hexToPublicKey(hexStr string) (ed25519.PublicKey, error) {
 	return ed25519.PublicKey(keyBytes), nil
 }
 
+// SendMessage encrypts and sends in the background (the prompt comes back at once); the answer is printed.
 func (c *ClientRelay) SendMessage(targetPubKey, message string) error {
+	msg, err := c.sealedMessage(targetPubKey, message)
+	if err != nil {
+		return err
+	}
+	go c.deliver(msg)
+	return nil
+}
+
+// sealedMessage builds the chat.message for targetPubKey with message encrypted for it.
+func (c *ClientRelay) sealedMessage(targetPubKey, message string) (ChatMessage, error) {
 	// Always encrypt messages
 	var targetX25519PubKey [32]byte
 	if targetPubKey == publicKeyToHex(c.publicKey) {
@@ -742,12 +793,12 @@ func (c *ClientRelay) SendMessage(targetPubKey, message string) error {
 		// Derive recipient's X25519 public key from their Ed25519 public key
 		targetEd25519PubKey, err := hexToPublicKey(targetPubKey)
 		if err != nil {
-			return fmt.Errorf("failed to parse target public key: %v", err)
+			return ChatMessage{}, fmt.Errorf("failed to parse target public key: %v", err)
 		}
 
 		targetX25519PubKey, err = ed25519PublicKeyToX25519(targetEd25519PubKey)
 		if err != nil {
-			return fmt.Errorf("failed to derive X25519 key from Ed25519: %v", err)
+			return ChatMessage{}, fmt.Errorf("failed to derive X25519 key from Ed25519: %v", err)
 		}
 
 		log.Printf("🔐 Derived X25519 key for peer %s: %x", targetPubKey, targetX25519PubKey)
@@ -756,7 +807,7 @@ func (c *ClientRelay) SendMessage(targetPubKey, message string) error {
 	// Encrypt message using X25519 ECDH
 	nonce, ciphertext, err := encryptMessage(c.x25519PrivateKey, targetX25519PubKey, []byte(message))
 	if err != nil {
-		return fmt.Errorf("failed to encrypt message: %v", err)
+		return ChatMessage{}, fmt.Errorf("failed to encrypt message: %v", err)
 	}
 
 	// Format as ENC|nonce_base64|ciphertext_base64
@@ -776,22 +827,26 @@ func (c *ClientRelay) SendMessage(targetPubKey, message string) error {
 		MessageID: messageID,
 	}
 
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		var response ChatResponse
-		err := c.rldp.DoQuery(ctx, 1024, msg, &response)
-		cancel()
+	return msg, nil
+}
 
-		if err != nil {
-			fmt.Printf("⚠️ Failed to send message: %v\n", err)
-		} else if response.Success {
-			fmt.Printf("✅ %s (encrypted 🔒)\n", response.Message)
-		} else {
-			fmt.Printf("❌ %s\n", response.Message)
-		}
-	}()
+// deliver sends one chat.message to the relay, waits for its answer and prints it.
+func (c *ClientRelay) deliver(msg ChatMessage) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	var response ChatResponse
+	err := c.rldp.DoQuery(ctx, 1024, msg, &response)
+	cancel()
 
-	return nil
+	switch {
+	case err != nil:
+		fmt.Printf("⚠️ Failed to send message: %v\n", err)
+	case response.Success:
+		fmt.Printf("✅ %s (encrypted 🔒)\n", response.Message)
+	default:
+		fmt.Printf("❌ %s\n", response.Message)
+		err = fmt.Errorf("relay refused: %s", response.Message)
+	}
+	return err
 }
 
 func (c *ClientRelay) ListConnections() error {
@@ -1056,22 +1111,37 @@ func (c *ClientRelay) Disconnect() error {
 func main() {
 	// Define flags
 	tempMode := flag.Bool("temp", false, "Use temporary keys (don't save or load from files)")
+	addrFlag := flag.String("addr", os.Getenv("VIPER_RELAY_ADDR"), "relay address host:port; skips the DHT (default $VIPER_RELAY_ADDR)")
+	botFile := flag.String("bot", "", "bot mode: answer incoming messages with a local model; the file is the persona (system prompt)")
+	model := flag.String("model", "mlx-community/gpt-oss-20b-MXFP4-Q8", "bot: model name sent to the model server")
+	llmURL := flag.String("llm", "http://127.0.0.1:8080", "bot: OpenAI-compatible model server (mlx_lm.server; Ollama: http://localhost:11434)")
+	to := flag.String("to", "", "bot: talk only to this public key")
+	first := flag.String("first", "", "bot: send this first message to -to")
+	turns := flag.Int("turns", 0, "bot: exit after sending this many messages (0 = no limit)")
+	flag.CommandLine.SetOutput(os.Stdout)
+	flag.Usage = func() {
+		fmt.Println("Usage: viper-cli [flags] [relay_public_key_hex]")
+		fmt.Println("Without a key: the default Viper relay " + defaultRelayKey)
+		fmt.Println("Example: viper-cli -addr " + defaultRelayAddr)
+		fmt.Println("Example: viper-cli -temp")
+		fmt.Println("Example: viper-cli -bot examples/hiker.md -to <friend public key> -first \"hi\" -turns 6")
+		fmt.Println("\nFlags:")
+		flag.PrintDefaults()
+	}
 
 	// Parse flags
 	flag.Parse()
 
-	// Get server key from remaining arguments
+	// Relay key: the argument, or the default Viper relay
 	args := flag.Args()
-	if len(args) < 1 {
-		fmt.Println("Usage: go run clientRelay/main.go [-temp] <server_key>")
-		fmt.Println("Example: go run clientRelay/main.go <server_public_key_hex>")
-		fmt.Println("Example: go run clientRelay/main.go -temp <server_public_key_hex>")
-		fmt.Println("\nFlags:")
-		fmt.Println("  -temp    Use temporary keys (don't save or load from files)")
+	serverKey := defaultRelayKey
+	if len(args) > 0 {
+		serverKey = args[0]
+	}
+	if *first != "" && (*to == "" || *botFile == "") {
+		fmt.Println("⚠️ -first needs -bot and -to")
 		os.Exit(1)
 	}
-
-	serverKey := args[0]
 
 	// Create client
 	client, err := NewClientRelay(serverKey, *tempMode)
@@ -1079,14 +1149,9 @@ func main() {
 		log.Fatal("Failed to create client:", err)
 	}
 
-	// Find server address via DHT or use fallback
-	log.Printf("🔍 Searching for relay server in DHT...")
-	serverAddr, _, err := findServerAddress(serverKey)
-	if err != nil {
-		log.Printf("⚠️ DHT search failed: %v", err)
-		log.Printf("📡 Using fallback address: 127.0.0.1:9000")
-		serverAddr = "127.0.0.1:9000"
-	}
+	// Relay address: -addr, else DHT, else fallback
+	serverAddr := resolveRelayAddr(*addrFlag, serverKey, findServerAddress)
+	client.fixedAddr = *addrFlag != ""
 
 	// Connect to server
 	if err := client.Connect(serverAddr); err != nil {
@@ -1145,6 +1210,10 @@ func main() {
 	}()
 
 	fmt.Printf("✅ Connected to relay server\n")
+	if *botFile != "" {
+		runBot(client, *botFile, *model, *llmURL, *to, *first, *turns)
+		return
+	}
 	if *tempMode {
 		fmt.Printf("🔑 Temporary mode: Using temporary keys\n")
 	} else {
