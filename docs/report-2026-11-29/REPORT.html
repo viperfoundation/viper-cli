@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>viper-cli: отчёт 2026-11-29</title>
+<style>
+:root{--bg:#fafaf7;--fg:#1d1d1f;--mute:#5f6368;--line:#e2e2dc;--code:#f0f0ea;--ok:#1f7a3a;--bad:#b3261e;--warn:#8a5a00}
+@media (prefers-color-scheme: dark){:root{--bg:#16171b;--fg:#e8e8ea;--mute:#a0a4ab;--line:#30323a;--code:#23252c;--ok:#6fcf8a;--bad:#ff8a80;--warn:#f0c060}}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.55 -apple-system,Helvetica,Arial,sans-serif}
+main{max-width:1240px;margin:0 auto;padding:24px 16px 80px}
+h1{font-size:28px;margin:0 0 4px}h2{margin:40px 0 8px;padding-top:12px;border-top:1px solid var(--line)}h3{margin:28px 0 6px}
+.sub{color:var(--mute)}
+code,pre{font-family:Menlo,monospace;font-size:13.5px;background:var(--code);border-radius:5px}
+code{padding:1px 5px}pre{padding:10px 12px;overflow-x:auto;white-space:pre-wrap;word-break:break-all}
+img{max-width:100%;height:auto;display:block;margin:8px 0;border-radius:8px}
+.do{font-weight:600}.see{border-left:3px solid var(--line);padding-left:12px;color:var(--fg)}
+.ok{color:var(--ok);font-weight:600}.bad{color:var(--bad);font-weight:600}.warn{color:var(--warn);font-weight:600}
+table{border-collapse:collapse;width:100%}td,th{border:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}
+li{margin:4px 0}
+</style>
+</head>
+<body><main>
+<h1>viper-cli — как это работает, шаг за шагом</h1>
+<p class="sub">Отчёт 29 ноября 2026. Код: коммит <code>57b8a52</code> ветки <code>docs-tests-scenarios</code> (снимок только для чтения в <code>~/Desktop/viper-cli-report</code>). Все скриншоты — настоящие запуски, вывод не правился; некоторые показывают фрагмент одного сеанса (помечено «фрагмент того же сеанса»).</p>
+
+<p><b>Что это.</b> viper-cli — мессенджер Viper в терминале. При первом запуске создаёт личность (пару ключей: открытый ключ — это ваш «адрес», его можно давать людям; закрытый — лежит в файле и никому не показывается), подключается к серверу-посреднику Viper (relay) и даёт переписку со сквозным шифрованием: relay видит только зашифрованный текст.</p>
+
+<p><b>Как снимали.</b> Два фиксированных тестовых пользователя <code>agent-a</code> и <code>agent-b</code> (папки <code>~/Desktop/viper-cli/peers/agent-a</code> и <code>peers/agent-b</code>), настоящий рабочий relay <code>76ecf2b0…d502</code> по адресу <code>167.235.52.199:3478</code>. Новых пользователей на relay не создавали, писали только друг другу и себе. Оба клиента запускались на одном Mac.</p>
+
+<p><b>Итог в одной строке:</b> <span class="ok">переписка двух людей и «сообщения себе» через настоящий relay работают</span>; <span class="bad">история (<code>/history</code>) и список онлайн (<code>/online</code>) на настоящем relay не работают</span>, и после неудачной <code>/history</code> сеанс перестаёт отправлять — помогает перезапуск.</p>
+
+<h2>Шаг 1. Сборка</h2>
+<p class="do">Что делаешь: собираешь программу из исходников (нужен Go 1.26).</p>
+<pre>cd ~/Desktop/viper-cli
+GOPROXY=off go build -o viper-cli .</pre>
+<img src="shots/01-build.png" alt="сборка">
+<p class="see">Что видишь: ошибок нет, появился файл <code>viper-cli</code> (~10 МБ). Это и есть вся программа — один файл.</p>
+
+<h2>Шаг 2. Справка</h2>
+<p class="do">Что делаешь: смотришь, какие есть настройки.</p>
+<pre>./viper-cli -h</pre>
+<img src="shots/02-help.png" alt="справка">
+<p class="see">Что видишь: без аргументов программа сама подключается к основному relay Viper. Флаги: <code>-temp</code> — временная личность, ничего не пишется на диск; <code>-addr</code> — указать адрес relay вручную; остальные (<code>-bot</code>, <code>-llm</code>, <code>-model</code>, <code>-to</code>, <code>-first</code>, <code>-turns</code>) — режим бота, см. шаг 9.<br>
+Замечание: запуск <i>совсем без аргументов</i> больше не печатает справку — он сразу подключается (шаг 4). Справка — только по <code>-h</code>.</p>
+
+<h3>Шаг 2б. Опечатка в ключе relay</h3>
+<pre>./viper-cli -temp 1234abcd</pre>
+<img src="shots/03-bad-relay-key.png" alt="неверный ключ relay">
+<p class="see">Что видишь: программа сразу говорит, что ключ relay неправильный (нужно 64 шестнадцатеричных символа), и выходит, никуда не подключаясь.</p>
+
+<h2>Шаг 3. Первый запуск</h2>
+<p class="do">Что делаешь: заходишь в свою папку (там будут лежать ключи) и запускаешь программу без аргументов.</p>
+<pre>cd ~/Desktop/viper-cli/peers/agent-a
+~/Desktop/viper-cli-report/viper-cli
+&gt; exit</pre>
+<img src="shots/04-first-start.png" alt="первый запуск">
+<p class="see">Что видишь:<br>
+• строки с датой — служебный журнал; на них можно не смотреть;<br>
+• <code>DHT search failed … config.json</code> — программа сначала ищет адрес relay в сети TON (DHT — распределённый «справочник адресов»); в папке нет файла <code>config.json</code>, поэтому поиск не удался, и она берёт встроенный адрес <code>167.235.52.199:3478</code>. Это нормально и подключению не мешает;<br>
+• <code>✅ Connected to relay server</code> — подключились;<br>
+• <code>Your public key: f043…fece</code> — ваш адрес. Его надо отправить собеседнику (любым способом), иначе он не сможет вам написать;<br>
+• список команд и приглашение <code>&gt;</code>. <code>exit</code> — выход.<br>
+У этой папки ключи уже были, поэтому <code>Loaded existing client keypair</code>. У нового человека при первом запуске ключи создадутся и сохранятся в текущей папке (<code>client_private.key</code> — закрытый, никому не отдавать).</p>
+
+<h2>Шаг 4. Кто онлайн</h2>
+<p class="do">Что делаешь: спрашиваешь у relay список подключённых.</p>
+<pre>&gt; /online</pre>
+<img src="shots/05-online.png" alt="/online">
+<p class="see">Что видишь: <span class="bad"><code>🌐 command not supported</code></span> — настоящий relay эту команду не поддерживает. Узнать, кто онлайн, нельзя; ключ собеседника нужно получить от него самого.</p>
+
+<h2>Шаг 5. Переписка двух людей</h2>
+<p class="do">Что делаешь: agent-a пишет agent-b по его открытому ключу. Одновременно в другом терминале запущен agent-b (из папки <code>peers/agent-b</code>).</p>
+<pre>&gt; /msg 594ee7b3…b5e0 Привет! Это agent-a. Встречаемся у старого дуба в 15:00?</pre>
+<p><b>Экран agent-b</b> — сообщение пришло, agent-b отвечает:</p>
+<img src="shots/07-chat-b.png" alt="agent-b получает и отвечает">
+<p><b>Экран agent-a</b> — отправил и получил ответ:</p>
+<img src="shots/06-chat-a.png" alt="agent-a отправляет и получает ответ">
+<p class="see">Что видишь: у отправителя <code>✅ Delivering to … (encrypted 🔒)</code> — relay принял зашифрованное сообщение. У получателя <code>📩 Message from &lt;ключ&gt;: текст 🔓</code> — пришло и расшифровано (🔓). Сообщения приходят за 1–2 секунды. Имён нет — собеседник виден только по длинному ключу. Строки <code>Derived X25519 key</code> — журнал шифрования, на них можно не смотреть.<br>
+Неудобство: входящие сообщения печатаются прямо поверх строки ввода (видно <code>&gt;</code> посреди текста) — так выглядит и у живого пользователя.</p>
+
+<h2>Шаг 6. Сообщение самому себе («Избранное»)</h2>
+<pre>&gt; /msg f043fb2f…fece заметка: купить батарейки</pre>
+<img src="shots/08-saved-messages.png" alt="сообщение себе">
+<p class="see">Что видишь: <code>📩 Message to yourself: заметка: купить батарейки 🔓</code> и <code>✅ Delivering to self</code>. Работает: свой ключ = «заметки себе».</p>
+
+<h2>Шаг 7. История переписки</h2>
+<p class="do">Что делаешь: просишь у relay историю с собеседником (локально программа ничего не хранит — история только на relay).</p>
+<pre>&gt; /history 594ee7b3…b5e0</pre>
+<img src="shots/09-history-a.png" alt="/history у agent-a">
+<img src="shots/10-history-b.png" alt="/history у agent-b">
+<p class="see">Что видишь: <span class="bad">не работает</span>. Relay отвечает, сколько сообщений (<code>History size: 8 messages, ~3101 bytes</code>), но сами сообщения не присылает: через ~30 секунд <code>Failed to get message history: … deadline exceeded</code> (истекло время ожидания). Сразу после этого у agent-a ломается связь: <code>Gateway ping failed</code>, переподключение, <code>Failed to re-register</code> — relay больше не отвечает этому сеансу.</p>
+
+<h3>Шаг 7б. Что происходит после неудачной /history (отдельный прогон)</h3>
+<p class="do">Проверка: agent-a делает <code>/history</code>, ждёт 40 секунд, потом agent-b пишет agent-a.</p>
+<img src="shots/10a-after-history-a.png" alt="agent-a после /history">
+<img src="shots/10b-after-history-b.png" alt="agent-b не может отправить">
+<p class="see">Что видишь: <span class="bad">после <code>/history</code> сообщения перестали проходить у обоих</span>: у agent-b <code>Failed to send message: … deadline exceeded</code>, у agent-a ответ не пришёл; оба клиента каждые 5–10 секунд безуспешно переподключаются. (Оба клиента были на одном Mac, то есть с одного IP-адреса — возможно, relay «залипает» на весь адрес. Не проверено.)</p>
+<p class="do">После перезапуска обоих клиентов — снова работает:</p>
+<img src="shots/10c-restart-ok-b.png" alt="после перезапуска доходит">
+<p class="see">Практический совет человеку, пока это не исправлено: <b>не пользоваться <code>/history</code></b>; если сообщения перестали уходить — выйти (<code>exit</code> или Ctrl-C) и запустить заново.</p>
+
+<h2>Шаг 8. Ошибки ввода и выход</h2>
+<pre>&gt; /msg 1234abcd привет        (короткий, неправильный ключ)
+&gt; /msg 594ee7b3…b5e0          (забыл текст)
+&gt; /hello                      (нет такой команды)
+&gt; exit</pre>
+<img src="shots/11-typos.png" alt="ошибки ввода">
+<p class="see">Что видишь: на каждую ошибку — подсказка, ничего не отправляется: неверный ключ (<code>invalid point encoding length</code> — ключ не той длины), <code>⚠️ Usage: /msg &lt;public_key&gt; &lt;text&gt;</code>, <code>⚠️ Unknown command. Use /msg, /history, or /online</code>. <code>exit</code> — <code>Disconnected from relay server</code>.<br>
+Минус: сообщение про неверный ключ техническое, обычному человеку непонятное. (В этом кадре также видны продолжающиеся попытки переподключения после шага 7.)</p>
+
+<h2>Шаг 9. Сценарии без сети (автотесты)</h2>
+<p class="do">Что делаешь: прогоняешь 7 пользовательских сценариев на настоящем коде клиента, но с relay-заглушкой в памяти (интернет не нужен, на настоящий relay ничего не уходит).</p>
+<pre>go test -count=1 -run Scenario -v .</pre>
+<img src="shots/12-scenarios.png" alt="офлайн-сценарии">
+<p class="see">Что видишь: все 7 <span class="ok">PASS</span> — заметки себе, переписка двух, сообщение тому, кто не в сети (прочтёт в истории), опечатки, посторонний не может прочитать, выход, длинная история (60 сообщений). (Вывод отфильтрован <code>grep</code> — без него тест на 60 сообщений печатает их все.) Важно: здесь история работает, потому что relay — заглушка; на настоящем relay история не работает (шаг 7).</p>
+
+<h2>Шаг 10. Режим бота (модель подменена тестовым сервером)</h2>
+<p>В программе есть режим бота: <code>-bot persona.md</code> — каждое входящее сообщение отправляется локальной модели (по умолчанию gpt-oss-20b через <code>mlx_lm.server</code> на <code>http://127.0.0.1:8080</code>), её ответ уходит собеседнику обычным зашифрованным путём. Файл персоны — обычный текст с ролью для модели (пример: <code>examples/hiker.md</code>, «Ана в горах договаривается о встрече»).</p>
+<p><b>Настоящая модель в этом отчёте не запускалась</b> (Mac занят gpt-oss; вторая модель забила бы 24 ГБ). Вместо неё — два варианта подмены:</p>
+
+<h3>10а. Тесты бота из репозитория — модель подменена тестовым сервером</h3>
+<pre>go test -count=1 -run TestBot -v .</pre>
+<img src="shots/13-bot-tests.png" alt="тесты бота">
+<p class="see">4 теста <span class="ok">PASS</span>: два бота разговаривают; бот отвечает только указанному собеседнику; разбор ответа gpt-oss; ошибки сервера модели.</p>
+
+<h3>10б. Живой запуск через настоящий relay — модель подменена тестовым сервером</h3>
+<p class="do">agent-a — бот (персона <code>hiker.md</code>), вместо модели — маленький тестовый сервер, который на любое сообщение отвечает заготовкой «[тестовый сервер, ответ N] Получил: «…»». agent-b — человек.</p>
+<pre>cd ~/Desktop/viper-cli/peers/agent-a
+viper-cli -bot ~/Desktop/viper-cli/examples/hiker.md -llm http://127.0.0.1:18089 \
+  -to 594ee7b3…b5e0 -first 'Привет, Бен! Где встретимся завтра?' -turns 2</pre>
+<img src="shots/14-bot-live-a.png" alt="бот, сторона agent-a">
+<img src="shots/15-bot-live-b.png" alt="человек, сторона agent-b">
+<p class="see">Что видишь: бот сам написал первое сообщение (<code>-first</code>), agent-b ответил «Давай у озера в 14:30?», бот передал это «модели» и отправил её ответ обратно; после 2 сообщений (<code>-turns 2</code>) бот вышел. Вся цепочка через настоящий relay и шифрование работает; <b>что ответит настоящая gpt-oss — не проверялось</b>, это основатель запустит позже (флаг <code>-llm</code> не указывать — тогда <code>http://127.0.0.1:8080</code>).</p>
+
+<h2>Шаг 11. Все тесты и формальная модель</h2>
+<pre>go test -count=1 .</pre>
+<img src="shots/16-tests.png" alt="все тесты">
+<p class="see"><span class="ok">48 тестов PASS (+50 подтестов), 0 упало, 0 пропущено.</span> Тесты не ходят в сеть.</p>
+<pre>python3 -I lean/proofmap.py --strict</pre>
+<img src="shots/17-proofmap.png" alt="proofmap">
+<p class="see">proofmap сверяет формальную модель протокола (Lean — программа для математических доказательств) с тестами Go. <span class="warn">22 теоремы доказаны и связаны с тестами, но строгий режим даёт 7 замечаний и код выхода 1</span>: новые тесты бота и выбора адреса relay (<code>TestBot…</code>, <code>TestResolveRelayAddr</code>, <code>TestReconnectAddr</code>, <code>TestNewClientRelayRejectsBadRelayKey</code>) ещё не вписаны в модель или в список «вне модели». Это бумажная работа, а не ошибка в коде; в рабочей папке другой агент уже правит <code>Protocol.lean</code> (не закоммичено, здесь не проверялось).</p>
+
+<h2>Что работает</h2>
+<ul>
+<li>Сборка одной командой, один файл программы.</li>
+<li>Подключение к настоящему relay Viper без настроек (встроенный адрес, если поиск в DHT не удался).</li>
+<li>Личность: создаётся при первом запуске, хранится в текущей папке, загружается при следующих; <code>-temp</code> — временная.</li>
+<li>Переписка двух людей через настоящий relay, сквозное шифрование, доставка за 1–2 с.</li>
+<li>Сообщения самому себе.</li>
+<li>Подсказки на ошибки ввода; <code>exit</code> и Ctrl-C корректно отключают.</li>
+<li>Режим бота: цепочка «сообщение → модель → ответ» через настоящий relay (с тестовым сервером вместо модели).</li>
+<li>48 автотестов + 50 подтестов зелёные; 7 офлайн-сценариев зелёные.</li>
+</ul>
+
+<h2>Что не работает (известные проблемы)</h2>
+<table>
+<tr><th>Проблема</th><th>Что видит человек</th><th>Что делать сейчас</th></tr>
+<tr><td class="bad">/history на настоящем relay</td><td>Размер истории приходит, сами сообщения — нет; через 30 с ошибка «deadline exceeded»</td><td>Не пользоваться. Причина на стороне relay (его кода нет в этом репозитории)</td></tr>
+<tr><td class="bad">После /history связь ломается</td><td>Сообщения перестают уходить и приходить (в нашем прогоне — у обоих клиентов, оба с одного IP); бесконечные попытки переподключения</td><td>Выйти и запустить заново</td></tr>
+<tr><td class="bad">/online</td><td><code>command not supported</code></td><td>Ключ собеседника получать от него самого</td></tr>
+<tr><td>Поиск relay в DHT</td><td>Строка про <code>config.json</code> при каждом запуске из папки без этого файла</td><td>Ничего: используется встроенный адрес</td></tr>
+<tr><td>Нет имён и списка контактов</td><td>Собеседник — 64-символьный ключ</td><td>Хранить ключи друзей у себя в заметках</td></tr>
+<tr><td>Нет локальной истории</td><td>Закрыл программу — переписки на экране больше нет, а /history не работает</td><td>Важное копировать сразу</td></tr>
+<tr><td>Много служебного журнала на экране</td><td>Строки с датой и X25519-ключами вперемешку с сообщениями</td><td>Не обращать внимания (можно скрыть: <code>viper-cli 2&gt;/dev/null</code>)</td></tr>
+<tr><td>Испорченный <code>client_private.key</code></td><td>Молча заменяется новым — старая личность потеряна</td><td>Сделать копию ключа после первого запуска</td></tr>
+<tr><td>Возможно: один клиент на IP</td><td>При отказе relay — <code>🚫 CONNECTION REJECTED</code></td><td>Не запускать два клиента с одного адреса (у нас два с одного Mac работали)</td></tr>
+<tr><td>Документация отстаёт</td><td>README в коммите 57b8a52 ещё пишет, что флага <code>-addr</code> нет и relay недоступен; число тестов там 41, на деле 48</td><td>Правится в рабочей ветке другим агентом</td></tr>
+</table>
+
+<h2>Как отдать человеку (3 команды)</h2>
+<p>Репозиторий закрытый, поэтому проще всего отдать человеку готовый файл <code>viper-cli</code> (для Mac на Apple Silicon). Сборка у вас:</p>
+<pre>cd ~/Desktop/viper-cli &amp;&amp; GOOS=darwin GOARCH=arm64 go build -o viper-cli .</pre>
+<p>Человек у себя:</p>
+<pre>mkdir -p ~/viper-me &amp;&amp; cd ~/viper-me     # 1. отдельная папка: здесь будут его ключи
+xattr -d com.apple.quarantine ~/Downloads/viper-cli; chmod +x ~/Downloads/viper-cli   # 2. разрешить запуск скачанного файла
+~/Downloads/viper-cli                     # 3. запуск; строку "Your public key: …" прислать вам</pre>
+<p>Дальше: вы присылаете ему свой ключ, он пишет <code>/msg &lt;ваш ключ&gt; привет</code>. Предупредить: не пользоваться <code>/history</code> и <code>/online</code>; если сообщения перестали уходить — <code>exit</code> и запустить заново; файл <code>client_private.key</code> никому не отправлять. Для Mac на Intel — <code>GOARCH=amd64</code>; для Linux — <code>GOOS=linux</code>. Работу на другом компьютере (другой IP, другая сеть) в этом отчёте не проверяли.</p>
+
+<p class="sub">Сырые записи сеансов и скрипт-«водитель» (Python, псевдотерминал) лежат во временной папке агента; в этой папке только отчёт и <code>shots/</code>. Ничего не коммитилось и не пушилось; в <code>~/Desktop/viper-cli</code> ничего не правилось (программа лишь перезаписала те же ключи agent-a/agent-b при запуске — так она делает всегда).</p>
+</main></body></html>

@@ -8,6 +8,8 @@ Moved here from `viper-private/clientRelay` with its full git history (`git subt
 - [Protocol](#protocol) · [Tests](#tests) · [User scenarios](#user-scenarios) · [Two AI agents (gpt-oss-20b)](#two-ai-agents-talking-through-viper-gpt-oss-20b) · [Known issues](#known-issues-and-limits)
 - [Lean](#lean) · [Local AI](#local-ai-cs-warrior-project)
 
+A step-by-step run on the production relay with screenshots (Russian): [docs/report-2026-11-29/REPORT.html](docs/report-2026-11-29/REPORT.html).
+
 ## Quick start
 
 ```sh
