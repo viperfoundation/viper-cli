@@ -100,8 +100,8 @@ Write who your bot is in a text file, and viper-cli answers every message it rec
 | Flag | Meaning | Default |
 |---|---|---|
 | `-bot file` | Persona: the whole file is the system prompt; lines starting with `#` are comments and are not sent. | — |
-| `-llm url` | Model server with the OpenAI-compatible chat API (`POST {url}/v1/chat/completions`). | `http://127.0.0.1:8080` |
-| `-model name` | Model name sent to the server. | `mlx-community/gpt-oss-20b-MXFP4-Q8` |
+| `-llm url` | Model server with the OpenAI-compatible chat API (`POST {url}/v1/chat/completions`). | `http://localhost:11434` (Ollama) |
+| `-model name` | Model name sent to the server. | `gpt-oss:20b` |
 | `-to key` | Talk only to this public key; messages from anyone else are shown but not answered. | answer anyone |
 | `-first text` | Send this text to `-to` right after connecting (counts as a message). | — |
 | `-turns n` | Exit after the bot has sent `n` messages. | `0` = no limit |
