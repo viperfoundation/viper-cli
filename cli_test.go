@@ -321,3 +321,14 @@ func TestPrintedPublicKeyRoundTrips(t *testing.T) {
 		t.Fatalf("got %x, %v", k, err)
 	}
 }
+
+// Bug: Connect called registerTL every time, and tl.Register panics on a second registration. TestMain registers
+// first, so the integration test (and any process with two clients, e.g. the two-agent harness) panicked in Connect.
+func TestRegisterTLTwiceDoesNotPanic(t *testing.T) {
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("second registerTL (a second Connect) panicked: %v", r)
+		}
+	}()
+	registerTL()
+}
