@@ -308,6 +308,8 @@ type ClientRelay struct {
 	fixedAddr  bool
 	// onMessage, if set, gets every incoming message from a peer that decrypted (bot mode).
 	onMessage func(from, text string)
+	// onPresence, if set, gets every pushed presence.update (TUI online dots).
+	onPresence func(key string, online bool)
 }
 
 // startGatewayPing starts periodic pinging of the gateway to maintain connection
@@ -704,6 +706,9 @@ func (c *ClientRelay) handleQuery(transferID []byte, query *rldp.Query) error {
 
 	case PresenceUpdate: // pushed after a /online subscribe
 		c.Output("\n" + presenceLine(data.PubKey, data.Online, data.LastSeen) + "\n")
+		if c.onPresence != nil {
+			c.onPresence(strings.ToLower(data.PubKey), data.Online)
+		}
 		return c.rldp.SendAnswer(context.Background(), query.MaxAnswerSize, query.Timeout, query.ID, transferID,
 			PresenceUpdateAck{Success: true, QueryID: data.QueryID})
 
@@ -727,26 +732,47 @@ func (c *ClientRelay) Online(peer string) error {
 	if k, err := hexToPublicKey(peer); err != nil || len(k) != ed25519.PublicKeySize {
 		return fmt.Errorf("not a public key: %q (want 64 hex chars)", peer)
 	}
-	qid := make([]byte, 32)
-	rand.Read(qid)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	var resp PresenceSubscribeResponse
-	if err := c.rldp.DoQuery(ctx, 1<<20, PresenceSubscribe{OwnerPubKey: publicKeyToHex(c.publicKey), PeerPubKeys: peer, QueryID: qid}, &resp); err != nil {
-		return fmt.Errorf("presence query failed: %v", err)
+	st, err := c.Presence([]string{peer})
+	if err != nil {
+		return err
 	}
-	if !resp.Success {
-		return fmt.Errorf("relay refused presence: %s", resp.Statuses)
-	}
-	for _, entry := range strings.Split(resp.Statuses, ",") {
-		if p := strings.Split(entry, "|"); len(p) == 3 && strings.EqualFold(p[0], peer) {
-			lastSeen, _ := strconv.ParseInt(p[2], 10, 64)
-			fmt.Println(presenceLine(peer, p[1] == "1", lastSeen))
+	for k, p := range st {
+		if strings.EqualFold(k, peer) {
+			fmt.Println(presenceLine(peer, p.online, p.lastSeen))
 			return nil
 		}
 	}
 	fmt.Println(tag("info") + " " + peer + ": the relay shows no presence (hidden or unknown)")
 	return nil
+}
+
+type presenceStatus struct {
+	online   bool
+	lastSeen int64
+}
+
+// Presence subscribes to peers (replacing the previous watch list) and returns the relay's snapshot by key;
+// a peer missing from the map is hidden or unknown. Later changes arrive as pushed presence.update.
+func (c *ClientRelay) Presence(peers []string) (map[string]presenceStatus, error) {
+	qid := make([]byte, 32)
+	rand.Read(qid)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var resp PresenceSubscribeResponse
+	if err := c.rldp.DoQuery(ctx, 1<<20, PresenceSubscribe{OwnerPubKey: publicKeyToHex(c.publicKey), PeerPubKeys: strings.Join(peers, ","), QueryID: qid}, &resp); err != nil {
+		return nil, fmt.Errorf("presence query failed: %v", err)
+	}
+	if !resp.Success {
+		return nil, fmt.Errorf("relay refused presence: %s", resp.Statuses)
+	}
+	out := map[string]presenceStatus{}
+	for _, entry := range strings.Split(resp.Statuses, ",") {
+		if p := strings.Split(entry, "|"); len(p) == 3 {
+			lastSeen, _ := strconv.ParseInt(p[2], 10, 64)
+			out[strings.ToLower(p[0])] = presenceStatus{online: p[1] == "1", lastSeen: lastSeen}
+		}
+	}
+	return out, nil
 }
 
 // findServerAddress searches for relay server address in DHT

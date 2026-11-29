@@ -353,3 +353,66 @@ func TestTUIViewFitsTerminal(t *testing.T) {
 		}
 	}
 }
+
+func TestTUIPresenceSubscribe(t *testing.T) {
+	defer func(d time.Duration) { pingEvery = d }(pingEvery)
+	pingEvery = time.Millisecond
+	m := testTUI(t)
+	anna, bob := peerKey(t), peerKey(t)
+	m.st.addContact(anna, "Anna")
+	var asked [][]string
+	watch := func(keys []string) (map[string]presenceStatus, error) {
+		asked = append(asked, keys)
+		return map[string]presenceStatus{anna: {online: true}}, nil
+	}
+	x, cmd := m.Update(relayMsg{status: "online", send: func(string, string) error { return nil }, ping: func() error { return nil }, watch: watch})
+	m = x.(tuiModel)
+	for _, msg := range cmd().(tea.BatchMsg) { // the ping tick and the subscribe
+		if r := msg(); r != nil {
+			if snap, ok := r.(presenceSnapshot); ok {
+				m = feed(m, snap)
+			}
+		}
+	}
+	if len(asked) != 1 || len(asked[0]) != 1 || asked[0][0] != anna || !m.online[anna] {
+		t.Fatalf("connect must subscribe the contacts (not me): asked %v online %v", asked, m.online)
+	}
+	x, cmd = m.Update(incomingMsg{from: bob, text: "hi", at: m.now()})
+	m = feed(x.(tuiModel), cmd())
+	if len(asked) != 2 || len(asked[1]) != 2 {
+		t.Fatalf("a new chat must re-subscribe the whole list: %v", asked)
+	}
+	m = feed(m, presenceMsg{key: anna, online: false})
+	if m.online[anna] || strings.Contains(m.View(), "● Anna") {
+		t.Fatal("a pushed offline update must clear the dot")
+	}
+	x, cmd = m.Update(relayMsg{status: "online", send: m.send, ping: m.ping, watch: watch})
+	if _, isBatch := cmd().(tea.BatchMsg); isBatch {
+		t.Fatal("staying online must not re-subscribe on every ping")
+	}
+}
+
+// A chat reopened after a restart shows what the store holds, both directions, in order.
+func TestTUIOpenChatShowsStoredMessages(t *testing.T) {
+	m := testTUI(t)
+	friend := peerKey(t)
+	m.st.addContact(friend, "agent-b")
+	m.st.Messages = append(m.st.Messages,
+		storedMsg{ID: "1", Peer: friend, Mine: true, Text: "first from me", At: m.now().Unix() - 60, State: stateSent},
+		storedMsg{ID: "2", Peer: friend, Text: "answer from agent-b", At: m.now().Unix() - 30})
+	if err := m.st.save(); err != nil {
+		t.Fatal(err)
+	}
+	st, err := loadStore(m.st.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := newTUI(st, m.me, defaultRelayKey)
+	r.w, r.h, r.now = 80, 24, m.now
+	r, _ = press(r, kDown, kEnter)
+	v := r.View()
+	i, j := strings.Index(v, "first from me"), strings.LastIndex(v, "answer from agent-b") // the list row also previews the last one
+	if i < 0 || j < 0 || i > j {
+		t.Fatalf("open chat must show both stored messages in order:\n%s", v)
+	}
+}

@@ -55,12 +55,19 @@ type relayMsg struct {
 	status string // "online", "connecting", or an error text
 	send   func(peer, text string) error
 	ping   func() error
+	watch  func(peers []string) (map[string]presenceStatus, error) // presence.subscribe (main.go Presence)
 }
 type presenceMsg struct {
 	key    string
 	online bool
 }
+type presenceSnapshot struct {
+	st  map[string]presenceStatus
+	err error
+}
 type pingTick struct{}
+
+var pingEvery = 5 * time.Second // tests shorten it
 
 type tuiModel struct {
 	st                *chatStore
@@ -77,6 +84,7 @@ type tuiModel struct {
 	online            map[string]bool
 	send              func(peer, text string) error
 	ping              func() error
+	watch             func(peers []string) (map[string]presenceStatus, error)
 	copy              func(string) error
 	now               func() time.Time
 	seq               int
@@ -173,25 +181,42 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.w, m.h = msg.Width, msg.Height
 		return m, nil
 	case relayMsg:
+		was := m.relay
 		m.relay = msg.status
 		if msg.send != nil {
-			m.send, m.ping = msg.send, msg.ping
-			return m, tea.Tick(5*time.Second, func(time.Time) tea.Msg { return pingTick{} })
+			m.send, m.ping, m.watch = msg.send, msg.ping, msg.watch
+			tick := tea.Tick(pingEvery, func(time.Time) tea.Msg { return pingTick{} })
+			if msg.status == "online" && was != "online" { // (re)connected: the relay forgot the watch list
+				return m, tea.Batch(tick, m.subscribe())
+			}
+			return m, tick
+		}
+		return m, nil
+	case presenceSnapshot:
+		if msg.err == nil {
+			for k := range m.online {
+				m.online[k] = false
+			}
+			for k, p := range msg.st {
+				m.online[k] = p.online
+			}
 		}
 		return m, nil
 	case pingTick:
 		ping := m.ping
 		return m, func() tea.Msg {
 			if err := ping(); err != nil {
-				return relayMsg{status: "reconnecting", send: m.send, ping: ping}
+				return relayMsg{status: "reconnecting", send: m.send, ping: ping, watch: m.watch}
 			}
-			return relayMsg{status: "online", send: m.send, ping: ping}
+			return relayMsg{status: "online", send: m.send, ping: ping, watch: m.watch}
 		}
 	case presenceMsg:
 		m.online[msg.key] = msg.online
 		return m, nil
 	case incomingMsg:
-		m.receive(msg)
+		if m.receive(msg) {
+			return m, m.subscribe()
+		}
 		return m, nil
 	case sentMsg:
 		state := stateSent
@@ -208,11 +233,28 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m *tuiModel) receive(in incomingMsg) {
-	cur := m.current()
-	if m.st.addContact(in.from, "") {
-		m.sel = indexOf(m.rows(), cur) // a new chat must not move the selection
+// subscribe asks the relay for the presence of every contact (one list: a subscribe replaces the previous one).
+func (m tuiModel) subscribe() tea.Cmd {
+	var keys []string
+	for _, c := range m.st.Contacts {
+		if c.Key != m.me {
+			keys = append(keys, c.Key)
+		}
 	}
+	watch := m.watch
+	if watch == nil || len(keys) == 0 {
+		return nil
+	}
+	return func() tea.Msg {
+		st, err := watch(keys)
+		return presenceSnapshot{st: st, err: err}
+	}
+}
+
+// receive stores an incoming message and reports whether it opened a new chat.
+func (m *tuiModel) receive(in incomingMsg) bool {
+	cur := m.current()
+	added := m.st.addContact(in.from, "")
 	m.seq++
 	m.st.Messages = append(m.st.Messages, storedMsg{ID: fmt.Sprintf("in-%d-%d", in.at.UnixNano(), m.seq),
 		Peer: in.from, Text: in.text, At: in.at.Unix()})
@@ -221,6 +263,7 @@ func (m *tuiModel) receive(in incomingMsg) {
 	}
 	m.sel = indexOf(m.rows(), cur)
 	m.save()
+	return added
 }
 
 func indexOf(xs []string, x string) int {
@@ -363,7 +406,7 @@ func (m tuiModel) newChatKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.ov = ovNone
 		m.selectRow(indexOf(m.rows(), key))
 		m.focusTo(focusInput)
-		return m, nil
+		return m, m.subscribe()
 	}
 	var cmd tea.Cmd
 	if m.newField == 0 {
@@ -414,17 +457,26 @@ var (
 )
 
 // pane draws content in a w×h rounded box; lines are cut, never wrapped, so the screen keeps its height.
-func pane(w, h int, active bool, content string) string {
+// The chat pane (joined) drops its left border so the two panes share one line.
+func pane(w, h int, active, joined bool, content string) string {
 	c := lipgloss.Color("240")
 	if active {
 		c = accent
 	}
+	iw := w - 2
+	if joined {
+		iw = w - 1
+	}
 	ls := strings.Split(content, "\n")
 	ls = ls[:min(len(ls), h-2)]
 	for i, l := range ls {
-		ls[i] = ansi.Truncate(l, w-2, "…")
+		ls[i] = ansi.Truncate(l, iw, "…")
 	}
-	return lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(c).Width(w - 2).Height(h - 2).
+	b := lipgloss.RoundedBorder()
+	if !joined { // the list pane's right edge is the shared line: tees where the chat pane meets it
+		b.TopRight, b.BottomRight = "┬", "┴"
+	}
+	return lipgloss.NewStyle().Border(b).BorderLeft(!joined).BorderForeground(c).Width(iw).Height(h - 2).
 		Render(strings.Join(ls, "\n"))
 }
 
@@ -531,7 +583,7 @@ func (m tuiModel) listView(w, h int) string {
 		lines = append(lines, "")
 	}
 	lines = append(lines, dim.Render(" + Ctrl+N  new chat"))
-	return pane(w, h, m.focus == focusList && m.ov == ovNone, strings.Join(lines, "\n"))
+	return pane(w, h, m.focus == focusList && m.ov == ovNone, false, strings.Join(lines, "\n"))
 }
 
 func stateMark(s string) string {
@@ -547,7 +599,7 @@ func stateMark(s string) string {
 }
 
 func (m tuiModel) chatView(w, h int) string {
-	iw := w - 2
+	iw := w - 1 // no left border (pane joined)
 	peer := m.current()
 	sub := dim.Render(shortKey(peer))
 	if peer == m.me {
@@ -608,7 +660,7 @@ func (m tuiModel) chatView(w, h int) string {
 		box = box.BorderForeground(accent)
 	}
 	all := append(append(head, view...), box.Render(in.View()))
-	return pane(w, h, false, strings.Join(all, "\n"))
+	return pane(w, h, false, true, strings.Join(all, "\n"))
 }
 
 func card(title string, lines ...string) string {
@@ -716,6 +768,7 @@ func runTUI(serverKey, addr string, temp bool) {
 	}
 	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithOutput(tty))
 	client.onMessage = func(from, text string) { p.Send(incomingMsg{from: from, text: text, at: time.Now()}) }
+	client.onPresence = func(key string, online bool) { p.Send(presenceMsg{key: key, online: online}) }
 	go func() {
 		client.fixedAddr = addr != ""
 		if err := client.Connect(resolveRelayAddr(addr, serverKey, findServerAddress)); err != nil {
@@ -732,7 +785,7 @@ func runTUI(serverKey, addr string, temp bool) {
 			}
 			return client.deliver(msg)
 		}
-		p.Send(relayMsg{status: "online", send: send, ping: client.Ping})
+		p.Send(relayMsg{status: "online", send: send, ping: client.Ping, watch: client.Presence})
 	}()
 	_, err = p.Run()
 	if client.peer != nil {
