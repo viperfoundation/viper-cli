@@ -46,7 +46,7 @@ var agentScenarios = []agentScenario{
 	{
 		name: "support",
 		a:    "You are a new viper-cli user. You want to know how to send a message to yourself and how to read the conversation history later. Ask one question at a time." + agentRules,
-		b: "You are an experienced viper-cli user helping a friend. The only commands are: /online (list connected clients), " +
+		b: "You are an experienced viper-cli user helping a friend. The only commands are: " +
 			"/msg <public_key> <text> (send an encrypted message; your own key = saved messages), /history <public_key> (fetch the conversation from the relay), exit. " +
 			"The -temp flag uses keys that are not saved. Do not invent other commands." + agentRules,
 		opener: "Ask your first question.",
@@ -154,7 +154,7 @@ func runAgents(t *testing.T, sc agentScenario, turns int) {
 			t.Fatalf("turn %d: relay saw from=%s plaintext=%v", i+1, got.From[:8], strings.Contains(got.Content, text))
 		}
 		opened := clients[peer].tryDecryptMessage(got.Content, got.From) // what the peer's screen shows
-		read, ok := strings.CutSuffix(opened, " 🔓")
+		read, ok := strings.CutSuffix(opened, " (decrypted)")
 		if !ok || read != text {
 			t.Fatalf("turn %d: peer read %q, sender wrote %q", i+1, opened, text)
 		}
@@ -170,7 +170,7 @@ func runAgents(t *testing.T, sc agentScenario, turns int) {
 	// Offline: the relay stored only ciphertext, and both sides see the whole conversation, decrypted, in /history.
 	for side := 0; h != nil && side < 2; side++ {
 		out := run(t, clients[side], "/history "+keys[1-side])
-		if !strings.Contains(out, fmt.Sprintf("📜 Successfully fetched %d messages", turns)) {
+		if !strings.Contains(out, fmt.Sprintf("[info] Successfully fetched %d messages", turns)) {
 			t.Errorf("%s /history:\n%s", names[side], out)
 		}
 		for i, c := range chats[side] {

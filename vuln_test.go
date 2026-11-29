@@ -31,13 +31,13 @@ func TestVulnReflection(t *testing.T) {
 	m := sendCapture(t, a, b, "transfer approved")
 	m.From, m.To = m.To, m.From // relay rewrites the header only
 	got := a.client().tryDecryptMessage(m.Content, m.From)
-	if got != "transfer approved 🔓" {
+	if got != "transfer approved (decrypted)" {
 		t.Fatalf("reflection no longer opens (%q): weakness fixed? turn this into a regression test", got)
 	}
 	f := &fakeRelay{}
 	ca := a.client()
 	ca.rldp = f
-	if err := ca.handleQuery(nil, &rldp.Query{Data: m}); err != nil { // shown as "Message from <b>: transfer approved 🔓"
+	if err := ca.handleQuery(nil, &rldp.Query{Data: m}); err != nil { // shown as "Message from <b>: transfer approved (decrypted)"
 		t.Fatal(err)
 	}
 }
@@ -50,7 +50,7 @@ func TestVulnReplay(t *testing.T) {
 	cb := b.client()
 	cb.rldp = f
 	for i := 0; i < 2; i++ {
-		if got := cb.tryDecryptMessage(m.Content, m.From); got != "meet at 9 🔓" {
+		if got := cb.tryDecryptMessage(m.Content, m.From); got != "meet at 9 (decrypted)" {
 			t.Fatalf("delivery %d: %q", i+1, got)
 		}
 		if err := cb.handleQuery(nil, &rldp.Query{Data: m}); err != nil {

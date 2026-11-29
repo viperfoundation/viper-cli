@@ -17,6 +17,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -71,6 +72,33 @@ type MessageHistorySizeResponse struct {
 	MessageCount int32  `tl:"int"` // Number of messages
 	TotalSize    int32  `tl:"int"` // Approximate total size in bytes
 	MessageID    []byte `tl:"int256"`
+}
+
+// Presence (relay protocol shared with the app): subscribe to peers, get a snapshot, then pushed updates.
+type PresenceSubscribe struct {
+	OwnerPubKey string `tl:"string"`
+	PeerPubKeys string `tl:"string"` // comma-separated; replaces the previous watch list
+	QueryID     []byte `tl:"int256"`
+}
+
+type PresenceSubscribeResponse struct {
+	Success  bool   `tl:"bool"`
+	Statuses string `tl:"string"` // "pubkey|1or0|lastseen_unix,…"; the reason when Success is false
+	Seq      int64  `tl:"long"`
+	QueryID  []byte `tl:"int256"`
+}
+
+type PresenceUpdate struct {
+	PubKey   string `tl:"string"`
+	Online   bool   `tl:"bool"`
+	LastSeen int64  `tl:"long"`
+	Seq      int64  `tl:"long"`
+	QueryID  []byte `tl:"int256"`
+}
+
+type PresenceUpdateAck struct {
+	Success bool   `tl:"bool"`
+	QueryID []byte `tl:"int256"`
 }
 
 // StoredMessage represents a message in storage format (for JSON parsing)
@@ -192,7 +220,7 @@ func (c *ClientRelay) tryDecryptMessage(content string, senderPubKeyHex string) 
 
 	parts := strings.Split(content, "|")
 	if len(parts) != 3 {
-		return content + " [⚠️ Invalid encrypted message format]"
+		return content + " (Invalid encrypted message format)"
 	}
 
 	nonceBase64 := parts[1]
@@ -201,12 +229,12 @@ func (c *ClientRelay) tryDecryptMessage(content string, senderPubKeyHex string) 
 	// Decode base64
 	nonce, err := base64.StdEncoding.DecodeString(nonceBase64)
 	if err != nil {
-		return content + " [⚠️ Failed to decode nonce]"
+		return content + " (Failed to decode nonce)"
 	}
 
 	ciphertext, err := base64.StdEncoding.DecodeString(ciphertextBase64)
 	if err != nil {
-		return content + " [⚠️ Failed to decode ciphertext]"
+		return content + " (Failed to decode ciphertext)"
 	}
 
 	// Derive sender's X25519 public key from their Ed25519 public key
@@ -214,31 +242,31 @@ func (c *ClientRelay) tryDecryptMessage(content string, senderPubKeyHex string) 
 	if senderPubKeyHex == publicKeyToHex(c.publicKey) {
 		// Message from self
 		senderX25519PubKey = c.x25519PublicKey
-		log.Printf("🔐 Message from self, using own X25519 key")
+		log.Printf("%s Message from self, using own X25519 key", tag("crypto"))
 	} else {
 		// Derive sender's X25519 public key from their Ed25519 public key
 		senderEd25519PubKey, err := hexToPublicKey(senderPubKeyHex)
 		if err != nil {
-			log.Printf("⚠️ Failed to parse sender's public key: %v", err)
-			return content + " [⚠️ Failed to parse sender's public key]"
+			log.Printf("%s Failed to parse sender's public key: %v", tag("warn"), err)
+			return content + " (Failed to parse sender's public key)"
 		}
 
 		senderX25519PubKey, err = ed25519PublicKeyToX25519(senderEd25519PubKey)
 		if err != nil {
-			log.Printf("⚠️ Failed to derive X25519 key from Ed25519: %v", err)
-			return content + " [⚠️ Failed to derive sender's X25519 key]"
+			log.Printf("%s Failed to derive X25519 key from Ed25519: %v", tag("warn"), err)
+			return content + " (Failed to derive sender's X25519 key)"
 		}
 
-		log.Printf("🔐 Derived X25519 key for sender %s: %x", senderPubKeyHex, senderX25519PubKey)
+		log.Printf("%s Derived X25519 key for sender %s: %x", tag("crypto"), senderPubKeyHex, senderX25519PubKey)
 	}
 
 	// Decrypt using X25519 ECDH
 	plaintext, err := decryptMessage(c.x25519PrivateKey, senderX25519PubKey, nonce, ciphertext)
 	if err != nil {
-		return content + fmt.Sprintf(" [⚠️ Decryption failed: %v]", err)
+		return content + fmt.Sprintf(" (Decryption failed: %v)", err)
 	}
 
-	return string(plaintext) + " 🔓"
+	return string(plaintext) + " (decrypted)"
 }
 
 // Chat structures for RLDP chat functionality
@@ -292,7 +320,7 @@ func (c *ClientRelay) startGatewayPing() {
 		return
 	}
 
-	log.Printf("🏓 Starting gateway ping goroutine")
+	log.Printf("%s Starting gateway ping goroutine", tag("net"))
 
 	gatewayPingTicker = time.NewTicker(10 * time.Second) // Ping every 10 seconds
 
@@ -305,7 +333,7 @@ func (c *ClientRelay) startGatewayPing() {
 
 		for range gatewayPingTicker.C {
 			if c == nil || c.peer == nil {
-				log.Printf("⚠️ Client is nil, stopping gateway ping")
+				log.Printf("%s Client is nil, stopping gateway ping", tag("warn"))
 				return
 			}
 
@@ -315,8 +343,8 @@ func (c *ClientRelay) startGatewayPing() {
 			cancel()
 
 			if err != nil {
-				log.Printf("⚠️ Gateway ping failed: %v", err)
-				log.Printf("🔄 Attempting to reconnect to gateway...")
+				log.Printf("%s Gateway ping failed: %v", tag("warn"), err)
+				log.Printf("%s Attempting to reconnect to gateway...", tag("net"))
 
 				// Reconnect to gateway
 				if c != nil && c.peer != nil {
@@ -328,9 +356,9 @@ func (c *ClientRelay) startGatewayPing() {
 					// Reconnect to gateway
 					peer, err := c.gateway.RegisterClient(serverAddr, c.serverPubKey)
 					if err != nil {
-						log.Printf("❌ Failed to reconnect to gateway: %v", err)
+						log.Printf("%s Failed to reconnect to gateway: %v", tag("error"), err)
 					} else {
-						log.Printf("✅ Successfully reconnected to gateway")
+						log.Printf("%s Successfully reconnected to gateway", tag("ok"))
 
 						// Update peer and RLDP
 						c.peer = peer
@@ -343,14 +371,14 @@ func (c *ClientRelay) startGatewayPing() {
 
 						// Re-register with server
 						if err := c.registerWithServer(); err != nil {
-							log.Printf("❌ Failed to re-register with server: %v", err)
+							log.Printf("%s Failed to re-register with server: %v", tag("error"), err)
 						} else {
-							log.Printf("✅ Successfully re-registered with server")
+							log.Printf("%s Successfully re-registered with server", tag("ok"))
 						}
 					}
 				}
 			} else {
-				// log.Printf("🏓 Gateway ping successful")
+				// log.Printf("%s Gateway ping successful", tag("net"))
 			}
 		}
 	}()
@@ -363,10 +391,10 @@ func (c *ClientRelay) reconnectAddr(find func(string) (string, ed25519.PublicKey
 	}
 	addr, foundPubKey, err := find(publicKeyToHex(c.serverPubKey))
 	if err != nil {
-		log.Printf("❌ Failed to find server address via DHT: %v; reusing %s", err, c.serverAddr)
+		log.Printf("%s Failed to find server address via DHT: %v; reusing %s", tag("error"), err, c.serverAddr)
 		return c.serverAddr
 	}
-	log.Printf("✅ Found server via DHT: %s", addr)
+	log.Printf("%s Found server via DHT: %s", tag("ok"), addr)
 	if foundPubKey != nil {
 		c.serverPubKey = foundPubKey
 	}
@@ -376,20 +404,20 @@ func (c *ClientRelay) reconnectAddr(find func(string) (string, ed25519.PublicKey
 // resolveRelayAddr picks the relay address at start: -addr as is (no DHT), else the DHT, else a fallback with a hint.
 func resolveRelayAddr(addr, serverKey string, find func(string) (string, ed25519.PublicKey, error)) string {
 	if addr != "" {
-		log.Printf("📡 Using relay address from -addr: %s", addr)
+		log.Printf("%s Using relay address from -addr: %s", tag("net"), addr)
 		return addr
 	}
-	log.Printf("🔍 Searching for relay server in DHT...")
+	log.Printf("%s Searching for relay server in DHT...", tag("net"))
 	found, _, err := find(serverKey)
 	if err == nil {
 		return found
 	}
-	log.Printf("⚠️ DHT search failed: %v", err)
+	log.Printf("%s DHT search failed: %v", tag("warn"), err)
 	if strings.EqualFold(strings.TrimSpace(serverKey), defaultRelayKey) {
-		fmt.Printf("⚠️ relay not found in DHT; using the default relay address %s\n", defaultRelayAddr)
+		fmt.Printf("%s relay not found in DHT; using the default relay address %s\n", tag("warn"), defaultRelayAddr)
 		return defaultRelayAddr
 	}
-	fmt.Printf("⚠️ relay not found in DHT; pass -addr host:port (trying 127.0.0.1:9000)\n")
+	fmt.Printf("%s relay not found in DHT; pass -addr host:port (trying 127.0.0.1:9000)\n", tag("warn"))
 	return "127.0.0.1:9000"
 }
 
@@ -401,7 +429,7 @@ func (c *ClientRelay) stopGatewayPing() {
 	if gatewayPingTicker != nil {
 		gatewayPingTicker.Stop()
 		gatewayPingTicker = nil
-		log.Printf("🛑 Stopped gateway ping")
+		log.Printf("%s Stopped gateway ping", tag("net"))
 	}
 }
 
@@ -409,12 +437,12 @@ func (c *ClientRelay) stopGatewayPing() {
 func loadOrGenerateClientKeys(useTemp bool) (ed25519.PublicKey, ed25519.PrivateKey, error) {
 	// If temp mode, always generate temporary keys
 	if useTemp {
-		log.Printf("🔧 Generating temporary client keypair (not saving)...")
+		log.Printf("%s Generating temporary client keypair (not saving)...", tag("info"))
 		pubKey, privKey, err := ed25519.GenerateKey(rand.Reader)
 		if err != nil {
 			return nil, nil, fmt.Errorf("error generating temporary keys: %v", err)
 		}
-		log.Printf("📋 Temporary client public key: %x", pubKey)
+		log.Printf("%s Temporary client public key: %x", tag("info"), pubKey)
 		return pubKey, privKey, nil
 	}
 
@@ -428,15 +456,15 @@ func loadOrGenerateClientKeys(useTemp bool) (ed25519.PublicKey, ed25519.PrivateK
 			if err == nil {
 				privKey := ed25519.PrivateKey(privKeyBytes)
 				pubKey := privKey.Public().(ed25519.PublicKey)
-				log.Printf("🔑 Loaded existing client keypair from files")
-				log.Printf("📋 Client public key: %x", pubKey)
+				log.Printf("%s Loaded existing client keypair from files", tag("info"))
+				log.Printf("%s Client public key: %x", tag("info"), pubKey)
 				return pubKey, privKey, nil
 			}
 		}
 	}
 
 	// Generate new keypair if loading failed
-	log.Printf("🔧 Generating new client keypair...")
+	log.Printf("%s Generating new client keypair...", tag("info"))
 	pubKey, privKey, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		return nil, nil, fmt.Errorf("error generating client keys: %v", err)
@@ -444,12 +472,12 @@ func loadOrGenerateClientKeys(useTemp bool) (ed25519.PublicKey, ed25519.PrivateK
 
 	// Save the new keys
 	if err := saveClientKeys(pubKey, privKey); err != nil {
-		log.Printf("⚠️ Warning: failed to save client keys: %v", err)
+		log.Printf("%s Warning: failed to save client keys: %v", tag("warn"), err)
 	} else {
-		log.Printf("💾 Saved new client keypair to files")
+		log.Printf("%s Saved new client keypair to files", tag("info"))
 	}
 
-	log.Printf("📋 New client public key: %x", pubKey)
+	log.Printf("%s New client public key: %x", tag("info"), pubKey)
 	return pubKey, privKey, nil
 }
 
@@ -504,7 +532,7 @@ func NewClientRelay(serverKey string, useTemp bool) (*ClientRelay, error) {
 		x25519PublicKey:  x25519Pub,
 	}
 
-	log.Printf("🔐 X25519 encryption public key: %x", x25519Pub)
+	log.Printf("%s X25519 encryption public key: %x", tag("crypto"), x25519Pub)
 
 	return client, nil
 }
@@ -528,6 +556,10 @@ func registerTLTypes() {
 	tl.Register(MessageHistoryRequest{}, "chat.message_history_request from:string peer_key:string message_id:int256 = chat.MessageHistoryRequest")
 	tl.Register(MessageHistoryResponse{}, "chat.message_history_response success:bool messages:string message_id:int256 = chat.MessageHistoryResponse")
 	tl.Register(MessageHistorySizeRequest{}, "chat.message_history_size_request from:string peer_key:string message_id:int256 = chat.MessageHistorySizeRequest")
+	tl.Register(PresenceSubscribe{}, "presence.subscribe owner_pub_key:string peer_pub_keys:string query_id:int256 = presence.Subscribe")
+	tl.Register(PresenceSubscribeResponse{}, "presence.subscribeResponse success:bool statuses:string seq:long query_id:int256 = presence.SubscribeResponse")
+	tl.Register(PresenceUpdate{}, "presence.update pub_key:string online:bool last_seen:long seq:long query_id:int256 = presence.Update")
+	tl.Register(PresenceUpdateAck{}, "presence.updateAck success:bool query_id:int256 = presence.UpdateAck")
 	tl.Register(MessageHistorySizeResponse{}, "chat.message_history_size_response success:bool message_count:int total_size:int message_id:int256 = chat.MessageHistorySizeResponse")
 }
 
@@ -577,7 +609,7 @@ func (c *ClientRelay) Connect(serverAddr string) error {
 	if !response.Success {
 		// Check if it's an IP restriction error
 		if strings.Contains(response.Message, "IP address") && strings.Contains(response.Message, "already in use") {
-			return fmt.Errorf("❌ IP RESTRICTION: %s\n💡 Only one client per IP address is allowed", response.Message)
+			return fmt.Errorf("%s IP RESTRICTION: %s\n%s Only one client per IP address is allowed", tag("error"), response.Message, tag("info"))
 		}
 		return fmt.Errorf("registration failed: %s", response.Message)
 	}
@@ -613,7 +645,7 @@ func (c *ClientRelay) registerWithServer() error {
 	if !response.Success {
 		// Check if it's an IP restriction error
 		if strings.Contains(response.Message, "IP address") && strings.Contains(response.Message, "already in use") {
-			return fmt.Errorf("❌ IP RESTRICTION: %s\n💡 Only one client per IP address is allowed", response.Message)
+			return fmt.Errorf("%s IP RESTRICTION: %s\n%s Only one client per IP address is allowed", tag("error"), response.Message, tag("info"))
 		}
 		return fmt.Errorf("registration failed: %s", response.Message)
 	}
@@ -626,7 +658,7 @@ func (c *ClientRelay) handleQuery(transferID []byte, query *rldp.Query) error {
 	case ChatMessage:
 		// Handle server shutdown
 		if data.From == "server" && data.Content == "/server_shutdown" {
-			c.Output("\n⚠️ Relay server is shutting down...")
+			c.Output("\n" + tag("warn") + " Relay server is shutting down...")
 			response := ChatResponse{
 				Success:   true,
 				Message:   "Shutdown acknowledged",
@@ -647,10 +679,10 @@ func (c *ClientRelay) handleQuery(transferID []byte, query *rldp.Query) error {
 
 		// Display received message
 		if data.From == publicKeyToHex(c.publicKey) {
-			c.Output(fmt.Sprintf("\n📩 Message to yourself: %s\n", decryptedContent))
+			c.Output(fmt.Sprintf("\n%s Message to yourself: %s\n", tag("msg"), decryptedContent))
 		} else {
-			c.Output(fmt.Sprintf("\n📩 Message from %s: %s\n", data.From, decryptedContent))
-			if text, ok := strings.CutSuffix(decryptedContent, " 🔓"); ok && c.onMessage != nil && strings.HasPrefix(data.Content, "ENC|") {
+			c.Output(fmt.Sprintf("\n%s Message from %s: %s\n", tag("msg"), data.From, decryptedContent))
+			if text, ok := strings.CutSuffix(decryptedContent, " (decrypted)"); ok && c.onMessage != nil && strings.HasPrefix(data.Content, "ENC|") {
 				c.onMessage(data.From, text)
 			}
 		}
@@ -670,9 +702,51 @@ func (c *ClientRelay) handleQuery(transferID []byte, query *rldp.Query) error {
 			response,
 		)
 
+	case PresenceUpdate: // pushed after a /online subscribe
+		c.Output("\n" + presenceLine(data.PubKey, data.Online, data.LastSeen) + "\n")
+		return c.rldp.SendAnswer(context.Background(), query.MaxAnswerSize, query.Timeout, query.ID, transferID,
+			PresenceUpdateAck{Success: true, QueryID: data.QueryID})
+
 	default:
 		return fmt.Errorf("invalid message type")
 	}
+}
+
+func presenceLine(key string, online bool, lastSeen int64) string {
+	switch {
+	case online:
+		return tag("online") + " " + key + " online now"
+	case lastSeen == 0: // the production relay sends 0 even right after a logout (2026-11-29)
+		return tag("offline") + " " + key + " offline, last seen unknown"
+	}
+	return tag("offline") + " " + key + " last seen " + time.Unix(lastSeen, 0).Format("2006-01-02 15:04")
+}
+
+// Online asks the relay whether peer is online now (presence.subscribe with that one key) and prints the answer.
+func (c *ClientRelay) Online(peer string) error {
+	if k, err := hexToPublicKey(peer); err != nil || len(k) != ed25519.PublicKeySize {
+		return fmt.Errorf("not a public key: %q (want 64 hex chars)", peer)
+	}
+	qid := make([]byte, 32)
+	rand.Read(qid)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var resp PresenceSubscribeResponse
+	if err := c.rldp.DoQuery(ctx, 1<<20, PresenceSubscribe{OwnerPubKey: publicKeyToHex(c.publicKey), PeerPubKeys: peer, QueryID: qid}, &resp); err != nil {
+		return fmt.Errorf("presence query failed: %v", err)
+	}
+	if !resp.Success {
+		return fmt.Errorf("relay refused presence: %s", resp.Statuses)
+	}
+	for _, entry := range strings.Split(resp.Statuses, ",") {
+		if p := strings.Split(entry, "|"); len(p) == 3 && strings.EqualFold(p[0], peer) {
+			lastSeen, _ := strconv.ParseInt(p[2], 10, 64)
+			fmt.Println(presenceLine(peer, p[1] == "1", lastSeen))
+			return nil
+		}
+	}
+	fmt.Println(tag("info") + " " + peer + ": the relay shows no presence (hidden or unknown)")
+	return nil
 }
 
 // findServerAddress searches for relay server address in DHT
@@ -708,7 +782,7 @@ func findServerAddress(serverPubKeyHex string) (string, ed25519.PublicKey, error
 		return "", nil, fmt.Errorf("error creating key ID: %v", err)
 	}
 
-	log.Printf("🔍 Looking for relay server with ID: %x", keyID)
+	log.Printf("%s Looking for relay server with ID: %x", tag("net"), keyID)
 
 	// Search address in DHT with retries
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -719,10 +793,10 @@ func findServerAddress(serverPubKeyHex string) (string, ed25519.PublicKey, error
 		if err == nil && len(addrList.Addresses) > 0 {
 			addr := addrList.Addresses[0]
 			serverAddr := fmt.Sprintf("%s:%d", address.IPValue(addr).String(), address.PortValue(addr))
-			log.Printf("✅ Found relay server at: %s", serverAddr)
+			log.Printf("%s Found relay server at: %s", tag("ok"), serverAddr)
 			return serverAddr, pubKey, nil
 		}
-		log.Printf("⚠️ DHT search attempt %d failed: %v", i+1, err)
+		log.Printf("%s DHT search attempt %d failed: %v", tag("warn"), i+1, err)
 		time.Sleep(2 * time.Second)
 	}
 
@@ -788,7 +862,7 @@ func (c *ClientRelay) sealedMessage(targetPubKey, message string) (ChatMessage, 
 	if targetPubKey == publicKeyToHex(c.publicKey) {
 		// Sending to self (saved messages) - use own X25519 public key
 		targetX25519PubKey = c.x25519PublicKey
-		log.Printf("🔐 Sending to self (saved messages), using own X25519 key")
+		log.Printf("%s Sending to self (saved messages), using own X25519 key", tag("crypto"))
 	} else {
 		// Derive recipient's X25519 public key from their Ed25519 public key
 		targetEd25519PubKey, err := hexToPublicKey(targetPubKey)
@@ -801,7 +875,7 @@ func (c *ClientRelay) sealedMessage(targetPubKey, message string) (ChatMessage, 
 			return ChatMessage{}, fmt.Errorf("failed to derive X25519 key from Ed25519: %v", err)
 		}
 
-		log.Printf("🔐 Derived X25519 key for peer %s: %x", targetPubKey, targetX25519PubKey)
+		log.Printf("%s Derived X25519 key for peer %s: %x", tag("crypto"), targetPubKey, targetX25519PubKey)
 	}
 
 	// Encrypt message using X25519 ECDH
@@ -815,7 +889,7 @@ func (c *ClientRelay) sealedMessage(targetPubKey, message string) (ChatMessage, 
 	ciphertextBase64 := base64.StdEncoding.EncodeToString(ciphertext)
 	content := fmt.Sprintf("ENC|%s|%s", nonceBase64, ciphertextBase64)
 
-	log.Printf("🔐 Sending encrypted message to %s", targetPubKey)
+	log.Printf("%s Sending encrypted message to %s", tag("crypto"), targetPubKey)
 
 	messageID := make([]byte, 32)
 	rand.Read(messageID)
@@ -839,41 +913,14 @@ func (c *ClientRelay) deliver(msg ChatMessage) error {
 
 	switch {
 	case err != nil:
-		fmt.Printf("⚠️ Failed to send message: %v\n", err)
+		fmt.Printf("%s Failed to send message: %v\n", tag("warn"), err)
 	case response.Success:
-		fmt.Printf("✅ %s (encrypted 🔒)\n", response.Message)
+		fmt.Printf("%s %s (encrypted)\n", tag("ok"), response.Message)
 	default:
-		fmt.Printf("❌ %s\n", response.Message)
+		fmt.Printf("%s %s\n", tag("error"), response.Message)
 		err = fmt.Errorf("relay refused: %s", response.Message)
 	}
 	return err
-}
-
-func (c *ClientRelay) ListConnections() error {
-	messageID := make([]byte, 32)
-	rand.Read(messageID)
-	msg := ChatMessage{
-		From:      publicKeyToHex(c.publicKey),
-		To:        "server",
-		Content:   "/list",
-		Timestamp: time.Now().Unix(),
-		MessageID: messageID,
-	}
-
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		var response ChatResponse
-		err := c.rldp.DoQuery(ctx, 1024, msg, &response)
-		cancel()
-
-		if err != nil {
-			fmt.Printf("⚠️ Failed to get online clients: %v\n", err)
-		} else {
-			fmt.Printf("🌐 %s\n", response.Message)
-		}
-	}()
-
-	return nil
 }
 
 func (c *ClientRelay) Ping() error {
@@ -884,7 +931,7 @@ func (c *ClientRelay) Ping() error {
 
 	if err != nil {
 		// Or just comment because connect automatically restored by tonutils-go
-		// fmt.Printf("❌ Ping failed: %v\n", err)
+		// fmt.Printf("%s Ping failed: %v\n", tag("error"), err)
 		return err
 	}
 
@@ -916,7 +963,7 @@ func (c *ClientRelay) GetMessageHistory(peerPubKey string) error {
 		MessageID: sizeMessageID,
 	}
 
-	fmt.Printf("📏 Requesting history size for %s <-> %s\n", publicKeyToHex(c.publicKey), peerPubKey)
+	fmt.Printf("%s Requesting history size for %s <-> %s\n", tag("info"), publicKeyToHex(c.publicKey), peerPubKey)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	var sizeResponse MessageHistorySizeResponse
@@ -931,7 +978,7 @@ func (c *ClientRelay) GetMessageHistory(peerPubKey string) error {
 		return fmt.Errorf("server returned error for history size request")
 	}
 
-	fmt.Printf("📏 History size: %d messages, ~%d bytes\n", sizeResponse.MessageCount, sizeResponse.TotalSize)
+	fmt.Printf("%s History size: %d messages, ~%d bytes\n", tag("info"), sizeResponse.MessageCount, sizeResponse.TotalSize)
 
 	// Step 2: Calculate buffer size with some margin
 	bufferSize := uint64(sizeResponse.TotalSize + 1024) // Add 1KB margin
@@ -951,7 +998,7 @@ func (c *ClientRelay) GetMessageHistory(peerPubKey string) error {
 		MessageID: messageID,
 	}
 
-	fmt.Printf("📜 Requesting history with buffer size: %d bytes\n", bufferSize)
+	fmt.Printf("%s Requesting history with buffer size: %d bytes\n", tag("info"), bufferSize)
 
 	ctx, cancel = context.WithTimeout(context.Background(), 15*time.Second)
 	var response MessageHistoryResponse
@@ -972,13 +1019,13 @@ func (c *ClientRelay) GetMessageHistory(peerPubKey string) error {
 		return fmt.Errorf("failed to parse message history JSON: %v", err)
 	}
 
-	fmt.Printf("📜 Successfully fetched %d messages from history\n", len(storedMessages))
+	fmt.Printf("%s Successfully fetched %d messages from history\n", tag("info"), len(storedMessages))
 
 	// Display messages with decryption
 	for _, storedMsg := range storedMessages {
 		_, err := hex.DecodeString(storedMsg.MessageID)
 		if err != nil {
-			fmt.Printf("⚠️ Failed to decode message ID: %v\n", err)
+			fmt.Printf("%s Failed to decode message ID: %v\n", tag("warn"), err)
 		}
 
 		messageContent, ok := c.historyContent(storedMsg)
@@ -989,13 +1036,13 @@ func (c *ClientRelay) GetMessageHistory(peerPubKey string) error {
 		// Display message
 		timestamp := time.Unix(storedMsg.Timestamp, 0).Format("2006-01-02 15:04:05")
 		if storedMsg.From == publicKeyToHex(c.publicKey) {
-			fmt.Printf("📤 [%s] You: %s\n", timestamp, messageContent)
+			fmt.Printf("%s [%s] You: %s\n", tag("sent"), timestamp, messageContent)
 		} else {
 			from := storedMsg.From // relay-supplied: may be shorter than 8 chars
 			if len(from) >= 8 {
 				from = from[:8] + "..."
 			}
-			fmt.Printf("📥 [%s] %s: %s\n", timestamp, from, messageContent)
+			fmt.Printf("%s [%s] %s: %s\n", tag("msg"), timestamp, from, messageContent)
 		}
 	}
 
@@ -1007,7 +1054,7 @@ func (c *ClientRelay) GetMessageHistory(peerPubKey string) error {
 func (c *ClientRelay) historyContent(m StoredMessage) (content string, ok bool) {
 	messageContent := m.Content
 	if strings.HasPrefix(m.Content, "ENC|") {
-		fmt.Printf("🔐 Decrypting history message from %s\n", m.From)
+		fmt.Printf("%s Decrypting history message from %s\n", tag("crypto"), m.From)
 
 		// Parse encrypted message format: ENC|<nonce_base64>|<ciphertext_base64>
 		parts := strings.Split(m.Content, "|")
@@ -1034,15 +1081,15 @@ func (c *ClientRelay) historyContent(m StoredMessage) (content string, ok bool) 
 							// Derive recipient's X25519 public key
 							recipientEd25519PubKey, err := hexToPublicKey(m.To)
 							if err != nil {
-								fmt.Printf("⚠️ Failed to parse recipient's public key: %v\n", err)
+								fmt.Printf("%s Failed to parse recipient's public key: %v\n", tag("warn"), err)
 								senderX25519PubKey = c.x25519PublicKey
 							} else {
 								senderX25519PubKey, err = ed25519PublicKeyToX25519(recipientEd25519PubKey)
 								if err != nil {
-									fmt.Printf("⚠️ Failed to derive recipient's X25519 key: %v\n", err)
+									fmt.Printf("%s Failed to derive recipient's X25519 key: %v\n", tag("warn"), err)
 									senderX25519PubKey = c.x25519PublicKey
 								} else {
-									fmt.Printf("🔐 Derived recipient's X25519 key for self-message decryption to %s\n", m.To)
+									fmt.Printf("%s Derived recipient's X25519 key for self-message decryption to %s\n", tag("crypto"), m.To)
 								}
 							}
 						}
@@ -1051,34 +1098,34 @@ func (c *ClientRelay) historyContent(m StoredMessage) (content string, ok bool) 
 						// Derive sender's X25519 public key from their Ed25519 public key
 						senderX25519PubKey, err = ed25519PublicKeyToX25519(senderEd25519PubKey)
 						if err != nil {
-							fmt.Printf("⚠️ Failed to derive sender's X25519 key: %v\n", err)
-							return m.Content + " [⚠️ Failed to decrypt - invalid sender key]", false
+							fmt.Printf("%s Failed to derive sender's X25519 key: %v\n", tag("warn"), err)
+							return m.Content + " (Failed to decrypt - invalid sender key)", false
 						}
-						fmt.Printf("🔐 Derived sender's X25519 key for history decryption from peer %s\n", m.From)
+						fmt.Printf("%s Derived sender's X25519 key for history decryption from peer %s\n", tag("crypto"), m.From)
 					}
 
 					if err == nil {
 						// Decrypt message
-						fmt.Printf("🔐 Attempting to decrypt with sender X25519 key: %x\n", senderX25519PubKey)
+						fmt.Printf("%s Attempting to decrypt with sender X25519 key: %x\n", tag("crypto"), senderX25519PubKey)
 						plaintext, err := decryptMessage(c.x25519PrivateKey, senderX25519PubKey, nonce, ciphertext)
 						if err == nil {
 							messageContent = string(plaintext)
-							fmt.Printf("🔓 Successfully decrypted history message: %s\n", messageContent)
+							fmt.Printf("%s Successfully decrypted history message: %s\n", tag("crypto"), messageContent)
 						} else {
-							fmt.Printf("⚠️ Failed to decrypt history message: %v\n", err)
-							fmt.Printf("⚠️ Sender: %s, Nonce: %x, Ciphertext length: %d\n", m.From, nonce, len(ciphertext))
+							fmt.Printf("%s Failed to decrypt history message: %v\n", tag("warn"), err)
+							fmt.Printf("%s Sender: %s, Nonce: %x, Ciphertext length: %d\n", tag("warn"), m.From, nonce, len(ciphertext))
 						}
 					} else {
-						fmt.Printf("⚠️ Failed to convert sender key to X25519: %v\n", err)
+						fmt.Printf("%s Failed to convert sender key to X25519: %v\n", tag("warn"), err)
 					}
 				} else {
-					fmt.Printf("⚠️ Failed to parse sender ed25519 key: %v\n", err)
+					fmt.Printf("%s Failed to parse sender ed25519 key: %v\n", tag("warn"), err)
 				}
 			} else {
-				fmt.Printf("⚠️ Failed to decode base64 encrypted data: %v, %v\n", err1, err2)
+				fmt.Printf("%s Failed to decode base64 encrypted data: %v, %v\n", tag("warn"), err1, err2)
 			}
 		} else {
-			fmt.Printf("⚠️ Invalid encrypted message format, expected 3 parts, got %d\n", len(parts))
+			fmt.Printf("%s Invalid encrypted message format, expected 3 parts, got %d\n", tag("warn"), len(parts))
 		}
 	}
 
@@ -1113,8 +1160,8 @@ func main() {
 	tempMode := flag.Bool("temp", false, "Use temporary keys (don't save or load from files)")
 	addrFlag := flag.String("addr", os.Getenv("VIPER_RELAY_ADDR"), "relay address host:port; skips the DHT (default $VIPER_RELAY_ADDR)")
 	botFile := flag.String("bot", "", "bot mode: answer incoming messages with a local model; the file is the persona (system prompt)")
-	model := flag.String("model", "mlx-community/gpt-oss-20b-MXFP4-Q8", "bot: model name sent to the model server")
-	llmURL := flag.String("llm", "http://127.0.0.1:8080", "bot: OpenAI-compatible model server (mlx_lm.server; Ollama: http://localhost:11434)")
+	model := flag.String("model", "gpt-oss:20b", "bot: model name sent to the model server")
+	llmURL := flag.String("llm", "http://localhost:11434", "bot: OpenAI-compatible model server (Ollama by default; any server with /v1/chat/completions)")
 	to := flag.String("to", "", "bot: talk only to this public key")
 	first := flag.String("first", "", "bot: send this first message to -to")
 	turns := flag.Int("turns", 0, "bot: exit after sending this many messages (0 = no limit)")
@@ -1139,7 +1186,7 @@ func main() {
 		serverKey = args[0]
 	}
 	if *first != "" && (*to == "" || *botFile == "") {
-		fmt.Println("⚠️ -first needs -bot and -to")
+		fmt.Println(tag("warn") + " -first needs -bot and -to")
 		os.Exit(1)
 	}
 
@@ -1157,9 +1204,9 @@ func main() {
 	if err := client.Connect(serverAddr); err != nil {
 		// Check if it's an IP restriction error
 		if strings.Contains(err.Error(), "IP RESTRICTION") {
-			fmt.Println("🚫 CONNECTION REJECTED")
+			fmt.Println(tag("error") + " CONNECTION REJECTED")
 			fmt.Println(err.Error())
-			fmt.Println("\n💡 Solutions:")
+			fmt.Println("\n" + tag("info") + " Solutions:")
 			fmt.Println("   • Disconnect the existing client from this IP")
 			fmt.Println("   • Use a different IP address")
 			fmt.Println("   • Wait for the existing client to disconnect")
@@ -1173,10 +1220,10 @@ func main() {
 		if err := client.SaveKeys(); err != nil {
 			log.Printf("Warning: failed to save client keys: %v", err)
 		} else {
-			fmt.Printf("✅ Client keys saved to %s and %s\n", clientKeyFile, clientPrivKeyFile)
+			fmt.Printf("%s Client keys saved to %s and %s\n", tag("ok"), clientKeyFile, clientPrivKeyFile)
 		}
 	} else {
-		fmt.Printf("⚠️ Temporary mode: keys will not be saved\n")
+		fmt.Printf("%s Temporary mode: keys will not be saved\n", tag("warn"))
 	}
 
 	// Handle graceful shutdown
@@ -1199,7 +1246,7 @@ func main() {
 			select {
 			case <-ticker.C:
 				if err := client.Ping(); err != nil {
-					// fmt.Printf("⚠️ Connection lost, attempting to reconnect...\n")
+					// fmt.Printf("%s Connection lost, attempting to reconnect...\n", tag("warn"))
 					// Could add reconnection logic here
 					// Or just comment because connect automatically restored by tonutils-go
 				}
@@ -1209,26 +1256,25 @@ func main() {
 		}
 	}()
 
-	fmt.Printf("✅ Connected to relay server\n")
+	fmt.Printf("%s Connected to relay server\n", tag("ok"))
 	if *botFile != "" {
 		runBot(client, *botFile, *model, *llmURL, *to, *first, *turns)
 		return
 	}
 	if *tempMode {
-		fmt.Printf("🔑 Temporary mode: Using temporary keys\n")
+		fmt.Printf("%s Temporary mode: Using temporary keys\n", tag("info"))
 	} else {
-		fmt.Printf("🔑 Using persistent keys from files\n")
+		fmt.Printf("%s Using persistent keys from files\n", tag("info"))
 	}
 	fmt.Printf("Your public key: %x\n", client.publicKey)
 	fmt.Println("\n=== Relay Chat ===")
 	fmt.Println("Commands:")
-	fmt.Println("/online - list connected clients")
-	fmt.Println("/msg <public_key> <text> - send encrypted message 🔒")
+	fmt.Println("/msg <public_key> <text> - send encrypted message")
 	fmt.Println("/history <public_key> - get message history with peer")
+	fmt.Println("/online <public_key> - is this person online now, or when last seen")
 	fmt.Println("exit - disconnect and exit")
-	fmt.Printf("\n💡 You can send messages to yourself using your public key: %x\n", client.publicKey)
-	fmt.Printf("💡 Use /online to see other connected clients and their public keys\n")
-	fmt.Printf("💡 All messages are automatically encrypted 🔒\n")
+	fmt.Printf("\n%s You can send messages to yourself using your public key: %x\n", tag("info"), client.publicKey)
+	fmt.Printf("%s All messages are automatically encrypted\n", tag("info"))
 
 	scanner := bufio.NewScanner(os.Stdin)
 	fmt.Print("> ")
@@ -1245,16 +1291,18 @@ func main() {
 			fmt.Println(cmd.text)
 		case cmdMsg:
 			if err := client.SendMessage(cmd.key, cmd.text); err != nil {
-				fmt.Printf("⚠️ %v\n", err)
+				fmt.Printf("%s %v\n", tag("warn"), err)
 			}
 		case cmdHistory:
 			if err := client.GetMessageHistory(cmd.key); err != nil {
-				fmt.Printf("⚠️ Failed to get message history: %v\n", err)
+				fmt.Printf("%s Failed to get message history: %v\n", tag("warn"), err)
 			}
 		case cmdOnline:
-			client.ListConnections()
+			if err := client.Online(cmd.key); err != nil {
+				fmt.Printf("%s %v\n", tag("warn"), err)
+			}
 		default:
-			fmt.Println("⚠️ Unknown command. Use /msg, /history, or /online")
+			fmt.Println(tag("warn") + " Unknown command. Use /msg, /history or /online")
 		}
 
 		fmt.Print("> ")
@@ -1289,17 +1337,19 @@ func parseCommand(input string) command {
 	case strings.HasPrefix(input, "/msg "):
 		parts := strings.SplitN(input, " ", 3)
 		if len(parts) < 3 {
-			return command{kind: cmdUsage, text: "⚠️ Usage: /msg <public_key> <text>"}
+			return command{kind: cmdUsage, text: tag("warn") + " Usage: /msg <public_key> <text>"}
 		}
 		return command{kind: cmdMsg, key: parts[1], text: parts[2]}
 	case strings.HasPrefix(input, "/history "):
 		parts := strings.SplitN(input, " ", 2)
 		if len(parts) < 2 {
-			return command{kind: cmdUsage, text: "⚠️ Usage: /history <public_key>"}
+			return command{kind: cmdUsage, text: tag("warn") + " Usage: /history <public_key>"}
 		}
 		return command{kind: cmdHistory, key: parts[1]}
+	case strings.HasPrefix(input, "/online "):
+		return command{kind: cmdOnline, key: strings.TrimSpace(strings.TrimPrefix(input, "/online "))}
 	case input == "/online":
-		return command{kind: cmdOnline}
+		return command{kind: cmdUsage, text: tag("warn") + " Usage: /online <public_key>"}
 	}
 	return command{kind: cmdUnknown}
 }

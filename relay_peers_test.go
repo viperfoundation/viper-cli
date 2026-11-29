@@ -9,6 +9,7 @@ package main
 //	$VIPER_AGENTS_DIR/agent-b/...      (git ignores everything in peers/ but its README: see .gitignore)
 //
 // Create them once (prints only the public keys):  go test -tags integration -run TestMakePeers -v .
+// (TestMakePeers is in integration_test.go, first, so `-run 'MakePeers|Integration'` creates them before use.)
 // Reset: move a peer aside (mv peers/agent-a peers/agent-a.old), never delete; the next make-peers creates a new one.
 // The keys are written by the CLI's own code (loadOrGenerateClientKeys).
 
@@ -16,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -71,50 +73,51 @@ func peerDir(t *testing.T, name string, create bool) string {
 	return dir
 }
 
-// TestMakePeers is the one-time setup: creates agent-a and agent-b if missing, reuses them otherwise. No network.
-func TestMakePeers(t *testing.T) {
-	for _, n := range peerNames {
-		dir := peerDir(t, n, true)
-		inDir(t, dir, func() {
-			pub, _, err := loadOrGenerateClientKeys(false)
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Logf("%s public key: %x (%s)", n, pub, dir)
-		})
-	}
-}
-
-// relayTarget returns the relay key and address, or skips when VIPER_RELAY_KEY is not set.
+// relayTarget returns the relay key and address: $VIPER_RELAY_KEY or the default Viper relay, and $VIPER_RELAY_ADDR
+// or the address the binary would pick (DHT, then the default relay's known address).
+// Resolved once per run: a failed DHT lookup costs ~30 s.
 func relayTarget(t *testing.T) (key, addr string) {
 	t.Helper()
-	key = os.Getenv("VIPER_RELAY_KEY")
-	if key == "" {
-		t.Skip("set VIPER_RELAY_KEY (and VIPER_RELAY_ADDR=host:port, or DHT lookup is used) to run against a real relay")
-	}
-	addr = os.Getenv("VIPER_RELAY_ADDR")
-	if addr == "" {
-		var err error
-		if addr, _, err = findServerAddress(key); err != nil {
-			t.Fatalf("DHT lookup: %v", err)
+	relayOnce.Do(func() {
+		relayKey = os.Getenv("VIPER_RELAY_KEY")
+		if relayKey == "" {
+			relayKey = defaultRelayKey
 		}
-	}
-	return key, addr
+		relayAddr = resolveRelayAddr(os.Getenv("VIPER_RELAY_ADDR"), relayKey, findServerAddress)
+	})
+	return relayKey, relayAddr
 }
+
+var (
+	relayOnce           sync.Once
+	relayKey, relayAddr string
+)
 
 // connectPeer logs the stored peer into the real relay. Every incoming chat message is shown as usual by
 // handleQuery and also sent to the returned channel.
 func connectPeer(t *testing.T, name string, create bool, key, addr string) (*ClientRelay, chan ChatMessage) {
 	t.Helper()
 	var c *ClientRelay
-	inDir(t, peerDir(t, name, create), func() {
-		var err error
-		if c, err = NewClientRelay(key, false); err != nil {
+	dir := peerDir(t, name, create)
+	// The production relay sometimes leaves /register unanswered right after the same key logged out; a user
+	// would start again, so the test does too (3 tries, 3 s apart) and logs it.
+	for try := 1; ; try++ {
+		inDir(t, dir, func() {
+			var err error
+			if c, err = NewClientRelay(key, false); err != nil {
+				t.Fatal(err)
+			}
+		})
+		err := c.Connect(addr)
+		if err == nil {
+			break
+		}
+		c.gateway.Close()
+		if try == 3 {
 			t.Fatal(err)
 		}
-	})
-	if err := c.Connect(addr); err != nil {
-		t.Fatal(err)
+		t.Logf("%s: login %d failed (%v); trying again", name, try, err)
+		time.Sleep(3 * time.Second)
 	}
 	t.Cleanup(func() { c.Disconnect(); c.gateway.Close() }) // Disconnect leaves the gateway open; a second login with the same key then hangs
 	in := make(chan ChatMessage, 100)

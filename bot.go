@@ -75,7 +75,7 @@ func newBot(c *ClientRelay, personaPath, model, url, only string, turns int) (*b
 		select {
 		case b.in <- botEvent{peer: from, text: text}:
 		default:
-			log.Printf("⚠️ bot: queue full, dropped a message from %s", from)
+			log.Printf("%s bot: queue full, dropped a message from %s", tag("warn"), from)
 		}
 	}
 	go b.loop()
@@ -96,7 +96,7 @@ func (b *bot) loop() {
 			b.chats[ev.peer] = append(b.chats[ev.peer], chatTurn{"user", ev.text})
 			var err error
 			if reply, err = b.ask(b.chats[ev.peer]); err != nil {
-				fmt.Printf("⚠️ bot: %v\n", err)
+				fmt.Printf("%s bot: %v\n", tag("warn"), err)
 				continue
 			}
 		}
@@ -105,14 +105,14 @@ func (b *bot) loop() {
 			err = b.c.deliver(msg)
 		}
 		if err != nil {
-			fmt.Printf("⚠️ bot: not sent: %v\n", err)
+			fmt.Printf("%s bot: not sent: %v\n", tag("warn"), err)
 			continue
 		}
 		b.chats[ev.peer] = append(b.chats[ev.peer], chatTurn{"assistant", reply})
 		b.sent++
-		fmt.Printf("🤖 [%d] to %s: %s\n", b.sent, ev.peer, reply)
+		fmt.Printf("%s [%d] to %s: %s\n", tag("bot"), b.sent, ev.peer, reply)
 		if b.turns > 0 && b.sent >= b.turns {
-			fmt.Printf("🤖 turn limit (%d) reached\n", b.turns)
+			fmt.Printf("%s turn limit (%d) reached\n", tag("bot"), b.turns)
 			close(b.done)
 		}
 	}
@@ -164,14 +164,14 @@ func finalAnswer(s string) string {
 func runBot(c *ClientRelay, personaPath, model, url, to, first string, turns int) {
 	b, err := newBot(c, personaPath, model, url, to, turns)
 	if err != nil {
-		fmt.Printf("⚠️ %v\n", err)
+		fmt.Printf("%s %v\n", tag("warn"), err)
 		c.Disconnect()
 		os.Exit(1)
 	}
 	fmt.Printf("Your public key: %x\n", c.publicKey)
-	fmt.Printf("🤖 Bot mode: persona %s, model %s at %s\n", personaPath, model, url)
+	fmt.Printf("%s Bot mode: persona %s, model %s at %s\n", tag("bot"), personaPath, model, url)
 	if to != "" {
-		fmt.Printf("🤖 Talking only to %s\n", to)
+		fmt.Printf("%s Talking only to %s\n", tag("bot"), to)
 	}
 	if first != "" {
 		b.start(to, first)

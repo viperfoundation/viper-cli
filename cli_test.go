@@ -1,6 +1,6 @@
 package main
 
-// Client paths not covered by main_test.go / client_test.go: /online, register, disconnect, ping, key files on disk,
+// Client paths not covered by main_test.go / client_test.go: register, disconnect, ping, key files on disk,
 // what the user sees on screen for incoming messages and /history, DHT config loading. No network.
 
 import (
@@ -9,6 +9,7 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"strings"
@@ -55,40 +56,6 @@ func serverCmd(t *testing.T, f *fakeRelay, i int) ChatMessage {
 		t.Fatalf("query %d is not a server command: %+v", i, f.queries[i].query)
 	}
 	return m
-}
-
-func TestListConnections(t *testing.T) {
-	me := newParty(t)
-	for _, tc := range []struct {
-		name    string
-		respond func(q, r tl.Serializable) error
-		want    string
-	}{
-		{"ok", func(_, r tl.Serializable) error {
-			*r.(*ChatResponse) = ChatResponse{Success: true, Message: "Online: 2"}
-			return nil
-		}, "🌐 Online: 2\n"},
-		{"transport error", func(_, _ tl.Serializable) error { return errors.New("timeout") }, "⚠️ Failed to get online clients: timeout\n"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := &fakeRelay{respond: tc.respond, sent: make(chan struct{}, 1)}
-			c := me.client()
-			c.rldp = f
-			out := captureStdout(t, func() {
-				if err := c.ListConnections(); err != nil {
-					t.Fatal(err)
-				}
-				f.wait(t)
-				time.Sleep(50 * time.Millisecond) // the answer is printed by the goroutine after DoQuery returns
-			})
-			if m := serverCmd(t, f, 0); m.Content != "/list" || m.From != me.hex() || f.queries[0].max != 1024 {
-				t.Fatalf("query %+v max %d", m, f.queries[0].max)
-			}
-			if out != tc.want {
-				t.Fatalf("printed %q, want %q", out, tc.want)
-			}
-		})
-	}
 }
 
 func TestRegisterWithServer(t *testing.T) {
@@ -190,10 +157,10 @@ func TestIncomingMessageOnScreen(t *testing.T) {
 		m    ChatMessage
 		want string
 	}{
-		{"from peer", ChatMessage{From: peer.hex(), To: me.hex(), Content: encFor(t, peer, me, "hi")}, "\n📩 Message from " + peer.hex() + ": hi 🔓\n"},
-		{"to myself", ChatMessage{From: me.hex(), To: me.hex(), Content: encFor(t, me, me, "note")}, "\n📩 Message to yourself: note 🔓\n"},
-		{"plain text", ChatMessage{From: peer.hex(), To: me.hex(), Content: "plain"}, "\n📩 Message from " + peer.hex() + ": plain\n"},
-		{"relay shutdown", ChatMessage{From: "server", Content: "/server_shutdown"}, "\n⚠️ Relay server is shutting down..."},
+		{"from peer", ChatMessage{From: peer.hex(), To: me.hex(), Content: encFor(t, peer, me, "hi")}, "\n[msg] Message from " + peer.hex() + ": hi (decrypted)\n"},
+		{"to myself", ChatMessage{From: me.hex(), To: me.hex(), Content: encFor(t, me, me, "note")}, "\n[msg] Message to yourself: note (decrypted)\n"},
+		{"plain text", ChatMessage{From: peer.hex(), To: me.hex(), Content: "plain"}, "\n[msg] Message from " + peer.hex() + ": plain\n"},
+		{"relay shutdown", ChatMessage{From: "server", Content: "/server_shutdown"}, "\n[warn] Relay server is shutting down..."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := me.client()
@@ -244,10 +211,10 @@ func TestHistoryOnScreen(t *testing.T) {
 		}
 	})
 	for _, want := range []string{
-		"📏 History size: 2 messages",
-		"📜 Successfully fetched 2 messages from history",
-		"📤 [" + stamp + "] You: ping\n",
-		"📥 [" + stamp + "] " + peer.hex()[:8] + "...: pong\n",
+		"[info] History size: 2 messages",
+		"[info] Successfully fetched 2 messages from history",
+		"[sent] [" + stamp + "] You: ping\n",
+		"[msg] [" + stamp + "] " + peer.hex()[:8] + "...: pong\n",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("history output lacks %q:\n%s", want, out)
@@ -350,8 +317,8 @@ func TestResolveRelayAddr(t *testing.T) {
 	}{
 		{"-addr wins", "1.2.3.4:5", other, noDHT, "1.2.3.4:5", ""},
 		{"DHT", "", other, found, "10.0.0.1:1", ""},
-		{"default relay, DHT fails", "", defaultRelayKey, missing, defaultRelayAddr, "⚠️ relay not found in DHT; using the default relay address " + defaultRelayAddr + "\n"},
-		{"other relay, DHT fails", "", other, missing, "127.0.0.1:9000", "⚠️ relay not found in DHT; pass -addr host:port (trying 127.0.0.1:9000)\n"},
+		{"default relay, DHT fails", "", defaultRelayKey, missing, defaultRelayAddr, "[warn] relay not found in DHT; using the default relay address " + defaultRelayAddr + "\n"},
+		{"other relay, DHT fails", "", other, missing, "127.0.0.1:9000", "[warn] relay not found in DHT; pass -addr host:port (trying 127.0.0.1:9000)\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var got string
@@ -384,5 +351,80 @@ func TestNewClientRelayRejectsBadRelayKey(t *testing.T) {
 		if _, err := NewClientRelay(k, true); err == nil || !strings.Contains(err.Error(), "relay public key") {
 			t.Errorf("%q: err %v", k, err)
 		}
+	}
+}
+
+// /online <key>: one presence.subscribe with that key; the snapshot line for it is printed.
+func TestOnline(t *testing.T) {
+	me, peer := newParty(t), newParty(t)
+	ts := int64(1767225600)
+	snapshot := func(ok bool, statuses string, err error) func(q, r tl.Serializable) error {
+		return func(_, r tl.Serializable) error {
+			*r.(*PresenceSubscribeResponse) = PresenceSubscribeResponse{Success: ok, Statuses: statuses, Seq: 7}
+			return err
+		}
+	}
+	for _, tc := range []struct {
+		name    string
+		respond func(q, r tl.Serializable) error
+		screen  string
+		wantErr string
+	}{
+		{"online", snapshot(true, peer.hex()+"|1|"+fmt.Sprint(ts), nil), "[online] " + peer.hex() + " online now\n", ""},
+		{"offline", snapshot(true, peer.hex()+"|0|"+fmt.Sprint(ts), nil), "[offline] " + peer.hex() + " last seen " + time.Unix(ts, 0).Format("2006-01-02 15:04") + "\n", ""},
+		{"last seen unknown", snapshot(true, peer.hex()+"|0|0", nil), "[offline] " + peer.hex() + " offline, last seen unknown\n", ""},
+		{"hidden", snapshot(true, "", nil), "[info] " + peer.hex() + ": the relay shows no presence (hidden or unknown)\n", ""},
+		{"refused", snapshot(false, "rate limited", nil), "", "relay refused presence: rate limited"},
+		{"timeout", snapshot(true, "", errors.New("deadline exceeded")), "", "presence query failed: deadline exceeded"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeRelay{respond: tc.respond}
+			c := me.client()
+			c.rldp = f
+			var err error
+			out := captureStdout(t, func() { err = c.Online(peer.hex()) })
+			if tc.wantErr == "" && err != nil || tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+				t.Fatalf("err %v, want %q", err, tc.wantErr)
+			}
+			if out != tc.screen {
+				t.Fatalf("screen %q, want %q", out, tc.screen)
+			}
+			q := f.queries[0]
+			if r := q.query.(PresenceSubscribe); r.OwnerPubKey != me.hex() || r.PeerPubKeys != peer.hex() || len(r.QueryID) != 32 || q.max != 1<<20 {
+				t.Fatalf("query %+v max %d", r, q.max)
+			}
+		})
+	}
+	f := &fakeRelay{}
+	c := me.client()
+	c.rldp = f
+	for _, bad := range []string{"zz", "abcd", peer.hex() + "00"} {
+		if err := c.Online(bad); err == nil || !strings.Contains(err.Error(), "not a public key") {
+			t.Errorf("%q: %v", bad, err)
+		}
+	}
+	if len(f.queries) != 0 {
+		t.Fatal("a bad key reached the relay")
+	}
+}
+
+// A pushed presence.update is shown and acknowledged with presence.updateAck.
+func TestPresenceUpdatePush(t *testing.T) {
+	me, peer := newParty(t), newParty(t)
+	f := &fakeRelay{}
+	c := me.client()
+	c.rldp = f
+	qid := make([]byte, 32)
+	qid[0] = 5
+	out := captureStdout(t, func() {
+		if err := c.handleQuery(nil, &rldp.Query{Data: PresenceUpdate{PubKey: peer.hex(), Online: true, Seq: 8, QueryID: qid}}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if out != "\n[online] "+peer.hex()+" online now\n" {
+		t.Fatalf("screen %q", out)
+	}
+	if a, ok := f.answers[0].(PresenceUpdateAck); !ok || !a.Success || a.QueryID[0] != 5 {
+		t.Fatalf("answer %+v", f.answers)
 	}
 }

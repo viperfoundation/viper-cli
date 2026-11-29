@@ -4,8 +4,8 @@ package main
 // with an in-memory relay (hub) in place of the network. Run: go test -run Scenario -v .
 //
 // The hub is NOT the production relay (that lives in viper-private). It implements only what the client needs:
-// /register, /list, /disconnect, routing chat.message to an online peer, storing every message for /history,
-// and the RLDP answer-size limit. Its /list text and offline behaviour are this file's choice, not the relay's.
+// /register, /disconnect, routing chat.message to an online peer, storing every message for /history,
+// and the RLDP answer-size limit. Its offline behaviour are this file's choice, not the relay's.
 
 import (
 	"context"
@@ -16,7 +16,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -29,13 +28,14 @@ import (
 type hub struct {
 	mu      sync.Mutex
 	online  map[string]bool         // registered and not disconnected
+	seen    map[string]int64        // when a client disconnected (presence last_seen)
 	clients map[string]*ClientRelay // every client that ever logged in, to deliver to it
 	store   []StoredMessage
 	inbox   map[string]chan ChatMessage // what each client received, in order (for tests and agents)
 }
 
 func newHub() *hub {
-	return &hub{online: map[string]bool{}, clients: map[string]*ClientRelay{}, inbox: map[string]chan ChatMessage{}}
+	return &hub{online: map[string]bool{}, seen: map[string]int64{}, clients: map[string]*ClientRelay{}, inbox: map[string]chan ChatMessage{}}
 }
 
 // hubConn is one client's link to the hub: it plays the role of *rldp.RLDP for that client.
@@ -99,18 +99,8 @@ func (c *hubConn) DoQuery(_ context.Context, max uint64, q, result tl.Serializab
 				*r = ChatResponse{Success: true, Message: "Registered", MessageID: m.MessageID}
 			case "/disconnect":
 				delete(h.online, m.From)
+				h.seen[m.From] = time.Now().Unix()
 				*r = ChatResponse{Success: true, Message: "Disconnected", MessageID: m.MessageID}
-			case "/list":
-				keys := make([]string, 0, len(h.online))
-				for k := range h.online {
-					keys = append(keys, k)
-				}
-				sort.Strings(keys)
-				msg := fmt.Sprintf("Online clients (%d): %s", len(keys), strings.Join(keys, ", "))
-				if err := fit(max, msg); err != nil {
-					return err
-				}
-				*r = ChatResponse{Success: true, Message: msg, MessageID: m.MessageID}
 			default:
 				*r = ChatResponse{Success: false, Message: "unknown server command", MessageID: m.MessageID}
 			}
@@ -134,6 +124,19 @@ func (c *hubConn) DoQuery(_ context.Context, max uint64, q, result tl.Serializab
 		}
 		inbox <- m
 		*r = ChatResponse{Success: true, Message: "Message delivered", MessageID: m.MessageID}
+		return nil
+	case PresenceSubscribe:
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		var st []string
+		for _, k := range strings.Split(m.PeerPubKeys, ",") {
+			if h.online[k] {
+				st = append(st, k+"|1|0")
+			} else if _, known := h.clients[k]; known {
+				st = append(st, fmt.Sprintf("%s|0|%d", k, h.seen[k]))
+			} // unknown keys: no entry, as a relay that hides them
+		}
+		*result.(*PresenceSubscribeResponse) = PresenceSubscribeResponse{Success: true, Statuses: strings.Join(st, ","), QueryID: m.QueryID}
 		return nil
 	case MessageHistorySizeRequest:
 		body := h.history(m.From, m.PeerKey)
@@ -181,20 +184,22 @@ func run(t *testing.T, c *ClientRelay, line string) string {
 			fmt.Println(cmd.text)
 		case cmdMsg:
 			if err := c.SendMessage(cmd.key, cmd.text); err != nil {
-				fmt.Printf("⚠️ %v\n", err)
+				fmt.Printf("[warn] %v\n", err)
 			}
 		case cmdHistory:
 			if err := c.GetMessageHistory(cmd.key); err != nil {
-				fmt.Printf("⚠️ Failed to get message history: %v\n", err)
+				fmt.Printf("[warn] Failed to get message history: %v\n", err)
 			}
 		case cmdOnline:
-			c.ListConnections()
+			if err := c.Online(cmd.key); err != nil {
+				fmt.Printf("[warn] %v\n", err)
+			}
 		case cmdExit:
 			c.Disconnect()
 		default:
-			fmt.Println("⚠️ Unknown command. Use /msg, /history, or /online")
+			fmt.Println("[warn] Unknown command. Use /msg, /history or /online")
 		}
-		time.Sleep(100 * time.Millisecond) // /msg and /online answer from a goroutine
+		time.Sleep(100 * time.Millisecond) // /msg answers from a goroutine
 	})
 }
 
@@ -226,23 +231,21 @@ func TestScenarioSavedMessages(t *testing.T) {
 	me := newParty(t)
 	c := h.login(t, me)
 	out := run(t, c, "/msg "+me.hex()+" buy batteries")
-	mustContain(t, out, "📩 Message to yourself: buy batteries 🔓", "✅ Message delivered (encrypted 🔒)")
+	mustContain(t, out, "[msg] Message to yourself: buy batteries (decrypted)", "[ok] Message delivered (encrypted)")
 	out = run(t, c, "/history "+me.hex())
-	mustContain(t, out, "📏 History size: 1 messages", "] You: buy batteries\n")
+	mustContain(t, out, "[info] History size: 1 messages", "] You: buy batteries\n")
 	h.noPlaintext(t, "buy batteries")
 }
 
-// S2. Two users: both online, see each other in /online, talk, and both see the same conversation in /history.
+// S2. Two users: Alice sees Bob online (/online <bob>), they talk, and both see the same conversation in /history.
 func TestScenarioTwoUsersChat(t *testing.T) {
 	h := newHub()
 	alice, bob := newParty(t), newParty(t)
 	ca, cb := h.login(t, alice), h.login(t, bob)
 
-	out := run(t, ca, "/online")
-	mustContain(t, out, "🌐 Online clients (2):", alice.hex(), bob.hex())
-
-	out = run(t, ca, "/msg "+bob.hex()+" meet at the north gate at 6")
-	mustContain(t, out, "✅ Message delivered (encrypted 🔒)", "📩 Message from "+alice.hex()+": meet at the north gate at 6 🔓")
+	mustContain(t, run(t, ca, "/online "+bob.hex()), "[online] "+bob.hex()+" online now\n")
+	out := run(t, ca, "/msg "+bob.hex()+" meet at the north gate at 6")
+	mustContain(t, out, "[ok] Message delivered (encrypted)", "[msg] Message from "+alice.hex()+": meet at the north gate at 6 (decrypted)")
 	if m := h.next(t, bob.hex()); m.From != alice.hex() {
 		t.Fatalf("bob got %+v", m)
 	}
@@ -256,7 +259,7 @@ func TestScenarioTwoUsersChat(t *testing.T) {
 		them string
 	}{{ca, bob, "meet at the north gate at 6", "ok, 6 it is"}, {cb, alice, "ok, 6 it is", "meet at the north gate at 6"}} {
 		out := run(t, side.c, "/history "+side.peer.hex())
-		mustContain(t, out, "📏 History size: 2 messages", "] You: "+side.mine+"\n", "] "+side.peer.hex()[:8]+"...: "+side.them+"\n")
+		mustContain(t, out, "[info] History size: 2 messages", "] You: "+side.mine+"\n", "] "+side.peer.hex()[:8]+"...: "+side.them+"\n")
 	}
 	if a := cb.rldp.(*hubConn).acks; len(a) != 1 || !a[0].Success {
 		t.Fatalf("bob acknowledged %+v", a)
@@ -270,7 +273,7 @@ func TestScenarioOfflineRecipient(t *testing.T) {
 	h := newHub()
 	alice, bob := newParty(t), newParty(t)
 	ca := h.login(t, alice)
-	mustContain(t, run(t, ca, "/msg "+bob.hex()+" call me when you land"), "✅ Message stored, recipient offline (encrypted 🔒)")
+	mustContain(t, run(t, ca, "/msg "+bob.hex()+" call me when you land"), "[ok] Message stored, recipient offline (encrypted)")
 	cb := h.login(t, bob)
 	mustContain(t, run(t, cb, "/history "+alice.hex()), "] "+alice.hex()[:8]+"...: call me when you land\n")
 }
@@ -279,9 +282,9 @@ func TestScenarioOfflineRecipient(t *testing.T) {
 func TestScenarioTypos(t *testing.T) {
 	h := newHub()
 	c := h.login(t, newParty(t))
-	mustContain(t, run(t, c, "/msg zz hello"), "⚠️ failed to parse target public key")
-	mustContain(t, run(t, c, "/msg abcd"), "⚠️ Usage: /msg <public_key> <text>")
-	mustContain(t, run(t, c, "/send abcd hi"), "⚠️ Unknown command. Use /msg, /history, or /online")
+	mustContain(t, run(t, c, "/msg zz hello"), "[warn] failed to parse target public key")
+	mustContain(t, run(t, c, "/msg abcd"), "[warn] Usage: /msg <public_key> <text>")
+	mustContain(t, run(t, c, "/send abcd hi"), "[warn] Unknown command. Use /msg, /history or /online")
 	if len(h.store) != 0 {
 		t.Fatalf("relay stored %d messages from typos", len(h.store))
 	}
@@ -300,7 +303,7 @@ func TestScenarioOutsiderCannotRead(t *testing.T) {
 	}
 }
 
-// S6. Logout: exit sends /disconnect; the user disappears from /online.
+// S6. Logout: exit sends /disconnect; /online shows Bob offline with a last-seen time, and messages wait again.
 func TestScenarioLogout(t *testing.T) {
 	h := newHub()
 	alice, bob := newParty(t), newParty(t)
@@ -310,8 +313,8 @@ func TestScenarioLogout(t *testing.T) {
 	if !cb.peer.(*fakePeer).closed {
 		t.Fatal("exit did not close the connection")
 	}
-	out := run(t, ca, "/online")
-	mustContain(t, out, "Online clients (1): "+alice.hex())
+	mustContain(t, run(t, ca, "/online "+bob.hex()), "[offline] "+bob.hex()+" last seen "+time.Now().Format("2006-01-02"))
+	mustContain(t, run(t, ca, "/msg "+bob.hex()+" still there?"), "recipient offline")
 }
 
 // S7. A long conversation still fits: /history sizes its answer buffer from the size query (TotalSize + 1 KB).
@@ -327,7 +330,7 @@ func TestScenarioLongHistory(t *testing.T) {
 		h.next(t, bob.hex())
 	}
 	out := run(t, ca, "/history "+bob.hex())
-	mustContain(t, out, "📜 Successfully fetched 60 messages from history", "] You: line 59 ")
+	mustContain(t, out, "[info] Successfully fetched 60 messages from history", "] You: line 59 ")
 }
 
 // partyFromKey rebuilds a party from a loaded private key, as NewClientRelay does.
@@ -415,7 +418,7 @@ func TestScenarioUnicodeAndLongText(t *testing.T) {
 			t.Fatal(err)
 		}
 		m := h.next(t, bob.hex())
-		if got := cb.tryDecryptMessage(m.Content, m.From); got != text+" 🔓" {
+		if got := cb.tryDecryptMessage(m.Content, m.From); got != text+" (decrypted)" {
 			t.Fatalf("bob read %d bytes, sent %d", len(got), len(text))
 		}
 	}
@@ -429,7 +432,7 @@ func TestScenarioTextLooksLikeWireFormat(t *testing.T) {
 	ca, cb := h.login(t, alice), h.login(t, bob)
 	for _, text := range []string{"ENC|not|encrypted", "a|b|c", "ENC|", "|"} {
 		out := run(t, ca, "/msg "+bob.hex()+" "+text)
-		mustContain(t, out, "📩 Message from "+alice.hex()+": "+text+" 🔓\n")
+		mustContain(t, out, "[msg] Message from "+alice.hex()+": "+text+" (decrypted)\n")
 		h.next(t, bob.hex())
 	}
 	lineOrder(t, run(t, cb, "/history "+alice.hex()), "...: ENC|not|encrypted\n", "...: a|b|c\n", "...: ENC|\n", "...: |\n")
@@ -464,7 +467,7 @@ func TestScenarioOfflineMessagesInOrder(t *testing.T) {
 		mustContain(t, run(t, ca, "/msg "+bob.hex()+" "+s), "recipient offline")
 	}
 	cb := h.login(t, bob)
-	lineOrder(t, run(t, cb, "/history "+alice.hex()), "📏 History size: 3 messages", "...: one\n", "...: two\n", "...: three\n")
+	lineOrder(t, run(t, cb, "/history "+alice.hex()), "[info] History size: 3 messages", "...: one\n", "...: two\n", "...: three\n")
 }
 
 // shutdown announces /server_shutdown to every online client, as the relay does before it stops.
@@ -487,7 +490,7 @@ func TestScenarioRelayShutdownNotice(t *testing.T) {
 	h := newHub()
 	c := h.login(t, newParty(t))
 	out := captureStdout(t, func() { h.shutdown(t) })
-	mustContain(t, out, "⚠️ Relay server is shutting down...")
+	mustContain(t, out, "[warn] Relay server is shutting down...")
 	if a := c.rldp.(*hubConn).acks; len(a) != 1 || a[0].Message != "Shutdown acknowledged" {
 		t.Fatalf("acks %+v", a)
 	}
@@ -506,7 +509,7 @@ func TestScenarioReconnectAfterRelayRestart(t *testing.T) {
 	if err := cb.registerWithServer(); err != nil {
 		t.Fatal(err)
 	}
-	mustContain(t, run(t, ca, "/msg "+bob.hex()+" back online"), "✅ Message delivered", "📩 Message from "+alice.hex()+": back online 🔓")
+	mustContain(t, run(t, ca, "/msg "+bob.hex()+" back online"), "[ok] Message delivered", "[msg] Message from "+alice.hex()+": back online (decrypted)")
 	lineOrder(t, run(t, cb, "/history "+alice.hex()), "...: are you there?\n", "...: back online\n")
 }
 
@@ -520,7 +523,7 @@ func TestScenarioWrongRelayKey(t *testing.T) {
 	out := captureStdout(t, func() {
 		resolveRelayAddr("", unknown, func(string) (string, ed25519.PublicKey, error) { return "", nil, fmt.Errorf("not found") })
 	})
-	mustContain(t, out, "⚠️ relay not found in DHT; pass -addr host:port")
+	mustContain(t, out, "[warn] relay not found in DHT; pass -addr host:port")
 }
 
 // S16. Notes to yourself and a chat with a friend, interleaved: each /history holds only its own conversation.
@@ -532,8 +535,8 @@ func TestScenarioSelfAndFriendInterleaved(t *testing.T) {
 		run(t, ca, "/msg "+l)
 	}
 	self, friend := run(t, ca, "/history "+alice.hex()), run(t, ca, "/history "+bob.hex())
-	lineOrder(t, self, "📏 History size: 2 messages", "You: note 1\n", "You: note 2\n")
-	lineOrder(t, friend, "📏 History size: 2 messages", "You: msg 1\n", "You: msg 2\n")
+	lineOrder(t, self, "[info] History size: 2 messages", "You: note 1\n", "You: note 2\n")
+	lineOrder(t, friend, "[info] History size: 2 messages", "You: msg 1\n", "You: msg 2\n")
 	if strings.Contains(self, "msg ") || strings.Contains(friend, "note ") {
 		t.Fatal("conversations mixed")
 	}

@@ -22,6 +22,7 @@ import (
 
 func TestMain(m *testing.M) {
 	registerTL()
+	useColor = false          // exact screen lines in tests, even when go test streams to a terminal
 	log.SetOutput(io.Discard) // the client logs key material hex at every step; keep test output readable
 	os.Exit(m.Run())
 }
@@ -241,17 +242,17 @@ func TestTryDecryptMessage(t *testing.T) {
 		want                string // exact, or suffix when it starts with "…"
 	}{
 		{"plain passes through", "hi", a.hex(), b, "hi"},
-		{"decrypts", good, a.hex(), b, "hello 🔓"},
-		{"self note", encFor(t, b, b, "note"), b.hex(), b, "note 🔓"},
-		{"two parts", "ENC|abc", a.hex(), b, "…[⚠️ Invalid encrypted message format]"},
-		{"four parts", good + "|x", a.hex(), b, "…[⚠️ Invalid encrypted message format]"},
-		{"bad nonce b64", "ENC|!!|" + parts[2], a.hex(), b, "…[⚠️ Failed to decode nonce]"},
-		{"bad ct b64", "ENC|" + parts[1] + "|!!", a.hex(), b, "…[⚠️ Failed to decode ciphertext]"},
-		{"bad sender hex", good, "zz", b, "…[⚠️ Failed to parse sender's public key]"},
-		{"short sender key", good, "abcd", b, "…[⚠️ Failed to derive sender's X25519 key]"},
-		{"claimed sender is wrong", good, c.hex(), b, "…[⚠️ Decryption failed: cipher: message authentication failed]"},
-		{"not the recipient", good, a.hex(), c, "…[⚠️ Decryption failed: cipher: message authentication failed]"},
-		{"tampered", tampered, a.hex(), b, "…[⚠️ Decryption failed: cipher: message authentication failed]"},
+		{"decrypts", good, a.hex(), b, "hello (decrypted)"},
+		{"self note", encFor(t, b, b, "note"), b.hex(), b, "note (decrypted)"},
+		{"two parts", "ENC|abc", a.hex(), b, "…(Invalid encrypted message format)"},
+		{"four parts", good + "|x", a.hex(), b, "…(Invalid encrypted message format)"},
+		{"bad nonce b64", "ENC|!!|" + parts[2], a.hex(), b, "…(Failed to decode nonce)"},
+		{"bad ct b64", "ENC|" + parts[1] + "|!!", a.hex(), b, "…(Failed to decode ciphertext)"},
+		{"bad sender hex", good, "zz", b, "…(Failed to parse sender's public key)"},
+		{"short sender key", good, "abcd", b, "…(Failed to derive sender's X25519 key)"},
+		{"claimed sender is wrong", good, c.hex(), b, "…(Decryption failed: cipher: message authentication failed)"},
+		{"not the recipient", good, a.hex(), c, "…(Decryption failed: cipher: message authentication failed)"},
+		{"tampered", tampered, a.hex(), b, "…(Decryption failed: cipher: message authentication failed)"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -310,10 +311,11 @@ func TestParseCommand(t *testing.T) {
 		want command
 	}{
 		{"exit", command{kind: cmdExit}},
-		{"/online", command{kind: cmdOnline}},
+		{"/online abc", command{kind: cmdOnline, key: "abc"}},
+		{"/online", command{kind: cmdUsage, text: "[warn] Usage: /online <public_key>"}},
 		{"/msg abc hello world", command{kind: cmdMsg, key: "abc", text: "hello world"}},
 		{"/msg abc  two  spaces", command{kind: cmdMsg, key: "abc", text: " two  spaces"}},
-		{"/msg abc", command{kind: cmdUsage, text: "⚠️ Usage: /msg <public_key> <text>"}},
+		{"/msg abc", command{kind: cmdUsage, text: "[warn] Usage: /msg <public_key> <text>"}},
 		{"/msg", command{kind: cmdUnknown}}, // input is trimmed, so "/msg " never reaches the prefix check
 		{"/history abc", command{kind: cmdHistory, key: "abc"}},
 		{"/history a b", command{kind: cmdHistory, key: "a b"}},

@@ -17,8 +17,8 @@ func TestCrossCheckLean(t *testing.T) {
 	}
 	a, b, c := newParty(t), newParty(t), newParty(t)
 	name := map[string]string{a.hex(): "a", b.hex(): "b", c.hex(): "c"}
-	opt := func(s string) string { // tryDecryptMessage marks success with " 🔓"; anything else is a rejection
-		if p, ok := strings.CutSuffix(s, " 🔓"); ok {
+	opt := func(s string) string { // tryDecryptMessage marks success with " (decrypted)"; anything else is a rejection
+		if p, ok := strings.CutSuffix(s, " (decrypted)"); ok {
 			return "ok:" + p
 		}
 		return "reject"
