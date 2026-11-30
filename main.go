@@ -308,6 +308,8 @@ type ClientRelay struct {
 	fixedAddr  bool
 	// onMessage, if set, gets every incoming message from a peer that decrypted (bot mode).
 	onMessage func(from, text string)
+	// onControl, if set, gets app control text (READ_UP_TO:<ms>) from a peer; it is never printed.
+	onControl func(from, text string)
 	// onPresence, if set, gets every pushed presence.update (TUI online dots).
 	onPresence func(key string, online bool)
 }
@@ -540,6 +542,25 @@ func NewClientRelay(serverKey string, useTemp bool) (*ClientRelay, error) {
 }
 
 // Output method to send messages with mutex synchronization
+// deliverChat shows one decrypted incoming message; app control text is routed to onControl and never printed.
+func (c *ClientRelay) deliverChat(from, content, decrypted string) {
+	text, ok := strings.CutSuffix(decrypted, " (decrypted)")
+	if controlPrefix(text) != "" {
+		if c.onControl != nil {
+			c.onControl(from, text)
+		}
+		return
+	}
+	if from == publicKeyToHex(c.publicKey) {
+		c.Output(fmt.Sprintf("\n%s Message to yourself: %s\n", tag("msg"), decrypted))
+	} else {
+		c.Output(fmt.Sprintf("\n%s Message from %s: %s\n", tag("msg"), from, decrypted))
+		if ok && c.onMessage != nil && strings.HasPrefix(content, "ENC|") {
+			c.onMessage(from, text)
+		}
+	}
+}
+
 func (c *ClientRelay) Output(message string) {
 	c.outputMutex.Lock()
 	defer c.outputMutex.Unlock()
@@ -681,15 +702,7 @@ func (c *ClientRelay) handleQuery(transferID []byte, query *rldp.Query) error {
 		// Try to decrypt message
 		decryptedContent := c.tryDecryptMessage(data.Content, data.From)
 
-		// Display received message
-		if data.From == publicKeyToHex(c.publicKey) {
-			c.Output(fmt.Sprintf("\n%s Message to yourself: %s\n", tag("msg"), decryptedContent))
-		} else {
-			c.Output(fmt.Sprintf("\n%s Message from %s: %s\n", tag("msg"), data.From, decryptedContent))
-			if text, ok := strings.CutSuffix(decryptedContent, " (decrypted)"); ok && c.onMessage != nil && strings.HasPrefix(data.Content, "ENC|") {
-				c.onMessage(data.From, text)
-			}
-		}
+		c.deliverChat(data.From, data.Content, decryptedContent)
 
 		// Send acknowledgment
 		response := ChatResponse{

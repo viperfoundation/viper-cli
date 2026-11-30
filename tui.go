@@ -11,6 +11,7 @@ import (
 	"log"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -276,6 +277,12 @@ func (m tuiModel) subscribe() tea.Cmd {
 
 // receive stores an incoming message and reports whether it opened a new chat.
 func (m *tuiModel) receive(in incomingMsg) bool {
+	if controlPrefix(in.text) != "" { // app control, not a chat line
+		if in.from != m.me && controlPrefix(in.text) == readUpTo {
+			m.markRead(in.from, in.text)
+		}
+		return false
+	}
 	cur := m.current()
 	added := m.st.addContact(in.from, "")
 	m.seq++
@@ -287,6 +294,23 @@ func (m *tuiModel) receive(in incomingMsg) bool {
 	m.sel = indexOf(m.rows(), cur)
 	m.save()
 	return added
+}
+
+// markRead: the peer's READ_UP_TO:<ms> marks my sent messages in that chat, sent at or before ms, as read.
+func (m *tuiModel) markRead(peer, text string) {
+	ms, err := strconv.ParseInt(strings.TrimPrefix(text, readUpTo), 10, 64)
+	if err != nil {
+		return
+	}
+	changed := false
+	for i := range m.st.Messages {
+		if msg := &m.st.Messages[i]; msg.Peer == peer && msg.Mine && msg.State == stateSent && msg.At*1000 <= ms {
+			msg.State, changed = stateRead, true
+		}
+	}
+	if changed {
+		m.save()
+	}
 }
 
 func indexOf(xs []string, x string) int {
@@ -352,6 +376,10 @@ func (m tuiModel) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "tab":
 		m.focusTo(1 - m.focus)
+		return m, nil
+	}
+	if k.String() == "left" && m.focus == focusInput && m.input.Position() == 0 { // back to the chats, the same chat
+		m.focusTo(focusList)
 		return m, nil
 	}
 	if m.focus == focusList {
@@ -501,17 +529,15 @@ func validPeerKey(key string) error {
 // ---- view ----
 
 var (
-	accent    = lipgloss.Color("#3ED9A4") // the app's dark-mode mint
-	accentBg  = lipgloss.Color("#1AAA7E")
-	dim       = lipgloss.NewStyle().Foreground(lipgloss.Color("244"))
-	bold      = lipgloss.NewStyle().Bold(true)
-	green     = lipgloss.NewStyle().Foreground(lipgloss.Color("#3ED9A4"))
-	warn      = lipgloss.NewStyle().Foreground(lipgloss.Color("214"))
-	red       = lipgloss.NewStyle().Foreground(lipgloss.Color("203"))
-	mineStyle = lipgloss.NewStyle().Background(accentBg).Foreground(lipgloss.Color("#FFFFFF")).Padding(0, 1)
-	theirs    = lipgloss.NewStyle().Background(lipgloss.Color("237")).Foreground(lipgloss.Color("255")).Padding(0, 1)
-	selStyle  = lipgloss.NewStyle().Background(lipgloss.Color("236")).Foreground(lipgloss.Color("255"))
-	badge     = lipgloss.NewStyle().Background(accentBg).Foreground(lipgloss.Color("#FFFFFF")).Bold(true).Padding(0, 1)
+	accent   = lipgloss.Color("#3ED9A4") // the app's dark-mode mint
+	accentBg = lipgloss.Color("#1AAA7E")
+	dim      = lipgloss.NewStyle().Foreground(lipgloss.Color("244"))
+	bold     = lipgloss.NewStyle().Bold(true)
+	green    = lipgloss.NewStyle().Foreground(lipgloss.Color("#3ED9A4"))
+	warn     = lipgloss.NewStyle().Foreground(lipgloss.Color("214"))
+	red      = lipgloss.NewStyle().Foreground(lipgloss.Color("203"))
+	selStyle = lipgloss.NewStyle().Background(lipgloss.Color("236")).Foreground(lipgloss.Color("255"))
+	badge    = lipgloss.NewStyle().Background(accentBg).Foreground(lipgloss.Color("#FFFFFF")).Bold(true).Padding(0, 1)
 )
 
 // pane draws content in a w×h rounded box; lines are cut, never wrapped, so the screen keeps its height.
@@ -581,7 +607,7 @@ func (m tuiModel) View() string {
 		body = place(body, helpView(), w)
 	}
 
-	foot := dim.Render(" ↑↓ chats · Enter open/send · Tab focus · Ctrl+N new chat · Ctrl+P profile · ? help · Ctrl+C quit")
+	foot := dim.Render(" ↑↓ chats · ← chats · Enter open/send · Tab focus · Ctrl+N new chat · Ctrl+P profile · ? help · Ctrl+C quit")
 	if m.flash != "" {
 		foot = " " + warn.Render(m.flash)
 	}
@@ -650,6 +676,8 @@ func stateMark(s string) string {
 		return " ◷"
 	case stateSent:
 		return " ✓"
+	case stateRead:
+		return " ✓✓"
 	case stateFailed:
 		return red.Render(" ! not sent")
 	}
@@ -671,26 +699,8 @@ func (m tuiModel) chatView(w, h int) string {
 		dim.Render(strings.Repeat("─", iw)),
 	}
 
-	maxB := max(20, iw*3/4)
-	var lines []string
 	msgs := m.st.chat(peer)
-	for _, msg := range msgs {
-		meta := m.clock(msg.At)
-		st, pos := theirs, lipgloss.Left
-		if msg.Mine {
-			meta += stateMark(msg.State)
-			st, pos = mineStyle, lipgloss.Right
-		}
-		text := msg.Text
-		if lipgloss.Width(text)+2 > maxB {
-			st = st.Width(maxB)
-		}
-		b := st.Render(text) + "\n" + lipgloss.PlaceHorizontal(lipgloss.Width(st.Render(text)), pos, dim.Render(meta))
-		for _, l := range strings.Split(lipgloss.PlaceHorizontal(iw-2, pos, b), "\n") {
-			lines = append(lines, " "+l)
-		}
-		lines = append(lines, "")
-	}
+	lines := m.chatLines(msgs, iw)
 	if len(msgs) == 0 {
 		hint := "No messages here yet. Type below and press Enter."
 		if peer == m.me {
@@ -775,6 +785,7 @@ func helpView() string {
 		{"↑ / ↓", "previous / next chat"},
 		{"Enter", "open the chat · send the message"},
 		{"Tab", "switch between the chat list and the input"},
+		{"← / →", "from the input: ← to the chat list; from the list: → to the input"},
 		{"Esc", "back to the list · close a window"},
 		{"PgUp / PgDn", "scroll the chat"},
 		{"Ctrl+N", "new chat: paste a public key or @username"},
@@ -834,6 +845,7 @@ func runTUI(serverKey, addr string, temp bool) {
 	}
 	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithOutput(tty))
 	client.onMessage = func(from, text string) { p.Send(incomingMsg{from: from, text: text, at: time.Now()}) }
+	client.onControl = func(from, text string) { p.Send(incomingMsg{from: from, text: text, at: time.Now()}) }
 	client.onPresence = func(key string, online bool) { p.Send(presenceMsg{key: key, online: online}) }
 	go func() {
 		client.fixedAddr = addr != ""

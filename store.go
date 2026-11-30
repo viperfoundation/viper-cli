@@ -22,6 +22,7 @@ const (
 	statePending = "pending"
 	stateSent    = "sent"
 	stateFailed  = "failed"
+	stateRead    = "read" // the peer's READ_UP_TO covers it
 )
 
 type storedMsg struct {

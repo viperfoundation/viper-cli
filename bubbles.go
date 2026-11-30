@@ -1,0 +1,68 @@
+package main
+
+// Chat bubbles: each message is a rounded box (mine right in the accent colour, theirs left, muted border). Consecutive
+// messages from one author within 2 minutes stack with no gap and share one footer (time and delivery mark).
+
+import (
+	"strings"
+
+	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
+)
+
+const bubbleGroupSecs = 120
+
+// readUpTo: the app's read receipt, sent inside message text as READ_UP_TO:<ms>. The app's other controls (edit,
+// reaction, live location) are tagged with invisible markers, not NAME: prefixes, so they are not handled here.
+const readUpTo = "READ_UP_TO:"
+
+// controlPrefix: the app control text a message can carry ("" for user text, which is shown whatever it looks like).
+func controlPrefix(text string) string {
+	if strings.HasPrefix(text, readUpTo) {
+		return readUpTo
+	}
+	return ""
+}
+
+// chatLines renders the conversation for a chat pane iw cells wide; the caller cuts it to the viewport.
+func (m tuiModel) chatLines(msgs []storedMsg, iw int) []string {
+	var lines []string
+	for i, msg := range msgs {
+		if i > 0 && !sameGroup(msgs[i-1], msg) {
+			lines = append(lines, "") // one blank line between groups
+		}
+		last := i == len(msgs)-1 || !sameGroup(msg, msgs[i+1])
+		lines = append(lines, m.bubble(msg, iw, last)...)
+	}
+	return lines
+}
+
+// sameGroup: same author and at most bubbleGroupSecs apart.
+func sameGroup(a, b storedMsg) bool {
+	return a.Mine == b.Mine && b.At-a.At <= bubbleGroupSecs && a.At-b.At <= bubbleGroupSecs
+}
+
+// bubble renders one message as a rounded box, with its footer (time, mark) under it when footer is set.
+func (m tuiModel) bubble(msg storedMsg, iw int, footer bool) []string {
+	c, pos := lipgloss.Color("240"), lipgloss.Left
+	if msg.Mine {
+		c, pos = accent, lipgloss.Right
+	}
+	maxB := iw * 7 / 10
+	box := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(c).Padding(0, 1).
+		Render(ansi.Wrap(msg.Text, max(1, maxB-4), ""))
+	ls := strings.Split(box, "\n")
+	bw := lipgloss.Width(ls[0])
+	if footer {
+		meta := m.clock(msg.At)
+		if msg.Mine {
+			meta += stateMark(msg.State)
+		}
+		ls = append(ls, dim.Render(meta))
+		bw = max(bw, lipgloss.Width(meta))
+	}
+	for i, l := range ls {
+		ls[i] = " " + lipgloss.PlaceHorizontal(iw-2, pos, lipgloss.PlaceHorizontal(bw, pos, l))
+	}
+	return ls
+}
