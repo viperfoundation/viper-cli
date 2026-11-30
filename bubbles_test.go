@@ -73,8 +73,8 @@ func TestBubbleLongMessageWraps(t *testing.T) {
 
 func TestBubbleGroupOneFooter(t *testing.T) {
 	m := chatWith(t,
-		storedMsg{ID: "1", Mine: true, Text: "first", At: m0(t) - 100, State: stateSent},
-		storedMsg{ID: "2", Mine: true, Text: "second", At: m0(t) - 30, State: stateSent})
+		storedMsg{ID: "1", Mine: true, Text: "first", At: m0(t) - 100, State: stateDelivered},
+		storedMsg{ID: "2", Mine: true, Text: "second", At: m0(t) - 30, State: stateDelivered})
 	v := m.chatView(70, 24)
 	if strings.Count(v, "15:02") != 0 || strings.Count(v, "15:03 ✓") != 1 {
 		t.Fatalf("two messages in one group want one footer, the last one's time:\n%s", v)

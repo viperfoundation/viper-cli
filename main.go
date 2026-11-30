@@ -285,6 +285,17 @@ type ChatResponse struct {
 	MessageID []byte `tl:"int256"`
 }
 
+// DeliveryCheckRequest asks the relay whether the recipient has the message (the same TL as the app).
+type DeliveryCheckRequest struct {
+	MessageID []byte `tl:"int256"`
+}
+
+// DeliveryCheckResponse: Success = the recipient has it; the relay keeps undelivered messages and re-sends them.
+type DeliveryCheckResponse struct {
+	Success   bool   `tl:"bool"`
+	MessageID []byte `tl:"int256"`
+}
+
 // relayTransport is the part of *rldp.RLDP the client uses; tests swap in a fake (client_test.go).
 type relayTransport interface {
 	DoQuery(ctx context.Context, maxAnswerSize uint64, query, result tl.Serializable) error
@@ -559,6 +570,8 @@ func registerTLTypes() {
 	tl.Register(PresenceUpdateAck{}, "presence.updateAck success:bool query_id:int256 = presence.UpdateAck")
 	tl.Register(SearchUsersRequest{}, "chat.search_users_request owner_pub_key:string query:string message_id:int256 = chat.SearchUsersRequest") // @name lookup (username.go)
 	tl.Register(SearchUsersResponse{}, "chat.search_users_response success:bool users:string message_id:int256 = chat.SearchUsersResponse")
+	tl.Register(DeliveryCheckRequest{}, "chat.delivery_check_request message_id:int256 = chat.DeliveryCheckRequest")
+	tl.Register(DeliveryCheckResponse{}, "chat.delivery_check_response success:bool message_id:int256 = chat.DeliveryCheckResponse")
 	tl.Register(MessageHistorySizeResponse{}, "chat.message_history_size_response success:bool message_count:int total_size:int message_id:int256 = chat.MessageHistorySizeResponse")
 }
 
@@ -1025,9 +1038,25 @@ func (c *ClientRelay) sendChat(peer, text, storeID string) error {
 	if err != nil {
 		return err
 	}
-	id := sha256.Sum256([]byte(storeID))
-	msg.MessageID = id[:]
+	msg.MessageID = wireMessageID(storeID)
 	return c.deliver(msg)
+}
+
+// wireMessageID is the relay MessageID of the stored message storeID: fixed for the message, so resends and checks match.
+func wireMessageID(storeID string) []byte {
+	id := sha256.Sum256([]byte(storeID))
+	return id[:]
+}
+
+// checkDelivered asks the relay whether the recipient has storeID; a failed check is transient (the TUI polls again).
+func (c *ClientRelay) checkDelivered(storeID string) (bool, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var resp DeliveryCheckResponse
+	if err := c.query(ctx, 1024, DeliveryCheckRequest{MessageID: wireMessageID(storeID)}, &resp); err != nil {
+		return false, fmt.Errorf("%w: %v", errTransient, err)
+	}
+	return resp.Success, nil
 }
 
 // firstSeen reports whether message id from sender is new in this session; repeats are not shown again.

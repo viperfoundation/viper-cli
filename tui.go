@@ -61,6 +61,7 @@ type relayMsg struct {
 	ping   func() error
 	watch  func(peers []string) (map[string]presenceStatus, error) // presence.subscribe (main.go Presence)
 	lookup func(ref string) (string, error)                        // @name → key (username.go)
+	check  func(storeID string) (bool, error)                      // delivery_check of a stored message (checkDelivered)
 }
 type lookupMsg struct {
 	ref, key string
@@ -77,6 +78,25 @@ type presenceSnapshot struct {
 type pingTick struct{}
 
 var pingEvery = 5 * time.Second // tests shorten it
+
+// Delivery polling, as the app (deliverywatch.go): first check 2 s after the accept, doubling to 60 s; after 90 s
+// without a yes it parks until the next reconnect. The payload is never resent by polling.
+var (
+	deliveryFirst    = 2 * time.Second
+	deliveryMax      = 60 * time.Second
+	deliveryLifetime = 90 * time.Second
+)
+
+type pollState struct {
+	n     int           // checks so far
+	spent time.Duration // waited so far
+}
+type pollMsg struct{ id string }
+type deliveredMsg struct {
+	id  string
+	ok  bool
+	err error
+}
 
 type tuiModel struct {
 	st              *chatStore
@@ -95,8 +115,10 @@ type tuiModel struct {
 	newFoundFor     string
 	lookup          func(ref string) (string, error)
 	online          map[string]bool
-	inflight        map[string]bool // message ids on the wire now
-	tries           map[string]int  // transport failures per message id (backoff)
+	check           func(storeID string) (bool, error)
+	polls           map[string]pollState // delivery_check polling per sent message (see deliveredMsg)
+	inflight        map[string]bool      // message ids on the wire now
+	tries           map[string]int       // transport failures per message id (backoff)
 	send            func(peer, text, id string) error
 	ping            func() error
 	watch           func(peers []string) (map[string]presenceStatus, error)
@@ -119,7 +141,7 @@ func newTUI(st *chatStore, me, relayKey string) tuiModel {
 	n.Prompt = ""
 	n.CharLimit = 64
 	return tuiModel{st: st, me: me, relayKey: relayKey, relay: "connecting", w: 100, h: 30, input: in, newKey: k,
-		newName: n, online: map[string]bool{}, inflight: map[string]bool{}, tries: map[string]int{}, copy: clipboard.WriteAll, now: time.Now}
+		newName: n, online: map[string]bool{}, polls: map[string]pollState{}, inflight: map[string]bool{}, tries: map[string]int{}, copy: clipboard.WriteAll, now: time.Now}
 }
 
 func (m tuiModel) Init() tea.Cmd { return nil }
@@ -199,13 +221,17 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		was := m.relay
 		m.relay = msg.status
 		if msg.send != nil {
-			m.send, m.ping, m.watch, m.lookup = msg.send, msg.ping, msg.watch, msg.lookup
+			m.send, m.ping, m.watch, m.lookup, m.check = msg.send, msg.ping, msg.watch, msg.lookup, msg.check
 			tick := tea.Tick(pingEvery, func(time.Time) tea.Msg { return pingTick{} })
 			if msg.status == "online" && was != "online" { // (re)connected: the relay forgot the watch list; queued sends go now
 				cmds := []tea.Cmd{tick, m.subscribe()}
 				for _, s := range m.st.Messages {
 					if s.Mine && s.State == statePending {
 						cmds = append(cmds, m.resend(s.ID))
+					}
+					if s.Mine && s.State == stateSent { // the relay may have a stored message for us to confirm now
+						delete(m.polls, s.ID)
+						cmds = append(cmds, m.poll(s.ID))
 					}
 				}
 				return m, tea.Batch(cmds...)
@@ -268,13 +294,68 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.st.setState(msg.id, state)
 		m.save()
+		if state == stateSent {
+			return m, pollAfter(msg.id, deliveryFirst)
+		}
 		return m, nil
 	case retryMsg:
 		return m, m.resend(msg.id)
+	case pollMsg:
+		return m, m.poll(msg.id)
+	case deliveredMsg:
+		if msg.err == nil && msg.ok {
+			for i := range m.st.Messages {
+				if m.st.Messages[i].ID == msg.id && m.st.Messages[i].State == stateSent {
+					m.st.setState(msg.id, stateDelivered)
+					m.save()
+				}
+			}
+			delete(m.polls, msg.id)
+			return m, nil
+		}
+		// not yet, or the check failed (transient): poll again with the backoff, until the lifetime is used up
+		st := m.polls[msg.id]
+		if st.spent >= deliveryLifetime {
+			return m, nil
+		}
+		d := deliveryDelay(st.n)
+		st.n, st.spent = st.n+1, st.spent+d
+		m.polls[msg.id] = st
+		return m, pollAfter(msg.id, d)
 	case tea.KeyMsg:
 		return m.key(msg)
 	}
 	return m, nil
+}
+
+// poll asks the relay (delivery_check) whether the sent message id has reached the recipient; nil if not sent.
+func (m tuiModel) poll(id string) tea.Cmd {
+	check := m.check
+	if check == nil {
+		return nil
+	}
+	for _, s := range m.st.Messages {
+		if s.ID == id && s.Mine && s.State == stateSent {
+			return func() tea.Msg {
+				ok, err := check(id)
+				return deliveredMsg{id: id, ok: ok, err: err}
+			}
+		}
+	}
+	return nil
+}
+
+func pollAfter(id string, d time.Duration) tea.Cmd {
+	return tea.Tick(d, func(time.Time) tea.Msg { return pollMsg{id: id} })
+}
+
+// deliveryDelay: the n-th wait between checks: deliveryFirst doubling up to deliveryMax.
+func deliveryDelay(n int) time.Duration {
+	d := deliveryFirst
+	for i := 0; i < n && d < deliveryMax; i++ {
+		d *= 2
+	}
+	return min(d, deliveryMax)
 }
 
 // resend sends the pending message id once more (queued before connect, or after a transport error); nil if it cannot go now.
@@ -342,7 +423,7 @@ func (m *tuiModel) markRead(peer, text string) {
 	}
 	changed := false
 	for i := range m.st.Messages {
-		if msg := &m.st.Messages[i]; msg.Peer == peer && msg.Mine && msg.State == stateSent && msg.At*1000 <= ms {
+		if msg := &m.st.Messages[i]; msg.Peer == peer && msg.Mine && (msg.State == stateSent || msg.State == stateDelivered) && msg.At*1000 <= ms {
 			msg.State, changed = stateRead, true
 		}
 	}
@@ -709,6 +790,8 @@ func stateMark(s string) string {
 	case statePending:
 		return " ◷"
 	case stateSent:
+		return " ◷" // accepted by the relay, not yet delivered
+	case stateDelivered:
 		return " ✓"
 	case stateRead:
 		return " ✓✓"
@@ -881,7 +964,7 @@ func runTUI(serverKey, addr string, temp bool) {
 	client.onMessage = func(from, text string) { p.Send(incomingMsg{from: from, text: text, at: time.Now()}) }
 	client.onControl = func(from, text string) { p.Send(incomingMsg{from: from, text: text, at: time.Now()}) }
 	client.onPresence = func(key string, online bool) { p.Send(presenceMsg{key: key, online: online}) }
-	online := relayMsg{status: "online", send: client.sendChat, ping: client.Ping, watch: client.Presence, lookup: client.LookupUsername}
+	online := relayMsg{status: "online", send: client.sendChat, check: client.checkDelivered, ping: client.Ping, watch: client.Presence, lookup: client.LookupUsername}
 	client.onConnected = func() { p.Send(online) } // after a reconnect: presence re-subscribes, queued sends go
 	go func() {
 		client.fixedAddr = addr != ""

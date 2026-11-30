@@ -232,3 +232,143 @@ func TestResendKeepsMessageIDAndShowsOnce(t *testing.T) {
 		t.Fatalf("%d acks, want 2 (the duplicate must still be acknowledged)", len(rf.answers))
 	}
 }
+
+// Cold start: the first message is composed while the client is still connecting; once it registers and goes
+// online, the message must reach the relay exactly once (no reconnect involved, this is the very first online).
+func TestColdStartFirstMessageDeliveredOnce(t *testing.T) {
+	old := pingEvery
+	pingEvery = time.Millisecond
+	defer func() { pingEvery = old }()
+	m := testTUI(t)
+	friend := peerKey(t)
+	m.st.addContact(friend, "Anna")
+	m = feed(m, relayMsg{status: "connecting"}) // no send yet: Connect has not returned
+	m, _ = press(m, kDown, kEnter)
+	m = typeText(m, "first ever")
+	m, cmd := press(m, kEnter) // composed and sent before the first online
+	if cmd != nil {
+		t.Fatal("a send before the relay is online must not go on the wire yet")
+	}
+	var delivered []string
+	send := func(_, s, _ string) error {
+		delivered = append(delivered, s)
+		return nil
+	}
+	x, cmd := m.Update(relayMsg{status: "online", send: send, ping: func() error { return nil }})
+	m = x.(tuiModel)
+	for _, msg := range runCmd(cmd) {
+		m = feed(m, msg)
+	}
+	if len(delivered) != 1 || delivered[0] != "first ever" {
+		t.Fatalf("delivered %q after the first online, want \"first ever\" exactly once", delivered)
+	}
+	if st := m.st.chat(friend)[0].State; st != stateSent {
+		t.Fatalf("state %s after the first online, want sent", st)
+	}
+}
+
+// The relay stores the message (accepted = sent) and answers delivery_check with success=false until the recipient
+// has it: the card shows single ✓ (delivered) only after that answer, and the payload is never sent twice.
+func TestDeliveredOnlyAfterRelayConfirms(t *testing.T) {
+	oldPing, oldFirst, oldMax, oldLife := pingEvery, deliveryFirst, deliveryMax, deliveryLifetime
+	pingEvery, deliveryFirst, deliveryMax, deliveryLifetime = time.Millisecond, time.Millisecond, time.Millisecond, time.Hour
+	defer func() { pingEvery, deliveryFirst, deliveryMax, deliveryLifetime = oldPing, oldFirst, oldMax, oldLife }()
+
+	me, peer := newParty(t), newParty(t)
+	c := me.client()
+	f := &fakeRelay{}
+	polls, chats := 0, 0
+	f.respond = func(q, r tl.Serializable) error {
+		if dc, ok := q.(DeliveryCheckRequest); ok {
+			polls++
+			*r.(*DeliveryCheckResponse) = DeliveryCheckResponse{Success: polls > 2, MessageID: dc.MessageID}
+			return nil
+		}
+		chats++
+		*r.(*ChatResponse) = ChatResponse{Success: true, Message: "stored"}
+		return nil
+	}
+	c.rldp = f
+
+	m := testTUI(t)
+	friend := peer.hex()
+	m.st.addContact(friend, "Anna")
+	m = feed(m, relayMsg{status: "online", send: c.sendChat, check: c.checkDelivered, ping: func() error { return nil }})
+	m, _ = press(m, kDown, kEnter)
+	m = typeText(m, "hello")
+	m, sendCmd := press(m, kEnter)
+
+	next := sendCmd
+	for i := 0; i < 30 && m.st.chat(friend)[0].State != stateDelivered; i++ {
+		var cmds []tea.Cmd
+		for _, msg := range runCmd(next) {
+			x, c2 := m.Update(msg)
+			m = x.(tuiModel)
+			cmds = append(cmds, c2)
+		}
+		next = tea.Batch(cmds...)
+		if polls < 3 && m.st.chat(friend)[0].State == stateDelivered {
+			t.Fatalf("delivered after %d checks, before the relay said so", polls)
+		}
+	}
+	if st := m.st.chat(friend)[0].State; st != stateDelivered {
+		t.Fatalf("state %s after %d checks and %d sends, want delivered", st, polls, chats)
+	}
+	if polls != 3 {
+		t.Fatalf("%d delivery checks, want 3 (no polling after the relay confirmed)", polls)
+	}
+	if chats != 1 {
+		t.Fatalf("payload sent %d times, want once (the poll must not resend it)", chats)
+	}
+}
+
+// Polling parks once the lifetime is used up, and a reconnect polls the sent message again (the relay may have it now).
+func TestDeliveryPollParksThenRepollsOnReconnect(t *testing.T) {
+	oldPing, oldFirst, oldMax, oldLife := pingEvery, deliveryFirst, deliveryMax, deliveryLifetime
+	pingEvery, deliveryFirst, deliveryMax, deliveryLifetime = time.Millisecond, time.Millisecond, time.Millisecond, 3*time.Millisecond
+	defer func() { pingEvery, deliveryFirst, deliveryMax, deliveryLifetime = oldPing, oldFirst, oldMax, oldLife }()
+
+	m := testTUI(t)
+	friend := peerKey(t)
+	m.st.addContact(friend, "Anna")
+	checks := 0
+	check := func(string) (bool, error) { checks++; return false, nil }
+	send := func(_, _, _ string) error { return nil }
+	m = feed(m, relayMsg{status: "online", send: send, check: check, ping: func() error { return nil }})
+	m.st.Messages = append(m.st.Messages, storedMsg{ID: "x", Peer: friend, Mine: true, Text: "hi", At: 1, State: stateSent})
+
+	x, next := m.Update(pollMsg{id: "x"})
+	m = x.(tuiModel)
+	for i := 0; i < 50 && next != nil; i++ {
+		var cmds []tea.Cmd
+		for _, msg := range runCmd(next) {
+			x, c := m.Update(msg)
+			m = x.(tuiModel)
+			cmds = append(cmds, c)
+		}
+		next = tea.Batch(cmds...)
+	}
+	if next != nil {
+		t.Fatal("still polling after the lifetime")
+	}
+	parkedAt := checks
+	if parkedAt < 2 {
+		t.Fatalf("%d checks before parking, want the backoff to run", parkedAt)
+	}
+
+	m = feed(m, relayMsg{status: "reconnecting", send: send, check: check, ping: func() error { return nil }})
+	x, rec := m.Update(relayMsg{status: "online", send: send, check: check, ping: func() error { return nil }})
+	m = x.(tuiModel)
+	for _, msg := range runCmd(rec) {
+		m, _ = feed2(m, msg)
+	}
+	if checks != parkedAt+1 {
+		t.Fatalf("%d checks after the reconnect, want one more than the %d before", checks, parkedAt)
+	}
+}
+
+// feed2 is feed that also returns the next command.
+func feed2(m tuiModel, msg tea.Msg) (tuiModel, tea.Cmd) {
+	x, c := m.Update(msg)
+	return x.(tuiModel), c
+}

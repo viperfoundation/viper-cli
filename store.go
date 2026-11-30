@@ -17,12 +17,14 @@ type contact struct {
 	Name string `json:"name,omitempty"`
 }
 
-// Message states follow the app: pending (clock), sent (relay accepted), failed; "" = received.
+// Message states follow the app: pending (clock), sent (relay accepted), delivered (relay's delivery_check said so),
+// read (the peer's READ_UP_TO covers it), failed; "" = received.
 const (
-	statePending = "pending"
-	stateSent    = "sent"
-	stateFailed  = "failed"
-	stateRead    = "read" // the peer's READ_UP_TO covers it
+	statePending   = "pending"
+	stateSent      = "sent"
+	stateDelivered = "delivered"
+	stateFailed    = "failed"
+	stateRead      = "read"
 )
 
 type storedMsg struct {
