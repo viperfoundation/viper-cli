@@ -6,9 +6,11 @@ package main
 // line interface (main.go). Chats live in viper_chats.json (store.go), because the relay forgets delivered messages.
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"log"
+	"math/rand"
 	"os"
 	"sort"
 	"strconv"
@@ -52,9 +54,10 @@ type sentMsg struct {
 	id  string
 	err error
 }
+type retryMsg struct{ id string }
 type relayMsg struct {
-	status string // "online", "connecting", or an error text
-	send   func(peer, text string) error
+	status string                            // "online", "connecting", or an error text
+	send   func(peer, text, id string) error // id: the stored message id (sendChat)
 	ping   func() error
 	watch  func(peers []string) (map[string]presenceStatus, error) // presence.subscribe (main.go Presence)
 	lookup func(ref string) (string, error)                        // @name → key (username.go)
@@ -92,7 +95,9 @@ type tuiModel struct {
 	newFoundFor     string
 	lookup          func(ref string) (string, error)
 	online          map[string]bool
-	send            func(peer, text string) error
+	inflight        map[string]bool // message ids on the wire now
+	tries           map[string]int  // transport failures per message id (backoff)
+	send            func(peer, text, id string) error
 	ping            func() error
 	watch           func(peers []string) (map[string]presenceStatus, error)
 	copy            func(string) error
@@ -114,7 +119,7 @@ func newTUI(st *chatStore, me, relayKey string) tuiModel {
 	n.Prompt = ""
 	n.CharLimit = 64
 	return tuiModel{st: st, me: me, relayKey: relayKey, relay: "connecting", w: 100, h: 30, input: in, newKey: k,
-		newName: n, online: map[string]bool{}, copy: clipboard.WriteAll, now: time.Now}
+		newName: n, online: map[string]bool{}, inflight: map[string]bool{}, tries: map[string]int{}, copy: clipboard.WriteAll, now: time.Now}
 }
 
 func (m tuiModel) Init() tea.Cmd { return nil }
@@ -196,8 +201,14 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.send != nil {
 			m.send, m.ping, m.watch, m.lookup = msg.send, msg.ping, msg.watch, msg.lookup
 			tick := tea.Tick(pingEvery, func(time.Time) tea.Msg { return pingTick{} })
-			if msg.status == "online" && was != "online" { // (re)connected: the relay forgot the watch list
-				return m, tea.Batch(tick, m.subscribe())
+			if msg.status == "online" && was != "online" { // (re)connected: the relay forgot the watch list; queued sends go now
+				cmds := []tea.Cmd{tick, m.subscribe()}
+				for _, s := range m.st.Messages {
+					if s.Mine && s.State == statePending {
+						cmds = append(cmds, m.resend(s.ID))
+					}
+				}
+				return m, tea.Batch(cmds...)
 			}
 			return m, tick
 		}
@@ -243,6 +254,13 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case sentMsg:
+		delete(m.inflight, msg.id)
+		if errors.Is(msg.err, errTransient) { // the connection, not the message: stays pending, retried with backoff
+			n := m.tries[msg.id]
+			m.tries[msg.id] = n + 1
+			return m, tea.Tick(retryDelay(n), func(time.Time) tea.Msg { return retryMsg{id: msg.id} })
+		}
+		delete(m.tries, msg.id)
 		state := stateSent
 		if msg.err != nil {
 			state = stateFailed
@@ -251,10 +269,30 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.st.setState(msg.id, state)
 		m.save()
 		return m, nil
+	case retryMsg:
+		return m, m.resend(msg.id)
 	case tea.KeyMsg:
 		return m.key(msg)
 	}
 	return m, nil
+}
+
+// resend sends the pending message id once more (queued before connect, or after a transport error); nil if it cannot go now.
+func (m tuiModel) resend(id string) tea.Cmd {
+	for _, s := range m.st.Messages {
+		if s.ID == id && s.Mine && s.State == statePending && m.send != nil && !m.inflight[id] {
+			m.inflight[id] = true
+			send, peer, text := m.send, s.Peer, s.Text
+			return func() tea.Msg { return sentMsg{id: id, err: send(peer, text, id)} }
+		}
+	}
+	return nil
+}
+
+// retryDelay: 200 ms doubling to 3 s, plus up to a quarter of jitter, so queued sends do not come back in lockstep.
+func retryDelay(n int) time.Duration {
+	d := min(200*time.Millisecond<<min(n, 4), 3*time.Second)
+	return d + time.Duration(rand.Int63n(int64(d)/4+1))
 }
 
 // subscribe asks the relay for the presence of every contact (one list: a subscribe replaces the previous one).
@@ -422,14 +460,10 @@ func (m tuiModel) sendInput() (tea.Model, tea.Cmd) {
 	m.scroll = 0
 	m.sel = indexOf(m.rows(), peer)
 	if m.send == nil {
-		m.st.setState(id, stateFailed)
-		m.flash = "not connected to the relay yet"
-		m.save()
-		return m, nil
+		m.flash = "not connected to the relay yet: the message waits"
 	}
 	m.save()
-	send := m.send
-	return m, func() tea.Msg { return sentMsg{id: id, err: send(peer, text)} }
+	return m, m.resend(id)
 }
 
 func (m tuiModel) newChatKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -847,6 +881,8 @@ func runTUI(serverKey, addr string, temp bool) {
 	client.onMessage = func(from, text string) { p.Send(incomingMsg{from: from, text: text, at: time.Now()}) }
 	client.onControl = func(from, text string) { p.Send(incomingMsg{from: from, text: text, at: time.Now()}) }
 	client.onPresence = func(key string, online bool) { p.Send(presenceMsg{key: key, online: online}) }
+	online := relayMsg{status: "online", send: client.sendChat, ping: client.Ping, watch: client.Presence, lookup: client.LookupUsername}
+	client.onConnected = func() { p.Send(online) } // after a reconnect: presence re-subscribes, queued sends go
 	go func() {
 		client.fixedAddr = addr != ""
 		if err := client.Connect(resolveRelayAddr(addr, serverKey, findServerAddress)); err != nil {
@@ -856,17 +892,10 @@ func runTUI(serverKey, addr string, temp bool) {
 		if !temp {
 			client.SaveKeys()
 		}
-		send := func(peer, text string) error {
-			msg, err := client.sealedMessage(peer, text)
-			if err != nil {
-				return err
-			}
-			return client.deliver(msg)
-		}
-		p.Send(relayMsg{status: "online", send: send, ping: client.Ping, watch: client.Presence, lookup: client.LookupUsername})
+		p.Send(online)
 	}()
 	_, err = p.Run()
-	if client.peer != nil {
+	if client.getPeer() != nil {
 		client.Disconnect()
 	}
 	os.Stdout = tty

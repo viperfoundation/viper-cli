@@ -61,7 +61,7 @@ func (c *ClientRelay) LookupUsername(ref string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	var resp SearchUsersResponse
-	if err := c.rldp.DoQuery(ctx, 16384, req, &resp); err != nil {
+	if err := c.query(ctx, 16384, req, &resp); err != nil {
 		return "", fmt.Errorf("lookup failed: %v", err)
 	}
 	if !resp.Success {

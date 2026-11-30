@@ -239,7 +239,7 @@ func TestTUISendStates(t *testing.T) {
 	m.st.addContact(friend, "Anna")
 	var sentTo, sentText string
 	fail := false
-	m = feed(m, relayMsg{status: "online", send: func(p, s string) error {
+	m = feed(m, relayMsg{status: "online", send: func(p, s, _ string) error {
 		sentTo, sentText = p, s
 		if fail {
 			return errors.New("relay timeout")
@@ -276,13 +276,13 @@ func TestTUISendStates(t *testing.T) {
 	}
 }
 
-func TestTUIOfflineSendFails(t *testing.T) {
+func TestTUIOfflineSendQueues(t *testing.T) {
 	m := testTUI(t)
 	m, _ = press(m, kEnter)
 	m = typeText(m, "note")
 	m, cmd := press(m, kEnter)
-	if cmd != nil || m.st.chat(m.me)[0].State != stateFailed || !strings.Contains(m.View(), "not connected") {
-		t.Fatal("without the relay a message must fail at once, visibly")
+	if cmd != nil || m.st.chat(m.me)[0].State != statePending || !strings.Contains(m.View(), "◷") {
+		t.Fatal("without the relay a message must queue as pending, sent on connect")
 	}
 }
 
@@ -351,7 +351,7 @@ func TestTUIPresenceAndRelayStatus(t *testing.T) {
 	if !strings.Contains(m.View(), "connecting") {
 		t.Fatal("header must show the relay connecting")
 	}
-	m = feed(m, relayMsg{status: "online", send: func(string, string) error { return nil }, ping: func() error { return nil }})
+	m = feed(m, relayMsg{status: "online", send: func(string, string, string) error { return nil }, ping: func() error { return nil }})
 	m = feed(m, presenceMsg{key: friend, online: true})
 	m, _ = press(m, kDown)
 	v := m.View()
@@ -403,7 +403,7 @@ func TestTUIPresenceSubscribe(t *testing.T) {
 		asked = append(asked, keys)
 		return map[string]presenceStatus{anna: {online: true}}, nil
 	}
-	x, cmd := m.Update(relayMsg{status: "online", send: func(string, string) error { return nil }, ping: func() error { return nil }, watch: watch})
+	x, cmd := m.Update(relayMsg{status: "online", send: func(string, string, string) error { return nil }, ping: func() error { return nil }, watch: watch})
 	m = x.(tuiModel)
 	for _, msg := range cmd().(tea.BatchMsg) { // the ping tick and the subscribe
 		if r := msg(); r != nil {

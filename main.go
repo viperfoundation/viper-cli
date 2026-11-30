@@ -12,6 +12,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -296,8 +297,17 @@ type ClientRelay struct {
 	privateKey   ed25519.PrivateKey
 	publicKey    ed25519.PublicKey
 	serverPubKey ed25519.PublicKey
-	peer         adnl.Peer
-	rldp         relayTransport
+	// mu guards gateway, peer, rldp, kickCh, pingFails and serverAddr (keepalive, reconnect and TUI goroutines share them).
+	mu        sync.RWMutex
+	peer      adnl.Peer
+	rldp      relayTransport
+	pingFails int
+	kickCh    chan struct{} // a signal to the reconnect loop; see kick
+	loopOnce  sync.Once
+	// dial opens a connection to addr (nil = the real relay); tests swap in a fake.
+	dial func(addr string) (adnl.Peer, relayTransport, error)
+	// onConnected, if set, runs after every successful reconnect (the TUI re-subscribes and resends).
+	onConnected func()
 	// Output synchronization
 	outputMutex sync.Mutex
 	// Encryption keys (X25519 derived from ed25519)
@@ -312,6 +322,8 @@ type ClientRelay struct {
 	onControl func(from, text string)
 	// onPresence, if set, gets every pushed presence.update (TUI online dots).
 	onPresence func(key string, online bool)
+	// seen: incoming message ids already shown, per sender (firstSeen); a retried copy is acked, never shown twice.
+	seen map[string]bool
 }
 
 // startGatewayPing starts periodic pinging of the gateway to maintain connection
@@ -327,6 +339,7 @@ func (c *ClientRelay) startGatewayPing() {
 	log.Printf("%s Starting gateway ping goroutine", tag("net"))
 
 	gatewayPingTicker = time.NewTicker(10 * time.Second) // Ping every 10 seconds
+	ticker := gatewayPingTicker                          // the goroutine reads its own ticker; the global is cleared under the lock
 
 	go func() {
 		defer func() {
@@ -335,55 +348,12 @@ func (c *ClientRelay) startGatewayPing() {
 			gatewayPingMutex.Unlock()
 		}()
 
-		for range gatewayPingTicker.C {
-			if c == nil || c.peer == nil {
+		for range ticker.C {
+			if c == nil {
 				log.Printf("%s Client is nil, stopping gateway ping", tag("warn"))
 				return
 			}
-
-			// Ping the gateway to maintain connection
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			_, err := c.peer.Ping(ctx)
-			cancel()
-
-			if err != nil {
-				log.Printf("%s Gateway ping failed: %v", tag("warn"), err)
-				log.Printf("%s Attempting to reconnect to gateway...", tag("net"))
-
-				// Reconnect to gateway
-				if c != nil && c.peer != nil {
-					// Stop current connection
-					c.peer.Close()
-
-					serverAddr := c.reconnectAddr(findServerAddress)
-
-					// Reconnect to gateway
-					peer, err := c.gateway.RegisterClient(serverAddr, c.serverPubKey)
-					if err != nil {
-						log.Printf("%s Failed to reconnect to gateway: %v", tag("error"), err)
-					} else {
-						log.Printf("%s Successfully reconnected to gateway", tag("ok"))
-
-						// Update peer and RLDP
-						c.peer = peer
-						c.rldp = rldp.NewClientV2(peer)
-
-						// Set up query handler for new connection
-						c.rldp.SetOnQuery(func(transferID []byte, query *rldp.Query) error {
-							return c.handleQuery(transferID, query)
-						})
-
-						// Re-register with server
-						if err := c.registerWithServer(); err != nil {
-							log.Printf("%s Failed to re-register with server: %v", tag("error"), err)
-						} else {
-							log.Printf("%s Successfully re-registered with server", tag("ok"))
-						}
-					}
-				}
-			} else {
-				// log.Printf("%s Gateway ping successful", tag("net"))
-			}
+			c.Ping() // a failed ping repairs the connection (Ping)
 		}
 	}()
 }
@@ -567,6 +537,10 @@ func (c *ClientRelay) Output(message string) {
 	fmt.Print(message)
 }
 
+// errTransient marks a send that failed on the connection (the relay may be back soon); errNotConnected is the same kind.
+var errTransient = errors.New("relay connection lost")
+var errNotConnected = fmt.Errorf("%w: not connected to the relay", errTransient)
+
 var registerTLOnce sync.Once
 
 // registerTL registers the chat wire types once per process (Connect calls it; tests call it in TestMain).
@@ -594,50 +568,24 @@ func (c *ClientRelay) Connect(serverAddr string) error {
 	registerTL()
 
 	// Connect to relay server
-	peer, err := c.gateway.RegisterClient(serverAddr, c.serverPubKey)
+	peer, rl, err := c.dialer()(serverAddr)
 	if err != nil {
 		return fmt.Errorf("failed to connect to relay server: %v", err)
 	}
+	c.setConn(peer, rl)
 
-	c.peer = peer
+	if err := c.registerWithRetry(); err != nil {
+		c.teardown()
+		return err
+	}
+
+	c.mu.Lock()
 	c.serverAddr = serverAddr
-
-	// Create RLDP client
-	c.rldp = rldp.NewClientV2(peer)
-
-	// Set query handler for incoming messages
-	c.rldp.SetOnQuery(func(transferID []byte, query *rldp.Query) error {
-		return c.handleQuery(transferID, query)
-	})
-
-	// Register with server
-	messageID := make([]byte, 32)
-	rand.Read(messageID)
-	registerMsg := ChatMessage{
-		From:      publicKeyToHex(c.publicKey),
-		To:        "server",
-		Content:   "/register",
-		Timestamp: time.Now().Unix(),
-		MessageID: messageID,
+	if c.kickCh == nil {
+		c.kickCh = make(chan struct{}, 1)
 	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	var response ChatResponse
-	err = c.rldp.DoQuery(ctx, 1024, registerMsg, &response)
-	cancel()
-
-	if err != nil {
-		return fmt.Errorf("failed to register with relay server: %v", err)
-	}
-
-	// Check if registration was successful
-	if !response.Success {
-		// Check if it's an IP restriction error
-		if strings.Contains(response.Message, "IP address") && strings.Contains(response.Message, "already in use") {
-			return fmt.Errorf("%s IP RESTRICTION: %s\n%s Only one client per IP address is allowed", tag("error"), response.Message, tag("info"))
-		}
-		return fmt.Errorf("registration failed: %s", response.Message)
-	}
+	c.mu.Unlock()
+	c.loopOnce.Do(func() { go c.reconnectLoop() })
 
 	// Start gateway ping to maintain connection
 	c.startGatewayPing()
@@ -645,7 +593,148 @@ func (c *ClientRelay) Connect(serverAddr string) error {
 	return nil
 }
 
-// registerWithServer registers the client with the relay server
+// dialer is the connection function: the test seam c.dial, else the real relay.
+func (c *ClientRelay) dialer() func(addr string) (adnl.Peer, relayTransport, error) {
+	if c.dial != nil {
+		return c.dial
+	}
+	return c.dialRelay
+}
+
+// dialRelay opens the ADNL peer to addr on the client's gateway (a new one after teardown) and wraps it in RLDP.
+func (c *ClientRelay) dialRelay(addr string) (adnl.Peer, relayTransport, error) {
+	c.mu.Lock()
+	if c.gateway == nil {
+		gw := adnl.NewGateway(c.privateKey)
+		if err := gw.StartClient(); err != nil {
+			c.mu.Unlock()
+			return nil, nil, err
+		}
+		c.gateway = gw
+	}
+	gw := c.gateway
+	c.mu.Unlock()
+	peer, err := gw.RegisterClient(addr, c.serverPubKey)
+	if err != nil {
+		return nil, nil, err
+	}
+	return peer, rldp.NewClientV2(peer), nil
+}
+
+// setConn makes peer and rl the live connection and arms the disconnect handler: a closed socket kicks a reconnect at once.
+func (c *ClientRelay) setConn(peer adnl.Peer, rl relayTransport) {
+	c.mu.Lock()
+	c.peer, c.rldp = peer, rl
+	c.mu.Unlock()
+	rl.SetOnQuery(func(transferID []byte, query *rldp.Query) error {
+		return c.handleQuery(transferID, query)
+	})
+	peer.SetDisconnectHandler(func(string, ed25519.PublicKey) { c.kick() })
+}
+
+// closeConn drops the live connection; the disconnect handler is disarmed first so our own close does not kick.
+func (c *ClientRelay) closeConn() {
+	if p := c.getPeer(); p != nil {
+		p.SetDisconnectHandler(nil)
+		p.Close()
+	}
+}
+
+// teardown is closeConn plus the gateway and its socket, so the next dial opens a new one.
+func (c *ClientRelay) teardown() {
+	c.closeConn()
+	c.mu.Lock()
+	gw := c.gateway
+	c.gateway = nil
+	c.mu.Unlock()
+	if gw != nil {
+		gw.Close()
+	}
+}
+
+// kick asks the reconnect loop to run (no-op if one is already queued, or before Connect).
+func (c *ClientRelay) kick() {
+	c.mu.RLock()
+	ch := c.kickCh
+	c.mu.RUnlock()
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
+}
+
+// reconnectLoop runs one reconnect per kick, retrying with backoff 1 s → 15 s until the relay accepts /register.
+func (c *ClientRelay) reconnectLoop() {
+	c.mu.RLock()
+	kick := c.kickCh
+	c.mu.RUnlock()
+	for range kick {
+		wait := time.Duration(0)
+		for !c.reconnectOnce() {
+			time.Sleep(wait)
+			wait = min(max(2*wait, time.Second), 15*time.Second)
+		}
+		select { // kicks queued during the reconnect are stale now
+		case <-kick:
+		default:
+		}
+		if c.onConnected != nil {
+			c.onConnected()
+		}
+	}
+}
+
+// reconnectOnce tries the cached relay address on a new socket; only if that fails, the DHT address.
+func (c *ClientRelay) reconnectOnce() bool {
+	c.teardown()
+	c.mu.RLock()
+	addr := c.serverAddr
+	c.mu.RUnlock()
+	if c.tryAddr(addr) {
+		return true
+	}
+	next := c.reconnectAddr(findServerAddress) // returns addr again when fixed (-addr) or the DHT finds nothing
+	return next != addr && c.tryAddr(next)
+}
+
+// tryAddr dials addr and registers; a failure tears the attempt down again.
+func (c *ClientRelay) tryAddr(addr string) bool {
+	peer, rl, err := c.dialer()(addr)
+	if err != nil {
+		log.Printf("%s Reconnect to %s failed: %v", tag("error"), addr, err)
+		c.teardown()
+		return false
+	}
+	c.setConn(peer, rl)
+	if err := c.registerWithRetry(); err != nil {
+		log.Printf("%s Re-register with %s failed: %v", tag("error"), addr, err)
+		c.teardown()
+		return false
+	}
+	c.mu.Lock()
+	c.serverAddr, c.pingFails = addr, 0
+	c.mu.Unlock()
+	log.Printf("%s Reconnected to relay", tag("ok"))
+	return true
+}
+
+// registerWithRetry tries /register 3 times, repairing the socket (Reinit) between the tries.
+func (c *ClientRelay) registerWithRetry() error {
+	var err error
+	for try := 0; try < 3; try++ {
+		if try > 0 {
+			if p := c.getPeer(); p != nil {
+				p.Reinit()
+			}
+		}
+		if err = c.registerWithServer(); err == nil {
+			return nil
+		}
+	}
+	return err
+}
+
+// registerWithServer registers the client with the relay server (one try)
 func (c *ClientRelay) registerWithServer() error {
 	messageID := make([]byte, 32)
 	rand.Read(messageID)
@@ -657,9 +746,9 @@ func (c *ClientRelay) registerWithServer() error {
 		MessageID: messageID,
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 7*time.Second)
 	var response ChatResponse
-	err := c.rldp.DoQuery(ctx, 1024, registerMsg, &response)
+	err := c.query(ctx, 1024, registerMsg, &response)
 	cancel()
 
 	if err != nil {
@@ -678,7 +767,33 @@ func (c *ClientRelay) registerWithServer() error {
 	return nil
 }
 
+// getPeer and transport read the live connection under the lock; the keepalive and reconnect goroutines swap it.
+func (c *ClientRelay) getPeer() adnl.Peer {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.peer
+}
+
+func (c *ClientRelay) transport() relayTransport {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.rldp
+}
+
+// query is one RLDP query on the live connection; errNotConnected while the relay is being reconnected.
+func (c *ClientRelay) query(ctx context.Context, max uint64, q, result tl.Serializable) error {
+	rl := c.transport()
+	if rl == nil {
+		return errNotConnected
+	}
+	return rl.DoQuery(ctx, max, q, result)
+}
+
 func (c *ClientRelay) handleQuery(transferID []byte, query *rldp.Query) error {
+	rl := c.transport()
+	if rl == nil {
+		return errNotConnected
+	}
 	switch data := query.Data.(type) {
 	case ChatMessage:
 		// Handle server shutdown
@@ -689,7 +804,7 @@ func (c *ClientRelay) handleQuery(transferID []byte, query *rldp.Query) error {
 				Message:   "Shutdown acknowledged",
 				MessageID: data.MessageID,
 			}
-			return c.rldp.SendAnswer(
+			return rl.SendAnswer(
 				context.Background(),
 				query.MaxAnswerSize,
 				query.Timeout,
@@ -699,10 +814,10 @@ func (c *ClientRelay) handleQuery(transferID []byte, query *rldp.Query) error {
 			)
 		}
 
-		// Try to decrypt message
-		decryptedContent := c.tryDecryptMessage(data.Content, data.From)
-
-		c.deliverChat(data.From, data.Content, decryptedContent)
+		if c.firstSeen(data.From, data.MessageID) { // a retried copy is acknowledged but not shown twice
+			decryptedContent := c.tryDecryptMessage(data.Content, data.From)
+			c.deliverChat(data.From, data.Content, decryptedContent)
+		}
 
 		// Send acknowledgment
 		response := ChatResponse{
@@ -710,7 +825,7 @@ func (c *ClientRelay) handleQuery(transferID []byte, query *rldp.Query) error {
 			Message:   "Message received",
 			MessageID: data.MessageID,
 		}
-		return c.rldp.SendAnswer(
+		return rl.SendAnswer(
 			context.Background(),
 			query.MaxAnswerSize,
 			query.Timeout,
@@ -724,7 +839,7 @@ func (c *ClientRelay) handleQuery(transferID []byte, query *rldp.Query) error {
 		if c.onPresence != nil {
 			c.onPresence(strings.ToLower(data.PubKey), data.Online)
 		}
-		return c.rldp.SendAnswer(context.Background(), query.MaxAnswerSize, query.Timeout, query.ID, transferID,
+		return rl.SendAnswer(context.Background(), query.MaxAnswerSize, query.Timeout, query.ID, transferID,
 			PresenceUpdateAck{Success: true, QueryID: data.QueryID})
 
 	default:
@@ -774,7 +889,7 @@ func (c *ClientRelay) Presence(peers []string) (map[string]presenceStatus, error
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	var resp PresenceSubscribeResponse
-	if err := c.rldp.DoQuery(ctx, 1<<20, PresenceSubscribe{OwnerPubKey: publicKeyToHex(c.publicKey), PeerPubKeys: strings.Join(peers, ","), QueryID: qid}, &resp); err != nil {
+	if err := c.query(ctx, 1<<20, PresenceSubscribe{OwnerPubKey: publicKeyToHex(c.publicKey), PeerPubKeys: strings.Join(peers, ","), QueryID: qid}, &resp); err != nil {
 		return nil, fmt.Errorf("presence query failed: %v", err)
 	}
 	if !resp.Success {
@@ -892,8 +1007,42 @@ func (c *ClientRelay) SendMessage(targetPubKey, message string) error {
 	if err != nil {
 		return err
 	}
-	go c.deliver(msg)
+	bgSends.Add(1)
+	go func() {
+		defer bgSends.Done()
+		c.deliver(msg)
+	}()
 	return nil
+}
+
+// bgSends counts background deliveries, so tests can wait for them before they swap os.Stdout.
+var bgSends sync.WaitGroup
+
+// sendChat sends text to peer as the chat message storeID (the TUI's stored id). A resend keeps the same
+// MessageID and only re-encrypts (fresh nonce), as the app does, so a copy the relay already took is a duplicate.
+func (c *ClientRelay) sendChat(peer, text, storeID string) error {
+	msg, err := c.sealedMessage(peer, text)
+	if err != nil {
+		return err
+	}
+	id := sha256.Sum256([]byte(storeID))
+	msg.MessageID = id[:]
+	return c.deliver(msg)
+}
+
+// firstSeen reports whether message id from sender is new in this session; repeats are not shown again.
+func (c *ClientRelay) firstSeen(from string, id []byte) bool {
+	key := from + "/" + hex.EncodeToString(id)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.seen == nil {
+		c.seen = map[string]bool{}
+	}
+	if c.seen[key] {
+		return false
+	}
+	c.seen[key] = true
+	return true
 }
 
 // sealedMessage builds the chat.message for targetPubKey with message encrypted for it.
@@ -949,12 +1098,13 @@ func (c *ClientRelay) sealedMessage(targetPubKey, message string) (ChatMessage, 
 func (c *ClientRelay) deliver(msg ChatMessage) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	var response ChatResponse
-	err := c.rldp.DoQuery(ctx, 1024, msg, &response)
+	err := c.query(ctx, 1024, msg, &response)
 	cancel()
 
 	switch {
 	case err != nil:
 		fmt.Printf("%s Failed to send message: %v\n", tag("warn"), err)
+		err = fmt.Errorf("%w: %v", errTransient, err) // the TUI keeps the message pending and retries
 	case response.Success:
 		fmt.Printf("%s %s (encrypted)\n", tag("ok"), response.Message)
 	default:
@@ -964,18 +1114,33 @@ func (c *ClientRelay) deliver(msg ChatMessage) error {
 	return err
 }
 
+// Ping checks the connection. The first failed ping repairs the socket (Reinit), the second starts a full reconnect.
 func (c *ClientRelay) Ping() error {
+	p := c.getPeer()
+	if p == nil {
+		c.kick()
+		return errNotConnected
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	_, err := c.peer.Ping(ctx)
-
-	if err != nil {
-		// Or just comment because connect automatically restored by tonutils-go
-		// fmt.Printf("%s Ping failed: %v\n", tag("error"), err)
+	if _, err := p.Ping(ctx); err != nil {
+		c.mu.Lock()
+		c.pingFails++
+		n := c.pingFails
+		c.mu.Unlock()
+		log.Printf("%s Gateway ping failed (%d in a row): %v", tag("warn"), n, err)
+		switch n {
+		case 1:
+			p.Reinit()
+		case 2:
+			c.kick()
+		}
 		return err
 	}
-
+	c.mu.Lock()
+	c.pingFails = 0
+	c.mu.Unlock()
 	return nil
 }
 
@@ -1008,7 +1173,7 @@ func (c *ClientRelay) GetMessageHistory(peerPubKey string) error {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	var sizeResponse MessageHistorySizeResponse
-	err := c.rldp.DoQuery(ctx, 1024, sizeReq, &sizeResponse)
+	err := c.query(ctx, 1024, sizeReq, &sizeResponse)
 	cancel()
 
 	if err != nil {
@@ -1043,7 +1208,7 @@ func (c *ClientRelay) GetMessageHistory(peerPubKey string) error {
 
 	ctx, cancel = context.WithTimeout(context.Background(), 15*time.Second)
 	var response MessageHistoryResponse
-	err = c.rldp.DoQuery(ctx, bufferSize, histReq, &response)
+	err = c.query(ctx, bufferSize, histReq, &response)
 	cancel()
 
 	if err != nil {
@@ -1186,13 +1351,13 @@ func (c *ClientRelay) Disconnect() error {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	var response ChatResponse
-	c.rldp.DoQuery(ctx, 1024, disconnectMsg, &response)
+	c.query(ctx, 1024, disconnectMsg, &response)
 	cancel()
 
 	// Stop gateway ping
 	c.stopGatewayPing()
 
-	c.peer.Close()
+	c.closeConn()
 	return nil
 }
 
