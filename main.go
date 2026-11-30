@@ -212,8 +212,17 @@ func decryptMessage(x25519PrivKey [32]byte, peerX25519PubKey [32]byte, nonce, ci
 	return plaintext, nil
 }
 
+// stripAppPrefix drops the app's "1|" version prefix from ENC content (the app strips it on receive, tonwhisper.go:3597).
+func stripAppPrefix(content string) string {
+	if rest, ok := strings.CutPrefix(content, "1|"); ok && strings.HasPrefix(rest, "ENC|") {
+		return rest
+	}
+	return content
+}
+
 // tryDecryptMessage attempts to decrypt a message if it's encrypted
 func (c *ClientRelay) tryDecryptMessage(content string, senderPubKeyHex string) string {
+	content = stripAppPrefix(content)
 	// Check if message is encrypted (format: ENC|nonce_base64|ciphertext_base64)
 	if !strings.HasPrefix(content, "ENC|") {
 		return content // Not encrypted
@@ -536,7 +545,7 @@ func (c *ClientRelay) deliverChat(from, content, decrypted string) {
 		c.Output(fmt.Sprintf("\n%s Message to yourself: %s\n", tag("msg"), decrypted))
 	} else {
 		c.Output(fmt.Sprintf("\n%s Message from %s: %s\n", tag("msg"), from, decrypted))
-		if ok && c.onMessage != nil && strings.HasPrefix(content, "ENC|") {
+		if ok && c.onMessage != nil && strings.HasPrefix(stripAppPrefix(content), "ENC|") {
 			c.onMessage(from, text)
 		}
 	}
@@ -1141,10 +1150,10 @@ func (c *ClientRelay) sealedMessage(targetPubKey, message string) (ChatMessage, 
 		return ChatMessage{}, fmt.Errorf("failed to encrypt message: %v", err)
 	}
 
-	// Format as ENC|nonce_base64|ciphertext_base64
+	// Format as 1|ENC|nonce_base64|ciphertext_base64: the "1|" is the app's version prefix (tonwhisper.go:3604), so the relay pools it with retry
 	nonceBase64 := base64.StdEncoding.EncodeToString(nonce)
 	ciphertextBase64 := base64.StdEncoding.EncodeToString(ciphertext)
-	content := fmt.Sprintf("ENC|%s|%s", nonceBase64, ciphertextBase64)
+	content := fmt.Sprintf("1|ENC|%s|%s", nonceBase64, ciphertextBase64)
 
 	log.Printf("%s Sending encrypted message to %s", tag("crypto"), targetPubKey)
 
@@ -1325,6 +1334,7 @@ func (c *ClientRelay) GetMessageHistory(peerPubKey string) error {
 // historyContent returns what /history shows for one stored message (decrypted when it can be).
 // ok=false: the message is skipped (sender key not convertible to X25519), as before the refactor.
 func (c *ClientRelay) historyContent(m StoredMessage) (content string, ok bool) {
+	m.Content = stripAppPrefix(m.Content)
 	messageContent := m.Content
 	if strings.HasPrefix(m.Content, "ENC|") {
 		fmt.Printf("%s Decrypting history message from %s\n", tag("crypto"), m.From)

@@ -391,3 +391,26 @@ func TestChatMessageIDMatchesApp(t *testing.T) {
 		t.Fatalf("first id %x: no previous ids, so the digests must be zero", first)
 	}
 }
+
+// The app prefixes every outgoing content with "1|" (viper-private macos/mobile/tonwhisper.go:3604 addVersionPrefix);
+// the relay takes only "1|"-prefixed content into the delivery pool (relayServer/main.go:3905, isVersionV1), so we do too.
+func TestSentContentCarriesAppVersionPrefix(t *testing.T) {
+	me, peer := newParty(t), newParty(t)
+	msg, err := me.client().sealedMessage(peer.hex(), "hi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(msg.Content, "1|ENC|") {
+		t.Fatalf("content %.20q: want the app's \"1|\" prefix before ENC|", msg.Content)
+	}
+}
+
+// A "1|"-prefixed ENC message (as the relay stores it, unstripped in history) decrypts like a plain one.
+func TestPrefixedEncryptedContentDecrypts(t *testing.T) {
+	me, peer := newParty(t), newParty(t)
+	c := me.client()
+	got := c.tryDecryptMessage("1|"+encFor(t, peer, me, "hello"), peer.hex())
+	if !strings.HasPrefix(got, "hello") {
+		t.Fatalf("got %q, want the plaintext hello", got)
+	}
+}
