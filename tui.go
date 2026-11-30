@@ -56,6 +56,11 @@ type relayMsg struct {
 	send   func(peer, text string) error
 	ping   func() error
 	watch  func(peers []string) (map[string]presenceStatus, error) // presence.subscribe (main.go Presence)
+	lookup func(ref string) (string, error)                        // @name → key (username.go)
+}
+type lookupMsg struct {
+	ref, key string
+	err      error
 }
 type presenceMsg struct {
 	key    string
@@ -81,6 +86,10 @@ type tuiModel struct {
 	newKey, newName textinput.Model
 	newField        int
 	newErr, flash   string
+	newPending      bool   // a @name lookup is on the wire
+	newFound        string // key the relay gave for newFoundFor
+	newFoundFor     string
+	lookup          func(ref string) (string, error)
 	online          map[string]bool
 	send            func(peer, text string) error
 	ping            func() error
@@ -96,7 +105,7 @@ func newTUI(st *chatStore, me, relayKey string) tuiModel {
 	in.Prompt = ""
 	in.CharLimit = 4000
 	k := textinput.New()
-	k.Placeholder = "64 hex characters"
+	k.Placeholder = "public key or @username"
 	k.Prompt = ""
 	k.CharLimit = 64
 	n := textinput.New()
@@ -184,7 +193,7 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		was := m.relay
 		m.relay = msg.status
 		if msg.send != nil {
-			m.send, m.ping, m.watch = msg.send, msg.ping, msg.watch
+			m.send, m.ping, m.watch, m.lookup = msg.send, msg.ping, msg.watch, msg.lookup
 			tick := tea.Tick(pingEvery, func(time.Time) tea.Msg { return pingTick{} })
 			if msg.status == "online" && was != "online" { // (re)connected: the relay forgot the watch list
 				return m, tea.Batch(tick, m.subscribe())
@@ -206,12 +215,26 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		ping := m.ping
 		return m, func() tea.Msg {
 			if err := ping(); err != nil {
-				return relayMsg{status: "reconnecting", send: m.send, ping: ping, watch: m.watch}
+				return relayMsg{status: "reconnecting", send: m.send, ping: ping, watch: m.watch, lookup: m.lookup}
 			}
-			return relayMsg{status: "online", send: m.send, ping: ping, watch: m.watch}
+			return relayMsg{status: "online", send: m.send, ping: ping, watch: m.watch, lookup: m.lookup}
 		}
 	case presenceMsg:
 		m.online[msg.key] = msg.online
+		return m, nil
+	case lookupMsg:
+		m.newPending = false
+		if strings.TrimSpace(m.newKey.Value()) != msg.ref {
+			return m, nil // typed on since: the answer is stale
+		}
+		if msg.err == nil {
+			msg.err = validPeerKey(msg.key)
+		}
+		if msg.err != nil {
+			m.newErr, m.newFound, m.newFoundFor = msg.err.Error(), "", ""
+			return m, nil
+		}
+		m.newFound, m.newFoundFor = msg.key, msg.ref
 		return m, nil
 	case incomingMsg:
 		if m.receive(msg) {
@@ -284,6 +307,7 @@ func (m tuiModel) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.ov, m.newField, m.newErr = ovNewChat, 0, ""
 		m.newKey.SetValue("")
 		m.newName.SetValue("")
+		m.newPending, m.newFound, m.newFoundFor = false, "", ""
 		m.newKey.Focus()
 		m.newName.Blur()
 		return m, nil
@@ -389,24 +413,31 @@ func (m tuiModel) newChatKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.switchNewField(1 - m.newField)
 		return m, nil
 	case "enter":
+		raw := strings.TrimSpace(m.newKey.Value())
+		if _, uname, _ := parsePeerRef(raw); uname != "" { // @name: look it up; a second Enter starts the chat
+			if m.newPending {
+				return m, nil
+			}
+			if m.newFoundFor != raw {
+				return m.lookupNew(raw)
+			}
+			name := strings.TrimSpace(m.newName.Value())
+			if name == "" {
+				name = uname
+			}
+			return m.startNewChat(m.newFound, name)
+		}
 		if m.newField == 0 {
 			m.switchNewField(1)
 			return m, nil
 		}
-		key := strings.ToLower(strings.TrimSpace(m.newKey.Value()))
+		key := strings.ToLower(raw)
 		if err := validPeerKey(key); err != nil {
 			m.newErr = err.Error()
 			m.switchNewField(0)
 			return m, nil
 		}
-		if key != m.me {
-			m.st.addContact(key, strings.TrimSpace(m.newName.Value()))
-			m.save()
-		}
-		m.ov = ovNone
-		m.selectRow(indexOf(m.rows(), key))
-		m.focusTo(focusInput)
-		return m, m.subscribe()
+		return m.startNewChat(key, strings.TrimSpace(m.newName.Value()))
 	}
 	var cmd tea.Cmd
 	if m.newField == 0 {
@@ -415,6 +446,33 @@ func (m tuiModel) newChatKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.newName, cmd = m.newName.Update(k)
 	}
 	return m, cmd
+}
+
+// startNewChat adds the contact (unless it is me) and opens the chat with key.
+func (m tuiModel) startNewChat(key, name string) (tea.Model, tea.Cmd) {
+	if key != m.me {
+		m.st.addContact(key, name)
+		m.save()
+	}
+	m.ov = ovNone
+	m.selectRow(indexOf(m.rows(), key))
+	m.focusTo(focusInput)
+	return m, m.subscribe()
+}
+
+// lookupNew asks the relay for a @name in the background; the answer comes back as lookupMsg.
+func (m tuiModel) lookupNew(ref string) (tea.Model, tea.Cmd) {
+	m.newErr = ""
+	if m.lookup == nil {
+		m.newErr = "not connected to the relay yet"
+		return m, nil
+	}
+	m.newPending = true
+	lookup := m.lookup
+	return m, func() tea.Msg {
+		k, err := lookup(ref)
+		return lookupMsg{ref: ref, key: k, err: err}
+	}
 }
 
 func (m *tuiModel) switchNewField(f int) {
@@ -432,7 +490,7 @@ func (m *tuiModel) switchNewField(f int) {
 func validPeerKey(key string) error {
 	pk, err := hexToPublicKey(key)
 	if err != nil || len(pk) != 32 {
-		return fmt.Errorf("a public key is 64 hex characters")
+		return fmt.Errorf("a public key is 64 hex characters, or a @username")
 	}
 	if _, err := ed25519PublicKeyToX25519(pk); err != nil {
 		return fmt.Errorf("this is not a valid public key")
@@ -681,10 +739,18 @@ func (m tuiModel) newChatView() string {
 	if m.newErr != "" {
 		errLine = red.Render(m.newErr)
 	}
+	status := ""
+	switch {
+	case m.newPending:
+		status = dim.Render("looking up…")
+	case m.newFound != "" && m.newFoundFor == strings.TrimSpace(m.newKey.Value()):
+		status = green.Render("found " + shortKey(m.newFound) + " · Enter starts the chat")
+	}
 	return card("New Chat",
-		field(0, "Public key", m.newKey),
+		field(0, "Public key or @username", m.newKey),
 		field(1, "Contact name", m.newName),
 		errLine,
+		status,
 		dim.Render("Enter next / start chat · Tab switch field · Esc cancel"))
 }
 
@@ -711,7 +777,7 @@ func helpView() string {
 		{"Tab", "switch between the chat list and the input"},
 		{"Esc", "back to the list · close a window"},
 		{"PgUp / PgDn", "scroll the chat"},
-		{"Ctrl+N", "new chat: paste a public key"},
+		{"Ctrl+N", "new chat: paste a public key or @username"},
 		{"Ctrl+P", "my profile: show and copy my key"},
 		{"?", "this help (from the list)"},
 		{"Ctrl+C", "quit"},
@@ -785,7 +851,7 @@ func runTUI(serverKey, addr string, temp bool) {
 			}
 			return client.deliver(msg)
 		}
-		p.Send(relayMsg{status: "online", send: send, ping: client.Ping, watch: client.Presence})
+		p.Send(relayMsg{status: "online", send: send, ping: client.Ping, watch: client.Presence, lookup: client.LookupUsername})
 	}()
 	_, err = p.Run()
 	if client.peer != nil {

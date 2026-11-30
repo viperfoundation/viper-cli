@@ -562,6 +562,8 @@ func registerTLTypes() {
 	tl.Register(PresenceSubscribeResponse{}, "presence.subscribeResponse success:bool statuses:string seq:long query_id:int256 = presence.SubscribeResponse")
 	tl.Register(PresenceUpdate{}, "presence.update pub_key:string online:bool last_seen:long seq:long query_id:int256 = presence.Update")
 	tl.Register(PresenceUpdateAck{}, "presence.updateAck success:bool query_id:int256 = presence.UpdateAck")
+	tl.Register(SearchUsersRequest{}, "chat.search_users_request owner_pub_key:string query:string message_id:int256 = chat.SearchUsersRequest") // @name lookup (username.go)
+	tl.Register(SearchUsersResponse{}, "chat.search_users_response success:bool users:string message_id:int256 = chat.SearchUsersResponse")
 	tl.Register(MessageHistorySizeResponse{}, "chat.message_history_size_response success:bool message_count:int total_size:int message_id:int256 = chat.MessageHistorySizeResponse")
 }
 
@@ -1324,7 +1326,11 @@ func main() {
 		case cmdUsage:
 			fmt.Println(cmd.text)
 		case cmdMsg:
-			if err := client.SendMessage(cmd.key, cmd.text); err != nil {
+			key, err := client.resolvePeer(cmd.key)
+			if err == nil {
+				err = client.SendMessage(key, cmd.text)
+			}
+			if err != nil {
 				fmt.Printf("%s %v\n", tag("warn"), err)
 			}
 		case cmdHistory:
