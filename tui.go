@@ -6,6 +6,7 @@ package main
 // line interface (main.go). Chats live in viper_chats.json (store.go), because the relay forgets delivered messages.
 
 import (
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -536,7 +537,7 @@ func (m tuiModel) sendInput() (tea.Model, tea.Cmd) {
 	peer := m.current()
 	now := m.now()
 	m.seq++
-	id := fmt.Sprintf("out-%d-%d", now.UnixNano(), m.seq)
+	id := hex.EncodeToString(newChatMessageID(chatTail(m.st.Messages, peer))) // the wire id: sendChat and delivery_check use it
 	m.st.Messages = append(m.st.Messages, storedMsg{ID: id, Peer: peer, Mine: true, Text: text, At: now.Unix(), State: statePending})
 	m.scroll = 0
 	m.sel = indexOf(m.rows(), peer)

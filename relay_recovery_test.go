@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"strings"
@@ -371,4 +372,22 @@ func TestDeliveryPollParksThenRepollsOnReconnect(t *testing.T) {
 func feed2(m tuiModel, msg tea.Msg) (tuiModel, tea.Cmd) {
 	x, c := m.Update(msg)
 	return x.(tuiModel), c
+}
+
+// The id scheme of the app (viper-private/macos/mobile/chatorder.go:65-106): "VQc", a flag byte ('0' unordered),
+// sha256[:6] of the previous two ids to the same peer, then 16 random bytes. The relay keys dedup and delivery on it.
+func TestChatMessageIDMatchesApp(t *testing.T) {
+	prev, prevPrev := bytes.Repeat([]byte{1}, 32), bytes.Repeat([]byte{2}, 32)
+	id := newChatMessageID(prev, prevPrev)
+	if len(id) != 32 || string(id[0:3]) != "VQc" || id[3] != '0' {
+		t.Fatalf("id %x: want 32 bytes, magic VQc, flag '0'", id)
+	}
+	d1, d2 := sha256.Sum256(prev), sha256.Sum256(prevPrev)
+	if !bytes.Equal(id[4:10], d1[:6]) || !bytes.Equal(id[10:16], d2[:6]) {
+		t.Fatalf("id %x: the previous-id digests are not sha256[:6] of the previous two ids", id)
+	}
+	first := newChatMessageID(nil, nil)
+	if !bytes.Equal(first[4:16], make([]byte, 12)) {
+		t.Fatalf("first id %x: no previous ids, so the digests must be zero", first)
+	}
 }

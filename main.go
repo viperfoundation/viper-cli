@@ -1042,10 +1042,48 @@ func (c *ClientRelay) sendChat(peer, text, storeID string) error {
 	return c.deliver(msg)
 }
 
-// wireMessageID is the relay MessageID of the stored message storeID: fixed for the message, so resends and checks match.
+// wireMessageID is the relay MessageID of the stored message storeID: the wire id itself (hex), so resends and checks match.
+// shortcut: a store id from before the app scheme ("out-…") is hashed, so its resend still works, until those messages are gone.
 func wireMessageID(storeID string) []byte {
+	if id, err := hex.DecodeString(storeID); err == nil && len(id) == 32 {
+		return id
+	}
 	id := sha256.Sum256([]byte(storeID))
 	return id[:]
+}
+
+// newChatMessageID mints a message id the way the app does (viper-private macos/mobile/chatorder.go:89-106):
+// "VQc", flag '0' (unordered), sha256[:6] of the two previous ids to the peer (zero if none), 16 random bytes.
+func newChatMessageID(prev, prevPrev []byte) []byte {
+	id := make([]byte, 32)
+	copy(id[0:3], "VQc")
+	id[3] = '0'
+	if len(prev) > 0 {
+		d := sha256.Sum256(prev)
+		copy(id[4:10], d[:6])
+	}
+	if len(prevPrev) > 0 {
+		d := sha256.Sum256(prevPrev)
+		copy(id[10:16], d[:6])
+	}
+	rand.Read(id[16:])
+	return id
+}
+
+// chatTail returns the wire ids of the two newest messages I sent to peer (the ones a new id names).
+func chatTail(msgs []storedMsg, peer string) (prev, prevPrev []byte) {
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if msgs[i].Mine && msgs[i].Peer == peer {
+			if id, err := hex.DecodeString(msgs[i].ID); err == nil && len(id) == 32 {
+				if prev == nil {
+					prev = id
+				} else {
+					return prev, id
+				}
+			}
+		}
+	}
+	return prev, prevPrev
 }
 
 // checkDelivered asks the relay whether the recipient has storeID; a failed check is transient (the TUI polls again).
