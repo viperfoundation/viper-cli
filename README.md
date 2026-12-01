@@ -148,6 +148,7 @@ viper-cli [flags] [relay_public_key_hex]
 | `relay_public_key_hex` | Ed25519 public key of the relay, 64 hex chars. Optional: without it, the default Viper relay `76ecf2b069c88b2f23db78e01c394f1dee91d76d943c98896e6cd87ce814d502`. A key that is not 32 bytes stops the start: `Failed to create client:bad relay public key: …`. |
 | `-addr host:port` | Relay address; the DHT is not asked, and reconnects reuse it. Default: `$VIPER_RELAY_ADDR`. |
 | `-temp` | Fresh in-memory identity: nothing is read from or written to disk. Without it the identity in the current directory is loaded or created (see [Files](#files-and-identity)). |
+| `-enc v1\|v3` | Record format for the messages you **send** (reading always accepts v1, v2 and v3). `v1` (default, as in the app with forward secrecy off): every app build reads it. `v3`: a fresh ephemeral key per message — your own key can no longer open what you sent, and a relay cannot reflect it back to you. v3 is read only by app builds whose Go framework includes commit `e0f6c87` (2026-09-09) or later, including App Store 1.5.34 (358); **older app builds cannot open it**. Default `v3` when `VIPER_MSG_V2=1` is set (the app's own switch). Anything else: `[warn] -enc "x": want v1 or v3`, exit code 1. See [Protocol](#protocol). |
 | `-bot file`, `-llm`, `-model`, `-to`, `-first`, `-turns` | [Bot mode](#bot-mode-your-own-ai-on-viper). `-first` without `-bot` and `-to`: `[warn] -first needs -bot and -to`, exit code 1. |
 | `-h` | Usage, examples and all flags. |
 
@@ -169,7 +170,7 @@ The input line is trimmed, then matched. Commands are case-sensitive.
 |---|---|---|
 | `/msg <public_key> <text>` | Encrypts `<text>` for the owner of `<public_key>` and sends it through the relay. Everything after the second space is the text, spaces included. Your own key sends to yourself ("saved messages"). Sending runs in the background; the prompt comes back at once. | `[ok] <relay answer> (encrypted)`, or `[error] <relay answer>` if the relay refused, or `[warn] Failed to send message: …` on a network error. A key that is not hex or not a valid Ed25519 point gives `[warn] failed to parse target public key…` / `[warn] failed to derive X25519 key…`, and nothing is sent. |
 | `/msg <public_key>` | No text. | `[warn] Usage: /msg <public_key> <text>` |
-| `/history <public_key>` | Asks the relay how big the conversation with that key is, then fetches it and decrypts every message it can (yours and theirs). | `[info] History size: N messages, ~B bytes`, `[info] Successfully fetched N messages from history`, then one line per message: `[sent] [YYYY-MM-DD hh:mm:ss] You: <text>` or `[msg] [time] <first 8 hex chars>...: <text>`. A message that cannot be decrypted is shown as it arrived (`ENC|…`); one whose sender key is not a valid Ed25519 point is skipped. The relay's timestamps are shown in local time. |
+| `/history <public_key>` | Asks the relay how big the conversation with that key is, then fetches it and decrypts every message it can (yours and theirs). | `[info] History size: N messages, ~B bytes`, `[info] Successfully fetched N messages from history`, then one line per message: `[sent] [YYYY-MM-DD hh:mm:ss] You: <text>` or `[msg] [time] <first 8 hex chars>...: <text>`. A message that cannot be decrypted is shown as it arrived (`ENC|…`); one whose sender key is not a valid Ed25519 point is skipped. Your own message sent with `-enc v3` to someone else shows `(sent with -enc v3: only the recipient can open it)` — there is no local store to read it from. The same sender and message id listed twice gets `(duplicate: the relay listed this message id twice)` on the second line. The relay's timestamps are shown in local time. |
 | `exit` | Sends `/disconnect`, closes the connection and exits. | `Disconnected from relay server` |
 | `/online <public_key>` | Is this person online now? Asks the relay with `presence.subscribe` for that one key (the key is checked first; a bad one sends nothing). After it, the relay may push changes for that person, shown as they come. | `[online] <key> online now`, `[offline] <key> last seen YYYY-MM-DD hh:mm`, `[offline] <key> offline, last seen unknown` (the production relay sends no time even right after a logout), `[info] <key>: the relay shows no presence (hidden or unknown)`; `[warn] not a public key: …`, `[warn] presence query failed: …`, `[warn] relay refused presence: <reason>` |
 | `/online` | No key. There is no list of everyone online. | `[warn] Usage: /online <public_key>` |
@@ -182,6 +183,8 @@ Messages that arrive while you type are printed as they come:
 - a plain (not `ENC|`) message is shown as is;
 - `[warn] Relay server is shutting down...` when the relay announces a shutdown.
 
+A message already shown (same sender and message id) is not shown again: a replayed or redelivered copy is answered like the first one, so the relay stops retrying, and only logged (`replayed delivery dropped`). The ids live in `seen_messages.json` ([Files](#files-and-identity)).
+
 Every incoming message is acknowledged to the relay. Diagnostic lines go to stderr (`log`) and include public keys and derived X25519 public keys; `/history` also prints each decrypted text on a `[crypto] Successfully decrypted history message:` line.
 
 ## Files and identity
@@ -192,11 +195,12 @@ All files are read from and written to the **current directory**.
 |---|---|---|
 | `client_private.key` | Ed25519 private key, 128 hex chars. This is the identity. | 0600 |
 | `client_key.txt` | Ed25519 public key, 64 hex chars (what `Your public key:` prints). | 0644 |
+| `seen_messages.json` | Replay protection: `<sender key>\|<message id hex>` → when it was first shown (unix time), for every message shown. Entries older than 30 days are dropped, and at most 5000 are kept (oldest out); a replay older than that would be shown again. Not a secret; safe to delete (replays of older messages then show again). | 0600 |
 | `config.json` | Public TON global network config; only its DHT static nodes are used, to find the relay. In the repo. | — |
 
 - First start without `-temp`: a new identity is created and saved. Later starts load the same identity.
 - If `client_private.key` exists but is not 128 hex chars, it is **silently replaced** by a new identity (old one lost). Keep a copy.
-- `-temp` never touches these files.
+- `-temp` never touches these files (its seen-set lives in memory).
 - `.gitignore` excludes `*.key`, `*_key.txt` and `.env`, so running the CLI inside the repo does not stage keys. Never commit them.
 
 ## Protocol
@@ -204,8 +208,12 @@ All files are read from and written to the **current directory**.
 What the client sends and expects; the relay is in viper-private.
 
 - **Identity**: Ed25519 key pair. The ADNL connection to the relay uses the same key.
-- **Encryption**: Ed25519 keys converted to X25519 (private: SHA-512 of the seed, clamped; public: Edwards → Montgomery). Key = SHA-256(X25519(my private, peer public)). AES-256-GCM, random 12-byte nonce, no associated data. Both directions of a pair use the same key, so you can read your own sent messages in `/history`.
-- **Content on the wire**: `ENC|<base64 nonce>|<base64 ciphertext+tag>`. Sender, recipient, time, message id and length travel in clear.
+- **Encryption**: Ed25519 keys converted to X25519 (private: SHA-512 of the seed, clamped; public: Edwards → Montgomery). The record layer (`record.go`) is the app's, ported byte for byte (`viper-private/macos/mobile/tonwhisper.go`); the format is chosen by a marker byte at the start of the ciphertext:
+  - **v1** (no marker; sent by default): key = SHA-256(X25519(my private, peer public)), AES-256-GCM, random 12-byte nonce, no associated data. Both directions of a pair use the same key, so you can read your own sent messages in `/history`.
+  - **v2** (`0x02 ‖ salt[24] ‖ sealed`): HKDF over the same ECDH with both public keys, one key per direction, one AES key per message from the salt; AAD `"viper-msg-v1"`. The app sends it only for things the sender must reopen (its own reactions, contact names); the CLI reads it and never sends it.
+  - **v3** (`0x03 ‖ ephemeral public key[32] ‖ salt[24] ‖ sealed`; sent with `-enc v3`, chat bodies including notes to yourself): key from X25519(my identity, peer identity) ‖ X25519(ephemeral, peer identity), HKDF info ordered sender|recipient, one AES key per message; AAD `"viper-msg-v2"`. The ephemeral private key is wiped after sealing: the sender cannot reopen it (a note to yourself still opens, since you are the recipient). A leaked **recipient** key still opens it — this is half of forward secrecy.
+  - Reading tries v3, then v2, then v1: a legacy box can start with a marker byte by chance (1 in 256 each), so a failed modern open falls through, as in the app.
+- **Content on the wire**: `ENC|<base64 nonce>|<base64 ciphertext+tag>` for every format. Sender, recipient, time, message id and length travel in clear.
 - **TL types** (RLDP queries):
 
 ```
@@ -234,7 +242,7 @@ presence.updateAck success:bool query_id:int256 = presence.UpdateAck
 ## Tests
 
 ```sh
-GOPROXY=off nice -n 19 go test -count=1 .      # unit tests + offline scenarios, no network: 58 tests (112 with subtests)
+GOPROXY=off nice -n 19 go test -count=1 .      # unit tests + offline scenarios, no network: 66 tests (144 with subtests)
 ```
 
 | File | What it covers |
@@ -244,7 +252,9 @@ GOPROXY=off nice -n 19 go test -count=1 .      # unit tests + offline scenarios,
 | `cli_test.go` | `/register` answers (accepted, refused, one client per IP, network error), `exit`/disconnect, ping, `SaveKeys`/`LoadKey` and file modes, the exact screen lines for incoming messages and `/history`, DHT config errors, the shipped `config.json`, the relay address choice (`-addr`, DHT, default relay, reconnect), a bad relay key. Regression tests for two crashes (see [Known issues](#known-issues-and-limits)). |
 | `bot_test.go` | [Bot mode](#bot-mode-your-own-ai-on-viper) with an `httptest` fake of the OpenAI-compatible API on the in-memory relay: two bots talk and stop at `-turns`, `-to` filter, Harmony markup, model server errors, persona comments. No model is run. |
 | `scenario_test.go` | [User scenarios](#user-scenarios) end to end on an in-memory relay. |
-| `vuln_test.go` | Expected-vuln tests: pass while a known protocol weakness exists (reflection, replay, unauthenticated time), fail once it is fixed. Findings and the proposed fix: [SECURITY-FINDINGS.md](SECURITY-FINDINGS.md). |
+| `vuln_test.go` | Protocol findings ([SECURITY-FINDINGS.md](SECURITY-FINDINGS.md)): reflection (rejected under `-enc v3`, still opens under v1), replay (rejected by the seen-set), and the expected-vuln unauthenticated time (passes while the weakness exists). |
+| `record_test.go` | The compatibility gate with the app: golden vectors (fixed keys and random stream → CLI and the verbatim app copy in `internal/appref` seal byte-identical v1/v2/v3 boxes, pinned), CLI seals → app opens and app seals → CLI opens for v1/v2/v3 (recipient, sender reopen, outsider, tamper, note to self, reflection), the marker-byte fall-through, v3 on the real send path, `-enc`. |
+| `seen_test.go` | The replay seen-set: persists across a restart, keyed by sender and id, the 30-day window and the 5000 cap, `-temp` writes nothing; `/history` duplicate label. |
 | `crosscheck_test.go` | The same cases as the Lean model, through the real crypto; output must equal `lean/crosscheck.expected`. |
 | `integration_test.go` | Opt-in (`-tags integration`), against a real relay, with the [stored peers](#stored-peers-for-real-relay-runs). |
 | `relay_peers_test.go` | Opt-in helpers: the stored peers and `TestMakePeers`. |
@@ -409,7 +419,7 @@ Open, client:
 - The keepalive ticker is global: with two clients in one process only the first one gets it.
 - `relay_server_key.txt` (`keyFile`) is declared and never used.
 - A corrupt `client_private.key` is replaced by a new identity without asking.
-- Protocol weaknesses (reflection, replay, unauthenticated time, static key per pair, no forward secrecy): [SECURITY-FINDINGS.md](SECURITY-FINDINGS.md).
+- Protocol weaknesses and their status (reflection: fixed under `-enc v3`; replay: fixed by the seen-set; unauthenticated time: open; recipient-side forward secrecy: open): [SECURITY-FINDINGS.md](SECURITY-FINDINGS.md).
 
 ## Lean
 
@@ -419,7 +429,7 @@ Open, client:
 cd lean && ~/.claude/skills/viper-skill/scripts/model-locks/with-lock.sh build lake build < /dev/null
 ```
 
-The header of `Protocol.lean` lists what is outside the model (crypto assumptions, nonce reuse with a static key, no forward secrecy). The theorems `reflection`, `replay_opens` and `ts_not_authenticated` state real protocol weaknesses (see SECURITY-FINDINGS.md).
+The header of `Protocol.lean` lists what is outside the model (crypto assumptions, key schedules and byte formats, nonce reuse under v1, the seen-set bounds). v1 (`sealFor`) and v3 (`sealFS`) are modelled at the level of who can open a message; v2 is not (the CLI never sends it). `reflection` (v1) and `ts_not_authenticated` state weaknesses that remain; `reflection_rejected_v3`, `replay_rejected` and `forged_copy_does_not_block` state the fixes (see SECURITY-FINDINGS.md).
 
 ### proofmap: every theorem tied to the Go tests
 
@@ -439,8 +449,8 @@ What it checks in one run (Go via `go test -json`, Lean via `lake`, no network):
 Output, when all is well:
 
 ```
-proofmap: 22 theorems, 22 linked to 31 Go (sub)tests, 13 shared cases; 0 problems, 0 warnings
-  outside the model (stated in Protocol.lean): 20 — TestParseCommand, TestEncryptFreshNonce, …
+proofmap: 29 theorems, 29 linked to 42 Go (sub)tests, 13 shared cases; 0 problems, 0 warnings
+  outside the model (stated in Protocol.lean): 40 — TestParseCommand, TestEncryptFreshNonce, …
 ```
 
 Each problem is one line saying what broke, e.g. `lean: corrupt_key_replaced: sorry`, `link: identity_stable → TestKeysGenerateSaveLoad: fail`, `coverage: Go test TestFoo is neither linked to a theorem nor listed as outside the model`.

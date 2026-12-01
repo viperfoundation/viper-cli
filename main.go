@@ -3,11 +3,8 @@ package main
 import (
 	"bufio"
 	"context"
-	"crypto/aes"
-	"crypto/cipher"
 	"crypto/ed25519"
 	"crypto/rand"
-	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/base64"
 	"encoding/hex"
@@ -148,69 +145,6 @@ func ed25519PublicKeyToX25519(ed25519PubKey ed25519.PublicKey) ([32]byte, error)
 	return x25519Pub, nil
 }
 
-func encryptMessage(x25519PrivKey [32]byte, peerX25519PubKey [32]byte, plaintext []byte) (nonce, ciphertext []byte, err error) {
-	// Perform ECDH to get shared secret
-	sharedSecret, err := curve25519.X25519(x25519PrivKey[:], peerX25519PubKey[:])
-	if err != nil {
-		return nil, nil, fmt.Errorf("X25519 key exchange failed: %v", err)
-	}
-
-	// Derive AES key from shared secret
-	aesKey := sha256.Sum256(sharedSecret[:])
-
-	// Create AES-GCM cipher
-	block, err := aes.NewCipher(aesKey[:])
-	if err != nil {
-		return nil, nil, err
-	}
-
-	aesgcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	// Generate random nonce
-	nonce = make([]byte, aesgcm.NonceSize())
-	if _, err := rand.Read(nonce); err != nil {
-		return nil, nil, err
-	}
-
-	// Encrypt plaintext
-	ciphertext = aesgcm.Seal(nil, nonce, plaintext, nil)
-
-	return nonce, ciphertext, nil
-}
-
-func decryptMessage(x25519PrivKey [32]byte, peerX25519PubKey [32]byte, nonce, ciphertext []byte) ([]byte, error) {
-	// Perform ECDH to get shared secret
-	sharedSecret, err := curve25519.X25519(x25519PrivKey[:], peerX25519PubKey[:])
-	if err != nil {
-		return nil, fmt.Errorf("X25519 key exchange failed: %v", err)
-	}
-
-	// Derive AES key from shared secret
-	aesKey := sha256.Sum256(sharedSecret[:])
-
-	// Create AES-GCM cipher
-	block, err := aes.NewCipher(aesKey[:])
-	if err != nil {
-		return nil, err
-	}
-
-	aesgcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, err
-	}
-
-	// Decrypt ciphertext
-	plaintext, err := aesgcm.Open(nil, nonce, ciphertext, nil)
-	if err != nil {
-		return nil, err
-	}
-
-	return plaintext, nil
-}
-
 // tryDecryptMessage attempts to decrypt a message if it's encrypted
 func (c *ClientRelay) tryDecryptMessage(content string, senderPubKeyHex string) string {
 	// Check if message is encrypted (format: ENC|nonce_base64|ciphertext_base64)
@@ -308,6 +242,8 @@ type ClientRelay struct {
 	fixedAddr  bool
 	// onMessage, if set, gets every incoming message from a peer that decrypted (bot mode).
 	onMessage func(from, text string)
+	// seen: (sender, message id) of every message already shown, so a replayed delivery is dropped (seen.go).
+	seen *seenSet
 }
 
 // startGatewayPing starts periodic pinging of the gateway to maintain connection
@@ -531,6 +467,11 @@ func NewClientRelay(serverKey string, useTemp bool) (*ClientRelay, error) {
 		x25519PrivateKey: x25519Priv,
 		x25519PublicKey:  x25519Pub,
 	}
+	if useTemp {
+		client.seen = loadSeenSet("") // -temp writes nothing to disk
+	} else {
+		client.seen = loadSeenSet(seenFile)
+	}
 
 	log.Printf("%s X25519 encryption public key: %x", tag("crypto"), x25519Pub)
 
@@ -674,8 +615,18 @@ func (c *ClientRelay) handleQuery(transferID []byte, query *rldp.Query) error {
 			)
 		}
 
+		// A replay of a message already shown (F2): answer like the first time so the relay stops retrying, show nothing.
+		if c.seen.has(data.From, data.MessageID) {
+			log.Printf("%s replayed delivery dropped: from %s id %x", tag("warn"), data.From, data.MessageID)
+			return c.rldp.SendAnswer(context.Background(), query.MaxAnswerSize, query.Timeout, query.ID, transferID,
+				ChatResponse{Success: true, Message: "Message received", MessageID: data.MessageID})
+		}
+
 		// Try to decrypt message
 		decryptedContent := c.tryDecryptMessage(data.Content, data.From)
+		if strings.HasSuffix(decryptedContent, " (decrypted)") {
+			c.seen.add(data.From, data.MessageID) // only after it opened: a forged copy under a real id cannot block it
+		}
 
 		// Display received message
 		if data.From == publicKeyToHex(c.publicKey) {
@@ -878,8 +829,8 @@ func (c *ClientRelay) sealedMessage(targetPubKey, message string) (ChatMessage, 
 		log.Printf("%s Derived X25519 key for peer %s: %x", tag("crypto"), targetPubKey, targetX25519PubKey)
 	}
 
-	// Encrypt message using X25519 ECDH
-	nonce, ciphertext, err := encryptMessage(c.x25519PrivateKey, targetX25519PubKey, []byte(message))
+	// The chat body, as the app seals it: v3 (ephemeral key per message) under -enc v3, else v1. Notes to self too.
+	nonce, ciphertext, err := encryptMessageForwardSecret(c.x25519PrivateKey, targetX25519PubKey, []byte(message))
 	if err != nil {
 		return ChatMessage{}, fmt.Errorf("failed to encrypt message: %v", err)
 	}
@@ -1022,6 +973,7 @@ func (c *ClientRelay) GetMessageHistory(peerPubKey string) error {
 	fmt.Printf("%s Successfully fetched %d messages from history\n", tag("info"), len(storedMessages))
 
 	// Display messages with decryption
+	shown := map[string]bool{}
 	for _, storedMsg := range storedMessages {
 		_, err := hex.DecodeString(storedMsg.MessageID)
 		if err != nil {
@@ -1031,6 +983,11 @@ func (c *ClientRelay) GetMessageHistory(peerPubKey string) error {
 		messageContent, ok := c.historyContent(storedMsg)
 		if !ok {
 			continue
+		}
+		if k := storedMsg.From + "|" + storedMsg.MessageID; shown[k] {
+			messageContent += " " + duplicateLabel
+		} else {
+			shown[k] = true
 		}
 
 		// Display message
@@ -1048,6 +1005,11 @@ func (c *ClientRelay) GetMessageHistory(peerPubKey string) error {
 
 	return nil
 }
+
+const (
+	sentV3Label    = "(sent with -enc v3: only the recipient can open it)"
+	duplicateLabel = "(duplicate: the relay listed this message id twice)"
+)
 
 // historyContent returns what /history shows for one stored message (decrypted when it can be).
 // ok=false: the message is skipped (sender key not convertible to X25519), as before the refactor.
@@ -1111,6 +1073,8 @@ func (c *ClientRelay) historyContent(m StoredMessage) (content string, ok bool) 
 						if err == nil {
 							messageContent = string(plaintext)
 							fmt.Printf("%s Successfully decrypted history message: %s\n", tag("crypto"), messageContent)
+						} else if m.From == publicKeyToHex(c.publicKey) && m.To != m.From && isForwardSecretEnvelope(ciphertext) {
+							messageContent = sentV3Label // ours, v3: its ephemeral key was wiped when it was sent
 						} else {
 							fmt.Printf("%s Failed to decrypt history message: %v\n", tag("warn"), err)
 							fmt.Printf("%s Sender: %s, Nonce: %x, Ciphertext length: %d\n", tag("warn"), m.From, nonce, len(ciphertext))
@@ -1165,6 +1129,8 @@ func main() {
 	to := flag.String("to", "", "bot: talk only to this public key")
 	first := flag.String("first", "", "bot: send this first message to -to")
 	turns := flag.Int("turns", 0, "bot: exit after sending this many messages (0 = no limit)")
+	enc := flag.String("enc", map[bool]string{false: "v1", true: "v3"}[modernEncryption.Load()],
+		"record format for messages you send: v1 (every app build reads it) or v3 (ephemeral key per message; app builds with ton-whisper e0f6c87+ only). Default v3 when VIPER_MSG_V2=1. Reading: all formats")
 	flag.CommandLine.SetOutput(os.Stdout)
 	flag.Usage = func() {
 		fmt.Println("Usage: viper-cli [flags] [relay_public_key_hex]")
@@ -1185,6 +1151,12 @@ func main() {
 	if len(args) > 0 {
 		serverKey = args[0]
 	}
+	v3, err := parseEnc(*enc)
+	if err != nil {
+		fmt.Println(tag("warn") + " " + err.Error())
+		os.Exit(1)
+	}
+	modernEncryption.Store(v3)
 	if *first != "" && (*to == "" || *botFile == "") {
 		fmt.Println(tag("warn") + " -first needs -bot and -to")
 		os.Exit(1)

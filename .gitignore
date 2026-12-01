@@ -9,3 +9,6 @@ peers/*
 
 # release builds (make dist)
 dist/
+
+# replay seen-set (seen.go), per identity, written next to the key files
+seen_messages.json*
