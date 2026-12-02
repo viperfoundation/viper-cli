@@ -38,6 +38,22 @@ type p2pState struct {
 	// attempts: the one running punch per peer (p2p_punch.go)
 	attempts map[string]*pqAttempt
 	hold     map[string]bool // manually disconnected peers: their links are refused until the next connect
+	direct   map[string]bool // stored message ids delivered over a link (p2p_send.go)
+}
+
+func (p *p2pState) markDirect(storeID string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.direct == nil {
+		p.direct = map[string]bool{}
+	}
+	p.direct[storeID] = true
+}
+
+func (p *p2pState) isDirect(storeID string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.direct[storeID]
 }
 
 func normP2PKey(k string) (string, bool) {

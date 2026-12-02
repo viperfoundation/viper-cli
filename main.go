@@ -1020,6 +1020,10 @@ var bgSends sync.WaitGroup
 // sendChat sends text to peer as the chat message storeID (the TUI's stored id). A resend keeps the same
 // MessageID and only re-encrypts (fresh nonce), as the app does, so a copy the relay already took is a duplicate.
 func (c *ClientRelay) sendChat(peer, text, storeID string) error {
+	if c.trySendDirect(peer, text, storeID) { // a live link delivered it: the relay is not asked (p2p_send.go)
+		c.p2p.markDirect(storeID)
+		return nil
+	}
 	msg, err := c.sealedMessage(peer, text)
 	if err != nil {
 		return err
@@ -1074,6 +1078,9 @@ func chatTail(msgs []storedMsg, peer string) (prev, prevPrev []byte) {
 
 // checkDelivered asks the relay whether the recipient has storeID; a failed check is transient (the TUI polls again).
 func (c *ClientRelay) checkDelivered(storeID string) (bool, error) {
+	if c.p2p.isDirect(storeID) { // delivered over a link: nothing to ask the relay (p2p_send.go)
+		return true, nil
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	var resp DeliveryCheckResponse
