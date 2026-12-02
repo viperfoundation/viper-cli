@@ -99,7 +99,7 @@ func (c *ClientRelay) attachPunchedPeer(conn *quicgo.Conn, inbound bool) {
 	}
 	fmt.Printf("%s direct link %s %s\n", tag("p2p"), dir, peerHex)
 	go func() {
-		<-conn.Context().Done()
+		c.serveAcceptedStreams(peerHex, conn) // returns when the link ends
 		c.p2p.mu.Lock()
 		if c.p2p.peers[peerHex] == peer {
 			delete(c.p2p.peers, peerHex)
