@@ -68,10 +68,7 @@ func (c *ClientRelay) attachPunchedPeer(conn *quicgo.Conn, inbound bool) {
 		_ = conn.CloseWithError(1, "not allowed")
 		return
 	}
-	c.p2p.mu.Lock()
-	held := c.p2p.hold[peerHex]
-	c.p2p.mu.Unlock()
-	if held {
+	if c.p2p.held(peerHex) {
 		_ = conn.CloseWithError(1, "disconnected")
 		return
 	}

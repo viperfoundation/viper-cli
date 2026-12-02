@@ -146,6 +146,13 @@ func (p *p2pState) forget(k string) {
 	}
 }
 
+// held reports whether k was disconnected by hand and not yet reconnected.
+func (p *p2pState) held(k string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.hold[strings.ToLower(k)]
+}
+
 // unhold lifts a manual disconnect: the next connect is the person's own.
 func (p *p2pState) unhold(k string) {
 	p.mu.Lock()
@@ -315,7 +322,7 @@ func (c *ClientRelay) handleP2P(transferID []byte, query *rldp.Query) error {
 	switch d := query.Data.(type) {
 	case P2PConnectOffer:
 		from := strings.ToLower(d.FromPubKey)
-		ok := c.p2p.allowed(from)
+		ok := c.p2p.allowed(from) && !c.p2p.held(from) // a held peer is declined before any packet (review 1)
 		log.Printf("%s offer from %s endpoint %s candidates %s -> ack %v", tag("p2p"), from, d.Endpoint, d.Candidates, ok)
 		if ok {
 			c.p2p.mark(from, true)
