@@ -108,3 +108,15 @@ func TestSetReaction(t *testing.T) {
 		t.Fatalf("empty reactions written: %s", b)
 	}
 }
+
+// The live path hands the relay's message id (hex) to onMessage, so the TUI can store it.
+func TestDeliverChatPassesWireID(t *testing.T) {
+	c := newParty(t).client()
+	id := bytes.Repeat([]byte{4}, 32)
+	var gotFrom, gotID, gotText string
+	c.onMessage = func(from, mid, text string) { gotFrom, gotID, gotText = from, mid, text }
+	swapStdout(t, func() { c.deliverChat("ab", id, "ENC|x|y", "hello (decrypted)") })
+	if gotFrom != "ab" || gotID != hex.EncodeToString(id) || gotText != "hello" {
+		t.Fatalf("onMessage got %q %q %q", gotFrom, gotID, gotText)
+	}
+}

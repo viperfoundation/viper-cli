@@ -51,6 +51,7 @@ const (
 // Messages into the model.
 type incomingMsg struct {
 	from, text string
+	id         string // the relay message id hex; "" when the wire gave none
 	at         time.Time
 }
 type sentMsg struct {
@@ -465,11 +466,21 @@ func (m *tuiModel) receive(in incomingMsg) bool {
 		}
 		return false
 	}
+	if in.id != "" { // a duplicate of a message already shown (same peer, same wire id) is dropped
+		for _, s := range m.st.Messages {
+			if !s.Mine && s.Peer == in.from && s.ID == in.id {
+				return false
+			}
+		}
+	}
 	cur := m.current()
 	added := m.st.addIncoming(in.from)
 	m.seq++
-	m.st.Messages = append(m.st.Messages, storedMsg{ID: fmt.Sprintf("in-%d-%d", in.at.UnixNano(), m.seq),
-		Peer: in.from, Text: in.text, At: in.at.Unix()})
+	id := in.id // the wire id, so reactions can name it; in-<ns>-<seq> only when the wire gave none
+	if id == "" {
+		id = fmt.Sprintf("in-%d-%d", in.at.UnixNano(), m.seq)
+	}
+	m.st.Messages = append(m.st.Messages, storedMsg{ID: id, Peer: in.from, Text: in.text, At: in.at.Unix()})
 	if in.from != cur || m.ov != ovNone {
 		m.st.Unread[in.from]++
 	}
@@ -1116,7 +1127,7 @@ func runTUI(serverKey, addr string, temp bool, net string, cfg walletConfig, p2p
 		m.flash = loadErr.Error()
 	}
 	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithOutput(tty))
-	client.onMessage = func(from, text string) { p.Send(incomingMsg{from: from, text: text, at: time.Now()}) }
+	client.onMessage = func(from, id, text string) { p.Send(incomingMsg{from: from, id: id, text: text, at: time.Now()}) }
 	client.onControl = func(from, text string) { p.Send(incomingMsg{from: from, text: text, at: time.Now()}) }
 	client.onPresence = func(key string, online bool) { p.Send(presenceMsg{key: key, online: online}) }
 	client.onReaction = func(from, id, emoji string) { p.Send(reactionMsg{id: id, from: from, emoji: emoji}) } // tui_react.go

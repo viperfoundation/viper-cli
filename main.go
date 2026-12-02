@@ -270,8 +270,8 @@ type ClientRelay struct {
 	// Relay address in use; fixedAddr = given with -addr, so reconnects never ask the DHT.
 	serverAddr string
 	fixedAddr  bool
-	// onMessage, if set, gets every incoming message from a peer that decrypted (bot mode).
-	onMessage func(from, text string)
+	// onMessage, if set, gets every incoming message from a peer that decrypted (bot mode); id = relay message id hex.
+	onMessage func(from, messageIDHex, text string)
 	// onControl, if set, gets app control text (READ_UP_TO:<ms>) from a peer; it is never printed.
 	onControl func(from, text string)
 	// onPresence, if set, gets every pushed presence.update (TUI online dots).
@@ -490,7 +490,7 @@ func NewClientRelay(serverKey string, useTemp bool) (*ClientRelay, error) {
 
 // Output method to send messages with mutex synchronization
 // deliverChat shows one decrypted incoming message; app control text is routed to onControl and never printed.
-func (c *ClientRelay) deliverChat(from, content, decrypted string) {
+func (c *ClientRelay) deliverChat(from string, messageID []byte, content, decrypted string) {
 	text, ok := strings.CutSuffix(decrypted, " (decrypted)")
 	if controlPrefix(text) != "" {
 		if c.onControl != nil {
@@ -503,7 +503,7 @@ func (c *ClientRelay) deliverChat(from, content, decrypted string) {
 	} else {
 		c.Output(fmt.Sprintf("\n%s Message from %s: %s\n", tag("msg"), from, decrypted))
 		if ok && c.onMessage != nil && strings.HasPrefix(stripAppPrefix(content), "ENC|") {
-			c.onMessage(from, text)
+			c.onMessage(from, hex.EncodeToString(messageID), text) // the wire id: the TUI keeps it (reactions need it)
 		}
 	}
 }
@@ -810,7 +810,7 @@ func (c *ClientRelay) handleQuery(transferID []byte, query *rldp.Query) error {
 		if data.From != publicKeyToHex(c.publicKey) {
 			c.setLastPeer(data.From)
 		}
-		c.deliverChat(data.From, data.Content, decryptedContent)
+		c.deliverChat(data.From, data.MessageID, data.Content, decryptedContent)
 
 		// Send acknowledgment
 		response := ChatResponse{

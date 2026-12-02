@@ -129,3 +129,56 @@ func TestReactLineWidth(t *testing.T) {
 		t.Fatalf("line %q", line)
 	}
 }
+
+// An incoming message keeps the relay's message id (hex, as my sent ones); Ctrl+R reacts with that id.
+func TestIncomingStoredWithWireID(t *testing.T) {
+	m := testTUI(t)
+	peer := peerKey(t)
+	x, _ := m.Update(incomingMsg{from: peer, id: reactTestID, text: "yo", at: m.now()})
+	m = x.(tuiModel)
+	if got := m.st.Messages[len(m.st.Messages)-1].ID; got != reactTestID {
+		t.Fatalf("stored id %q, want the wire id %q", got, reactTestID)
+	}
+}
+
+func TestCtrlRReactsWithIncomingWireID(t *testing.T) {
+	m := testTUI(t)
+	peer := peerKey(t)
+	x, _ := m.Update(incomingMsg{from: peer, id: reactTestID, text: "yo", at: m.now()})
+	m = x.(tuiModel)
+	m.sel = indexOf(m.rows(), peer)
+	m.focusTo(focusInput)
+	var gotPeer, gotID, gotEmoji string
+	m.react = func(p, id, e string) error { gotPeer, gotID, gotEmoji = p, id, e; return nil }
+	m, cmd := press(m, tea.KeyMsg{Type: tea.KeyCtrlR}, tea.KeyMsg{Type: tea.KeyEnter}) // 👍
+	if cmd == nil {
+		t.Fatal("no send for the incoming message")
+	}
+	m.Update(cmd())
+	if gotPeer != peer || gotID != reactTestID || gotEmoji != "👍" {
+		t.Fatalf("sent %q %q %q", gotPeer, gotID, gotEmoji)
+	}
+}
+
+// A duplicate incoming (same wire id from the same peer) is shown once.
+func TestDuplicateIncomingShownOnce(t *testing.T) {
+	m := testTUI(t)
+	peer := peerKey(t)
+	for i := 0; i < 2; i++ {
+		x, _ := m.Update(incomingMsg{from: peer, id: reactTestID, text: "once", at: m.now()})
+		m = x.(tuiModel)
+	}
+	if n := len(m.st.chat(peer)); n != 1 {
+		t.Fatalf("stored %d copies, want 1", n)
+	}
+}
+
+// Without a wire id (no id given) the store falls back to a local in-<ns>-<seq> id.
+func TestIncomingFallbackIDWithoutWireID(t *testing.T) {
+	m := testTUI(t)
+	x, _ := m.Update(incomingMsg{from: peerKey(t), text: "no id", at: m.now()})
+	m = x.(tuiModel)
+	if got := m.st.Messages[len(m.st.Messages)-1].ID; !strings.HasPrefix(got, "in-") {
+		t.Fatalf("fallback id %q", got)
+	}
+}
