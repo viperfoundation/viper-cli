@@ -37,6 +37,7 @@ type p2pState struct {
 	peers map[string]*punchedPeer // live punched links by peer key (p2p_link.go)
 	// attempts: the one running punch per peer (p2p_punch.go)
 	attempts map[string]*pqAttempt
+	hold     map[string]bool // manually disconnected peers: their links are refused until the next connect
 }
 
 func normP2PKey(k string) (string, bool) {
@@ -96,13 +97,15 @@ func (p *p2pState) forget(k string) {
 	delete(p.offer, k)
 }
 
-// status: "offer accepted", "requested" or "" (not connected; still allowed).
+// status: "direct", "offer accepted", "requested" or "" (not connected; still allowed).
 func (p *p2pState) status(k string) string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	switch {
 	case !p.allow[k]:
 		return ""
+	case p.peers[k].alive(): // a live punched link (the chat subtitle, tui.go chatView)
+		return "direct"
 	case p.offer[k]:
 		return "offer accepted"
 	case p.asked[k]:

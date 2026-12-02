@@ -68,6 +68,13 @@ func (c *ClientRelay) attachPunchedPeer(conn *quicgo.Conn, inbound bool) {
 		_ = conn.CloseWithError(1, "not allowed")
 		return
 	}
+	c.p2p.mu.Lock()
+	held := c.p2p.hold[peerHex]
+	c.p2p.mu.Unlock()
+	if held {
+		_ = conn.CloseWithError(1, "disconnected")
+		return
+	}
 	// The smaller key's dial is the one both sides keep; a same-side newer dial wins over its older one.
 	preferOutbound := publicKeyToHex(c.publicKey) < peerHex
 	peer := &punchedPeer{conn: conn, peerHex: peerHex, inbound: inbound, preferred: (!inbound) == preferOutbound}
@@ -119,5 +126,22 @@ func (c *ClientRelay) closePunched() {
 	}
 	if pc != nil {
 		_ = pc.Close()
+	}
+}
+
+// disconnectPunched is a manual disconnect: the link closes and the peer is held off until the next connect (app
+// p2p_disconnect.go). Used by /p2p on a linked peer.
+func (c *ClientRelay) disconnectPunched(peerHex string) {
+	peerHex = strings.ToLower(peerHex)
+	c.p2p.mu.Lock()
+	p := c.p2p.peers[peerHex]
+	delete(c.p2p.peers, peerHex)
+	if c.p2p.hold == nil {
+		c.p2p.hold = map[string]bool{}
+	}
+	c.p2p.hold[peerHex] = true
+	c.p2p.mu.Unlock()
+	if p != nil {
+		p.close()
 	}
 }
