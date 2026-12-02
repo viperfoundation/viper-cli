@@ -276,6 +276,8 @@ type ClientRelay struct {
 	onControl func(from, text string)
 	// onPresence, if set, gets every pushed presence.update (TUI online dots).
 	onPresence func(key string, online bool)
+	// onReaction, if set, gets every incoming chat.reaction (from, message id hex, emoji); reaction.go.
+	onReaction func(from, messageIDHex, emoji string)
 	// seen: (sender, message id) of every message already shown, so a replayed delivery is dropped (seen.go).
 	seen *seenSet
 	// lastPeer: the last peer this session wrote to or received from (/wallet send default recipient).
@@ -536,6 +538,7 @@ func registerTLTypes() {
 	tl.Register(SearchUsersResponse{}, "chat.search_users_response success:bool users:string message_id:int256 = chat.SearchUsersResponse")
 	tl.Register(DeliveryCheckRequest{}, "chat.delivery_check_request message_id:int256 = chat.DeliveryCheckRequest")
 	tl.Register(DeliveryCheckResponse{}, "chat.delivery_check_response success:bool message_id:int256 = chat.DeliveryCheckResponse")
+	tl.Register(ChatMessageReaction{}, "chat.reaction from:string to:string message_id:int256 emoji:string = chat.Reaction") // reaction.go
 	registerP2PTL()
 	tl.Register(MessageHistorySizeResponse{}, "chat.message_history_size_response success:bool message_count:int total_size:int message_id:int256 = chat.MessageHistorySizeResponse")
 }
@@ -832,6 +835,8 @@ func (c *ClientRelay) handleQuery(transferID []byte, query *rldp.Query) error {
 		return rl.SendAnswer(context.Background(), query.MaxAnswerSize, query.Timeout, query.ID, transferID,
 			PresenceUpdateAck{Success: true, QueryID: data.QueryID})
 
+	case ChatMessageReaction:
+		return c.handleReaction(rl, transferID, query, data)
 	case P2PConnectOffer, P2PRestartRequest:
 		return c.handleP2P(transferID, query)
 
