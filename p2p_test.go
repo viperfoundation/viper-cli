@@ -258,9 +258,6 @@ func TestP2PCommandSignalling(t *testing.T) {
 			if !strings.Contains(out, tc.want) || !c.p2p.allowed(peer.hex()) {
 				t.Fatalf("screen %q, allowed=%v", out, c.p2p.allowed(peer.hex()))
 			}
-			if tc.ans.Success && !strings.Contains(out, "not implemented yet") {
-				t.Fatalf("no phase-1 notice: %q", out)
-			}
 		})
 	}
 	// bad input sends nothing

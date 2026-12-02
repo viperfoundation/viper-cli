@@ -39,6 +39,34 @@ type p2pState struct {
 	attempts map[string]*pqAttempt
 	hold     map[string]bool // manually disconnected peers: their links are refused until the next connect
 	direct   map[string]bool // stored message ids delivered over a link (p2p_send.go)
+	reflex   string          // our last reflexive endpoint (candidates for the reverse rendezvous)
+	lastRev  map[string]time.Time
+}
+
+func (p *p2pState) setReflex(s string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.reflex = s
+}
+
+func (p *p2pState) reflexiveAddr() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.reflex
+}
+
+// reverseDue reports whether a reverse rendezvous to peer may run now, and books it if so (p2p_signal.go).
+func (p *p2pState) reverseDue(peer string, now time.Time, cooldown time.Duration) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if last, ok := p.lastRev[peer]; ok && now.Sub(last) < cooldown {
+		return false
+	}
+	if p.lastRev == nil {
+		p.lastRev = map[string]time.Time{}
+	}
+	p.lastRev[peer] = now
+	return true
 }
 
 func (p *p2pState) markDirect(storeID string) {
@@ -217,6 +245,7 @@ func (c *ClientRelay) p2pConnect(key string) (*P2PConnectAnswer, error) {
 	if reflexive == "" {
 		fmt.Printf("%s reflexive endpoint: no answer from the relay; sending local candidates only\n", tag("warn"))
 	}
+	c.p2p.setReflex(reflexive)
 	port := pc.LocalAddr().(*net.UDPAddr).Port
 	qid := make([]byte, 32)
 	rand.Read(qid)
@@ -256,7 +285,9 @@ func runP2P(s *session, line string) {
 		return
 	}
 	fmt.Fprintf(s.w(), "%s %s endpoint %s\n", tag("p2p"), key, ans.Endpoint)
-	fmt.Fprintln(s.w(), tag("info")+" the direct link itself is not implemented yet (phase 1: signalling only); messages still go through the relay")
+	if ans.Endpoint != "" {
+		s.c.connectPunched(key, []string{ans.Endpoint}) // the peer's own candidates arrive by its reverse rendezvous
+	}
 }
 
 // handleP2P answers the relay-delivered offers and restart requests (fail-closed).
@@ -270,6 +301,11 @@ func (c *ClientRelay) handleP2P(transferID []byte, query *rldp.Query) error {
 		if ok {
 			c.p2p.mark(from, true)
 			c.Output(fmt.Sprintf("\n%s offer from %s (endpoint %s, candidates %s)\n", tag("p2p"), from, d.Endpoint, d.Candidates))
+			// a live link is kept, never replaced by an offer (only a dead one is punched again)
+			if c.punchedPeer(from) == nil {
+				c.connectPunched(from, append([]string{d.Endpoint}, splitCandidates(d.Candidates)...))
+				go c.reverseRendezvous(from)
+			}
 		} else {
 			c.Output(fmt.Sprintf("\n%s declined offer from %s: not on the allowlist (/p2p <key> or -p2p-allow)\n", tag("p2p"), from))
 		}
