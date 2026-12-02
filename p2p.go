@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	quicgo "github.com/xssnick/quic-go-ton"
 	"github.com/xssnick/tonutils-go/adnl/rldp"
 	"github.com/xssnick/tonutils-go/tl"
 )
@@ -31,6 +32,11 @@ type p2pState struct {
 	asked map[string]bool // we sent this peer a request that was answered with success
 	offer map[string]bool // this peer's offer was accepted
 	conn  *probeConn      // the punched socket (p2p_punch.go), opened by the first /p2p
+	tr    *quicgo.Transport
+	lis   *quicgo.Listener
+	peers map[string]*punchedPeer // live punched links by peer key (p2p_link.go)
+	// attempts: the one running punch per peer (p2p_punch.go)
+	attempts map[string]*pqAttempt
 }
 
 func normP2PKey(k string) (string, bool) {
@@ -127,8 +133,8 @@ func p2pLocalIPs() []string {
 	return out
 }
 
-// p2pCandidates is the list we send: pq=<reflexive>, pq=<lan>:<port> per LAN address, then the plain
-// reflexive and plain LAN endpoints as the app also lists them (holepunch.go:1314-1350). Empty reflexive = omitted.
+// p2pCandidates is the list we send: pq=<reflexive>, then pq=<lan:port> per LAN address. Empty reflexive = omitted.
+// Only pq= entries: a plain entry names the app's ADNL socket, and ours is the punched one (app p2p_punched_quic.go:880-884).
 func p2pCandidates(reflexive string, lanIPs []string, port int) []string {
 	var out []string
 	if reflexive != "" {
@@ -136,12 +142,6 @@ func p2pCandidates(reflexive string, lanIPs []string, port int) []string {
 	}
 	for _, ip := range lanIPs {
 		out = append(out, p2pCandidatePrefix+net.JoinHostPort(ip, strconv.Itoa(port)))
-	}
-	if reflexive != "" {
-		out = append(out, reflexive)
-	}
-	for _, ip := range lanIPs {
-		out = append(out, net.JoinHostPort(ip, strconv.Itoa(port)))
 	}
 	return out
 }
@@ -167,7 +167,15 @@ func (c *ClientRelay) probeSocket() (*probeConn, error) {
 		if err != nil {
 			return nil, err
 		}
-		c.p2p.conn = newProbeConn(pc, c.publicKey)
+		probe := newProbeConn(pc, c.publicKey)
+		tr := &quicgo.Transport{Conn: probe}
+		lis, err := tr.Listen(punchedQUICServerTLS(c.privateKey), punchedQUICConfig())
+		if err != nil {
+			probe.Close()
+			return nil, err
+		}
+		c.p2p.conn, c.p2p.tr, c.p2p.lis = probe, tr, lis
+		go c.acceptPunched(lis)
 	}
 	return c.p2p.conn, nil
 }

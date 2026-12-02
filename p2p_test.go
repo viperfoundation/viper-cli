@@ -137,7 +137,7 @@ func TestReflexQueryRejectsOtherSourceAndGarbage(t *testing.T) {
 
 func TestP2PCandidates(t *testing.T) {
 	got := p2pCandidates("1.2.3.4:5000", []string{"192.168.1.7"}, 6000)
-	want := []string{"pq=1.2.3.4:5000", "pq=192.168.1.7:6000", "1.2.3.4:5000", "192.168.1.7:6000"}
+	want := []string{"pq=1.2.3.4:5000", "pq=192.168.1.7:6000"} // pq= only: a plain entry would point at the probe socket
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %v", got)
 	}
