@@ -249,3 +249,63 @@ func TestShownOnceUnderConcurrentPaths(t *testing.T) {
 		}
 	}
 }
+
+// Review 5: hostile inbound frames through the real stream path (servePunchedStream): each is refused or unanswered,
+// and nothing is shown.
+func TestHostileInboundFramesRejected(t *testing.T) {
+	a, b, _, cb, shown := linkedPair(t)
+	third := newParty(t)
+	pb := cb.punchedPeer(a.hex())
+	valid, err := tl.Serialize(ChatMessage{From: b.hex(), To: a.hex(), Content: encFor(t, b, a, "hostile"), Timestamp: 1, MessageID: make([]byte, 32)}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trailing := append(append([]byte(nil), mustBoxed(t, idQuicQuery, valid)...), 0, 0, 0, 0)
+	wrongKey, err := tl.Serialize(ChatMessage{From: b.hex(), To: a.hex(), Content: encFor(t, b, third, "wrong key"), Timestamp: 1, MessageID: make([]byte, 32)}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name   string
+		raw    []byte
+		accept bool // the control: the same path must accept a well-formed message, or the table proves nothing
+	}{
+		{"control: well-formed", mustBoxed(t, idQuicQuery, valid), true},
+		{"trailing bytes", trailing, false},
+		{"3-byte frame", []byte{1, 2, 3}, false},
+		{"garbage TL", mustBoxed(t, idQuicQuery, []byte{0xde, 0xad, 0xbe, 0xef, 0x01, 0x02, 0x03, 0x04}), false},
+		{"over 4 MiB", make([]byte, 4<<20+16), false},
+		{"ENC to the wrong key", mustBoxed(t, idQuicQuery, wrongKey), false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			st, err := pb.conn.OpenStreamSync(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			st.Write(tc.raw) // errors are the server's refusal (stream reset): not a failure here
+			st.Close()
+			st.SetReadDeadline(time.Now().Add(3 * time.Second))
+			ans, body, err := readPunchedBoxed(st, 0)
+			acked := err == nil && ans == idQuicAnswer && chatResponse(t, body).Success
+			if acked != tc.accept {
+				t.Fatalf("accepted=%v, want %v", acked, tc.accept)
+			}
+		})
+	}
+	if got := shown(); len(got) != 1 || got[0] != "hostile" { // exactly the control, once
+		t.Fatalf("shown %q, want only the control message", got)
+	}
+}
+
+// mustBoxed is marshalPunchedBoxed for test payloads.
+func mustBoxed(t *testing.T, id uint32, payload []byte) []byte {
+	t.Helper()
+	b, err := marshalPunchedBoxed(id, payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
