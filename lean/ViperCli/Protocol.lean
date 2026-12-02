@@ -10,14 +10,21 @@ and through Go (`TestCrossCheckLean`) and compares the outputs.
 ## Outside the model (assumed or not covered — read before trusting a theorem)
 - Cryptographic assumptions: X25519 is a sound Diffie–Hellman (ECDH(a, B) = ECDH(b, A), infeasible without a or b);
   AES-256-GCM is a secure AEAD; SHA-256 of the shared secret is a usable key. The model takes all of this as given.
-- Nonce reuse: the key for a pair is STATIC (SHA-256(X25519(mine, theirs)), main.go `encryptMessage`), so every message
-  between the two, in both directions, forever, uses one AES-GCM key with random 96-bit nonces. A repeated nonce breaks
-  GCM (keystream + auth key leak); the birthday bound (~2^32 messages per pair) is not modelled.
-- No forward secrecy: a leaked Ed25519 seed decrypts all past and future traffic of that identity (no ephemeral keys,
-  no ratchet). Not modelled.
-- No associated data: the AEAD binds nothing but the payload — not sender, recipient, direction, time or message id
-  (main.go: `aesgcm.Seal(nil, nonce, plaintext, nil)`). The model is faithful to that; the theorems `reflection`,
-  `replay_opens`, `ts_not_authenticated` state the consequences.
+- Record formats (record.go, ported from the app). `sealFor` is v1, the default send format: one static key per
+  unordered pair, no AAD. `sealFS` is v3 (`-enc v3`, chat bodies only) at the level this model can state it: who can
+  open it (only the recipient; the sender's key cannot, so it does not reflect). v2 is not modelled: the CLI never
+  sends it (the app uses it for reactions/contact names, which the CLI does not have); it opens like v1 for both sides
+  (decryptMessageV2 tries the send key too), so it reflects — Go `TestRecordCompat` checks that byte-level fact.
+  Key schedules (HKDF, per-message record keys, ephemeral keys), the byte formats and app compatibility are Go-only:
+  `TestRecordGoldenVectors`, `TestRecordCompat`, `TestRecordMarkerCollisionFallsThrough`.
+- Nonce reuse: v1 uses ONE AES-GCM key per pair, both directions, forever, with random 96-bit nonces; the birthday
+  bound (~2^32 messages per pair) is not modelled. v2/v3 derive a fresh key per message from a 24-byte salt.
+- Forward secrecy: v1 has none. v3 has the sender half only (a leaked sender key no longer opens what it sent);
+  a leaked RECIPIENT key still opens everything sent to it. Neither is modelled beyond `sender_cannot_reopen_v3`.
+- No associated data over the header: no format binds sender, recipient, time or message id into the AEAD (v2/v3
+  bind a constant domain tag only). `ts_not_authenticated` holds for every format.
+- Replay: the seen-set (`inbox`, Go `seen.go`) is modelled without its bounds; the time window and the size cap
+  (a replay older than 30 days or pushed out by 5000 newer ids opens again) are not.
 - Side channels, key storage on disk beyond the 0600 mode, the relay's own logic, TL framing: not modelled.
 
 Go tests outside the model (proofmap reads this list; each line says why no theorem covers it):
@@ -70,6 +77,38 @@ Go tests outside the model (proofmap reads this list; each line says why no theo
 - `TestTUIPresenceSubscribe` — when the TUI subscribes to presence; the relay's presence logic is not modelled.
 - `TestTUIViewFitsTerminal` — screen geometry.
 - `TestTUIOpenChatShowsStoredMessages` — the local chat file shown after a restart: local storage, not modelled.
+- `TestRecordGoldenVectors` — byte formats and key schedules: CLI and app seal byte-identical boxes (pinned vectors).
+- `TestRecordMarkerCollisionFallsThrough` — a v1 box starting with a marker byte still opens: byte format.
+- `TestEncFlag` — command-line input check (-enc v1|v3).
+- `TestHistoryLabelsDuplicates` — screen label for a relay list with the same id twice; the relay's selection.
+- `TestHP01Codec` — command handling / user interface, not modelled.
+- `TestHandleQueryOffer` — P2P signalling: not modelled.
+- `TestHandleQueryRestartDeclined` — command handling / user interface, not modelled.
+- `TestLastPeerTracksSendAndReceive` — command handling / user interface, not modelled.
+- `TestLoadWalletConfig` — TON wallet command: a separate chain, not the relay protocol.
+- `TestP2PAllowlist` — P2P signalling: not modelled.
+- `TestP2PCandidates` — P2P signalling: not modelled.
+- `TestP2PCommandSignalling` — P2P signalling: not modelled.
+- `TestP2PSchemasEqualApp` — P2P signalling: not modelled.
+- `TestParseWalletArgs` — TON wallet command: a separate chain, not the relay protocol.
+- `TestReflexQuery` — command handling / user interface, not modelled.
+- `TestReflexQueryRejectsOtherSourceAndGarbage` — command handling / user interface, not modelled.
+- `TestRegistryListsEveryCommand` — command handling / user interface, not modelled.
+- `TestStoreLoadsOldFormat` — TUI screen / local chat file: user interface and local storage, not modelled.
+- `TestTUIP2PWithoutKeyUsesChatPeer` — TUI screen / local chat file: user interface and local storage, not modelled.
+- `TestTUIPaletteFilters` — TUI screen / local chat file: user interface and local storage, not modelled.
+- `TestTUIProfileShowsWalletAddress` — TUI screen / local chat file: user interface and local storage, not modelled.
+- `TestTUIRenderWalletAndPalette` — TUI screen / local chat file: user interface and local storage, not modelled.
+- `TestTUIWalletActivateAndInlineError` — TUI screen / local chat file: user interface and local storage, not modelled.
+- `TestTUIWalletSendInChatNeverReachesRelay` — TUI screen / local chat file: user interface and local storage, not modelled.
+- `TestTUIWalletSendInSavedMessagesNeedsKey` — TUI screen / local chat file: user interface and local storage, not modelled.
+- `TestTUIWalletWindowNeedsConfirm` — TUI screen / local chat file: user interface and local storage, not modelled.
+- `TestUnknownCommandUnchanged` — command handling / user interface, not modelled.
+- `TestWalletActivate` — TON wallet command: a separate chain, not the relay protocol.
+- `TestWalletAddressMatchesTonutilsAndPin` — TON wallet command: a separate chain, not the relay protocol.
+- `TestWalletSendIsInternalAndUsesLastPeer` — TON wallet command: a separate chain, not the relay protocol.
+- `TestWalletSendRefusedSendsNothing` — TON wallet command: a separate chain, not the relay protocol.
+- `TestWalletShowsAddressAndBalance` — TON wallet command: a separate chain, not the relay protocol.
 
 Standalone file on purpose: the cs-warrior plugin `crypto-protocol` compiles it alone with `lean`.
 -/
@@ -119,12 +158,20 @@ structure Sealed where
   b : Identity
   plain : String
   intact : Bool
+  /-- v3: sealed with an ephemeral key to `b`; only `b`, opening it as from `a`, can derive the key. -/
+  fs : Bool
 
-def sealFor (sender recipient : Identity) (m : String) : Sealed := ⟨sender, recipient, m, true⟩
+/-- v1, the default send format. -/
+def sealFor (sender recipient : Identity) (m : String) : Sealed := ⟨sender, recipient, m, true, false⟩
 
-/-- `me` opens with its own private key and the peer's public key (Go: `decryptMessage(myPriv, peerPub, …)`). -/
+/-- v3 (`-enc v3`, Go `encryptMessageV3`). -/
+def sealFS (sender recipient : Identity) (m : String) : Sealed := ⟨sender, recipient, m, true, true⟩
+
+/-- `me` opens with its own private key and the peer's public key (Go: `decryptMessage(myPriv, peerPub, …)`).
+v1: any key of the unordered pair. v3: DH2 needs the recipient's private key and the HKDF info is ordered
+sender|recipient, so only (me, peer) = (recipient, sender) opens it. -/
 def decrypt (me peer : Identity) (c : Sealed) : Option String :=
-  if samePair me peer c.a c.b && c.intact then some c.plain else none
+  if (if c.fs then me == c.b && peer == c.a else samePair me peer c.a c.b) && c.intact then some c.plain else none
 
 /-- Someone on the path changes ciphertext bytes; the tag no longer matches. -/
 def tamper (c : Sealed) : Sealed := { c with intact := false }
@@ -161,6 +208,19 @@ theorem decrypt_names_pair (me peer s r : Identity) (m m' : String) (h : decrypt
 /-- Go: `TestEncryptDecrypt/tampered_ciphertext`, `TestEncryptDecrypt/tampered_tag`, `TestEncryptDecrypt/tampered_nonce`, `TestTryDecryptMessage/tampered`, `TestHistoryContent/tampered_stays_sealed`. -/
 theorem tamper_rejected (me peer s r : Identity) (m : String) : decrypt me peer (tamper (sealFor s r m)) = none := by
   simp [decrypt, sealFor, tamper]
+
+/-- Go: `TestEncryptDecryptV3/recipient_opens`, `TestRecordCompat/v3/cli_seals,_app_opens`, `TestRecordCompat/v3/app_seals,_cli_opens`. -/
+theorem recipient_decrypts_v3 (s r : Identity) (m : String) : decrypt r s (sealFS s r m) = some m := by
+  simp [decrypt, sealFS]
+
+/-- v3 is not reopenable by its sender (the ephemeral key is wiped): the sender half of forward secrecy.
+Go: `TestEncryptDecryptV3/sender_cannot_reopen`. -/
+theorem sender_cannot_reopen_v3 (s r : Identity) (m : String) (h : s ≠ r) : decrypt s r (sealFS s r m) = none := by
+  simp [decrypt, sealFS, h]
+
+/-- A note to self stays reopenable under v3 (sender = recipient). Go: `TestEncryptDecryptV3/note_to_self`. -/
+theorem note_to_self_v3 (s : Identity) (m : String) : decrypt s s (sealFS s s m) = some m := by
+  simp [decrypt, sealFS]
 
 /-! ## What the relay sees (Go: `ChatMessage` on the wire) -/
 
@@ -223,21 +283,48 @@ theorem receive_honest (s r : Identity) (m : String) (ts : Nat) : receive r (sen
 /-- ATTACK (does not follow: "a message that opens as from B was written by B"). The relay takes MY message to B,
 swaps From/To and delivers it back to me: it opens, shown as a message FROM B with my own words. Cause: one key per
 unordered pair and no direction in the AEAD (no AAD, no per-direction keys).
-Go: `TestVulnReflection` (expected-vuln: passes while the weakness exists). -/
+v3 sending fixes it (`reflection_rejected_v3`); v1 does not (`reflection`). -/
 def reflect (w : Wire) : Wire := { w with src := w.dst, dst := w.src }
 
-/-- Go: `TestVulnReflection` (expected-vuln). -/
+/-- Still true for v1, the default send format. Go: `TestReflection/v1_still_opens`. -/
 theorem reflection (me b : Identity) (m : String) (ts : Nat) : receive me (reflect (send me b m ts)) = some (b, m) := by
   simp [receive, reflect, send, decrypt, sealFor, samePair]
 
-/-- ATTACK: replay. The same wire message delivered again opens again — the client keeps no seen-set of message ids
-or nonces. Go: `TestVulnReplay`. -/
+/-- The same attack on a v3 message: rejected. Go: `TestReflection/v3_rejected`. -/
+theorem reflection_rejected_v3 (me b : Identity) (m : String) (ts : Nat) (h : me ≠ b) :
+    receive me (reflect ⟨me, b, ts, sealFS me b m⟩) = none := by
+  simp [receive, reflect, decrypt, sealFS, h]
+
+/-- The record layer alone still opens a replayed copy: no format carries a per-message freshness check.
+Go: `TestReplay/record_layer_still_opens`. -/
 theorem replay_opens (s r : Identity) (m : String) (ts : Nat) :
     [send s r m ts, send s r m ts].map (receive r) = [some (s, m), some (s, m)] := by
   simp [receive_honest]
 
+/-- What the client shows for a sequence of deliveries `(message id, wire)` (Go: `handleQuery` + `seenSet`):
+a (sender, id) already shown is dropped; an id is recorded only after its message opened. -/
+def inbox (me : Identity) : List (Identity × Nat) → List (Nat × Wire) → List (Identity × String)
+  | _, [] => []
+  | seen, (id, w) :: rest =>
+    if (w.src, id) ∈ seen then inbox me seen rest
+    else match receive me w with
+      | some x => x :: inbox me ((w.src, id) :: seen) rest
+      | none => inbox me seen rest
+
+/-- Replay rejected: the same delivery twice is shown once. Go: `TestReplay/shown_once`, `TestSeenSet/replay_after_restart`. -/
+theorem replay_rejected (s r : Identity) (m : String) (ts id : Nat) :
+    inbox r [] [(id, send s r m ts), (id, send s r m ts)] = [(s, m)] := by
+  simp [inbox, receive_honest]
+
+/-- A copy that does not open, sent first under the real (sender, id), does not block the real message
+(the relay knows every id). Go: `TestReplay/forged_copy_does_not_block`. -/
+theorem forged_copy_does_not_block (s r : Identity) (m : String) (ts id : Nat) :
+    inbox r [] [(id, { send s r m ts with body := tamper (sealFor s r m) }), (id, send s r m ts)] = [(s, m)] := by
+  simp [inbox, receive, decrypt, tamper, sealFor, send, samePair]
+
 /-- ATTACK: the timestamp is not authenticated. The relay may set any time; the message still opens (and /history
-prints the relay's time). Go: `TestVulnTimestampNotAuthenticated`. -/
+prints the relay's time). Still open in every format: needs time and id in the AAD, an app-side change first.
+Go: `TestVulnTimestampNotAuthenticated` (expected-vuln). -/
 theorem ts_not_authenticated (s r : Identity) (m : String) (ts ts' : Nat) :
     receive r { send s r m ts with ts := ts' } = some (s, m) := by
   simp [receive, send, decrypt, sealFor, samePair]
@@ -289,6 +376,12 @@ theorem history_foreign_raw (me s r : Identity) (m : String) (ts : Nat) (hs : me
     outsider_cannot_decrypt _ _ _ _ _ hs hr
   simp only [showOne, h]
   rfl
+
+/-- My own v3 message to someone else does not open in /history: its plaintext does not come back (Go prints a label).
+Go: `TestEncryptDecryptV3/own_v3_in_history_is_labelled`. -/
+theorem history_own_v3_sealed (me peer : Identity) (m : String) (h : me ≠ peer) :
+    decrypt me (peerOf me ⟨me, peer, 0, sealFS me peer m⟩) (sealFS me peer m) = none := by
+  simp [peerOf, decrypt, sealFS, h]
 
 /-- My own conversation opens in /history from both directions
 (Go: `TestHistoryContent/peer_to_me`, `TestHistoryContent/me_to_peer`, `TestHistoryOnScreen`, `TestScenarioTwoUsersChat`). -/

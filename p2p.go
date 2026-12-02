@@ -1,0 +1,210 @@
+package main
+
+// P2P phase 1 (signalling): /p2p <key>, answering offers and restart requests. No punching, no QUIC yet.
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
+	"net"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/xssnick/tonutils-go/adnl/rldp"
+	"github.com/xssnick/tonutils-go/tl"
+)
+
+func init() {
+	tagColors["p2p"] = "96"
+	register(cmdSpec{"/p2p", "/p2p <public_key>", "ask the relay for a direct link to this person (signalling only for now)", runP2P})
+}
+
+// p2pState is per client: the session allowlist (fail-closed: empty denies everyone) and the probe socket.
+type p2pState struct {
+	mu    sync.Mutex
+	allow map[string]bool
+	conn  net.PacketConn // dedicated probe socket, opened by the first /p2p
+}
+
+func normP2PKey(k string) (string, bool) {
+	k = strings.ToLower(strings.TrimSpace(k))
+	b, err := hex.DecodeString(k)
+	return k, err == nil && len(b) == 32
+}
+
+// allowCSV adds the well-formed keys of a comma list (-p2p-allow) and returns those it ignored.
+func (p *p2pState) allowCSV(csv string) (bad []string) {
+	for _, k := range strings.Split(csv, ",") {
+		if strings.TrimSpace(k) == "" {
+			continue
+		}
+		if !p.add(k) {
+			bad = append(bad, k)
+		}
+	}
+	return bad
+}
+
+func (p *p2pState) add(k string) bool {
+	k, ok := normP2PKey(k)
+	if !ok {
+		return false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.allow == nil {
+		p.allow = map[string]bool{}
+	}
+	p.allow[k] = true
+	return true
+}
+
+func (p *p2pState) allowed(k string) bool {
+	k = strings.ToLower(strings.TrimSpace(k))
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.allow[k]
+}
+
+// p2pLocalIPs: this host's non-loopback, non-link-local IPv4 addresses (the app's LAN candidates).
+func p2pLocalIPs() []string {
+	addrs, _ := net.InterfaceAddrs()
+	var out []string
+	for _, a := range addrs {
+		if n, ok := a.(*net.IPNet); ok {
+			if ip := n.IP.To4(); ip != nil && !ip.IsLoopback() && !ip.IsLinkLocalUnicast() {
+				out = append(out, ip.String())
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// p2pCandidates is the list we send: pq=<reflexive>, pq=<lan>:<port> per LAN address, then the plain
+// reflexive and plain LAN endpoints as the app also lists them (holepunch.go:1314-1350). Empty reflexive = omitted.
+func p2pCandidates(reflexive string, lanIPs []string, port int) []string {
+	var out []string
+	if reflexive != "" {
+		out = append(out, p2pCandidatePrefix+reflexive)
+	}
+	for _, ip := range lanIPs {
+		out = append(out, p2pCandidatePrefix+net.JoinHostPort(ip, strconv.Itoa(port)))
+	}
+	if reflexive != "" {
+		out = append(out, reflexive)
+	}
+	for _, ip := range lanIPs {
+		out = append(out, net.JoinHostPort(ip, strconv.Itoa(port)))
+	}
+	return out
+}
+
+func joinCandidates(c []string) string { return strings.Join(c, ",") }
+
+func splitCandidates(s string) []string {
+	var out []string
+	for _, p := range strings.Split(s, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// probeSocket returns the session's probe socket, opening it on first use.
+func (c *ClientRelay) probeSocket() (net.PacketConn, error) {
+	c.p2p.mu.Lock()
+	defer c.p2p.mu.Unlock()
+	if c.p2p.conn == nil {
+		pc, err := net.ListenPacket("udp4", "0.0.0.0:0")
+		if err != nil {
+			return nil, err
+		}
+		c.p2p.conn = pc
+	}
+	return c.p2p.conn, nil
+}
+
+// p2pConnect runs the signalling for one peer: allow it, learn our reflexive endpoint, send the request.
+func (c *ClientRelay) p2pConnect(key string) (*P2PConnectAnswer, error) {
+	key, ok := normP2PKey(key)
+	if !ok {
+		return nil, fmt.Errorf("not a public key: %q (want 64 hex chars)", key)
+	}
+	if key == publicKeyToHex(c.publicKey) {
+		return nil, fmt.Errorf("that is your own key")
+	}
+	c.p2p.add(key)
+	pc, err := c.probeSocket()
+	if err != nil {
+		return nil, fmt.Errorf("probe socket: %v", err)
+	}
+	reflexive, err := reflexQuery(pc, c.serverAddr, c.publicKey, 3, 1500*time.Millisecond)
+	if err != nil {
+		fmt.Printf("%s reflexive endpoint: %v; sending local candidates only\n", tag("warn"), err)
+	}
+	port := pc.LocalAddr().(*net.UDPAddr).Port
+	qid := make([]byte, 32)
+	rand.Read(qid)
+	req := P2PConnectRequest{
+		FromPubKey:   publicKeyToHex(c.publicKey),
+		TargetPubKey: key,
+		Candidates:   joinCandidates(p2pCandidates(reflexive, p2pLocalIPs(), port)),
+		QueryID:      qid,
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	var ans P2PConnectAnswer
+	if err := c.rldp.DoQuery(ctx, 8192, req, &ans); err != nil {
+		return nil, fmt.Errorf("rendezvous query failed: %v", err)
+	}
+	return &ans, nil
+}
+
+func runP2P(s *session, line string) {
+	f := strings.Fields(line)
+	if len(f) != 2 {
+		fmt.Fprintln(s.w(), tag("warn")+" Usage: /p2p <public_key>")
+		return
+	}
+	ans, err := s.c.p2pConnect(f[1])
+	if err != nil {
+		fmt.Fprintf(s.w(), "%s %v\n", tag("warn"), err)
+		return
+	}
+	key, _ := normP2PKey(f[1])
+	if !ans.Success {
+		fmt.Fprintf(s.w(), "%s %s refused: %s\n", tag("p2p"), key, ans.Message)
+		return
+	}
+	fmt.Fprintf(s.w(), "%s %s endpoint %s\n", tag("p2p"), key, ans.Endpoint)
+	fmt.Fprintln(s.w(), tag("info")+" the direct link itself is not implemented yet (phase 1: signalling only); messages still go through the relay")
+}
+
+// handleP2P answers the relay-delivered offers and restart requests (fail-closed).
+func (c *ClientRelay) handleP2P(transferID []byte, query *rldp.Query) error {
+	var ans tl.Serializable
+	switch d := query.Data.(type) {
+	case P2PConnectOffer:
+		from := strings.ToLower(d.FromPubKey)
+		ok := c.p2p.allowed(from)
+		if ok {
+			c.Output(fmt.Sprintf("\n%s offer from %s (endpoint %s, candidates %s)\n", tag("p2p"), from, d.Endpoint, d.Candidates))
+		} else {
+			c.Output(fmt.Sprintf("\n%s declined offer from %s: not on the allowlist (/p2p <key> or -p2p-allow)\n", tag("p2p"), from))
+		}
+		ans = P2PConnectOfferAck{Success: ok, QueryID: d.QueryID}
+	case P2PRestartRequest:
+		msg := "restart declined: not evidence of a dead transport" // declined since app build 276
+		if !strings.EqualFold(d.TargetPubKey, publicKeyToHex(c.publicKey)) {
+			msg = "restart target mismatch"
+		}
+		ans = P2PRestartAck{Success: false, Message: msg, QueryID: d.QueryID}
+	}
+	return c.rldp.SendAnswer(context.Background(), query.MaxAnswerSize, query.Timeout, query.ID, transferID, ans)
+}

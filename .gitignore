@@ -13,3 +13,5 @@ dist/
 # TUI chat log (plaintext, 0600; store.go)
 viper_chats.json
 viper_chats.json.*
+# replay seen-set (seen.go), per identity, written next to the key files
+seen_messages.json*

@@ -3,11 +3,8 @@ package main
 import (
 	"bufio"
 	"context"
-	"crypto/aes"
-	"crypto/cipher"
 	"crypto/ed25519"
 	"crypto/rand"
-	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/base64"
 	"encoding/hex"
@@ -148,69 +145,6 @@ func ed25519PublicKeyToX25519(ed25519PubKey ed25519.PublicKey) ([32]byte, error)
 	return x25519Pub, nil
 }
 
-func encryptMessage(x25519PrivKey [32]byte, peerX25519PubKey [32]byte, plaintext []byte) (nonce, ciphertext []byte, err error) {
-	// Perform ECDH to get shared secret
-	sharedSecret, err := curve25519.X25519(x25519PrivKey[:], peerX25519PubKey[:])
-	if err != nil {
-		return nil, nil, fmt.Errorf("X25519 key exchange failed: %v", err)
-	}
-
-	// Derive AES key from shared secret
-	aesKey := sha256.Sum256(sharedSecret[:])
-
-	// Create AES-GCM cipher
-	block, err := aes.NewCipher(aesKey[:])
-	if err != nil {
-		return nil, nil, err
-	}
-
-	aesgcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	// Generate random nonce
-	nonce = make([]byte, aesgcm.NonceSize())
-	if _, err := rand.Read(nonce); err != nil {
-		return nil, nil, err
-	}
-
-	// Encrypt plaintext
-	ciphertext = aesgcm.Seal(nil, nonce, plaintext, nil)
-
-	return nonce, ciphertext, nil
-}
-
-func decryptMessage(x25519PrivKey [32]byte, peerX25519PubKey [32]byte, nonce, ciphertext []byte) ([]byte, error) {
-	// Perform ECDH to get shared secret
-	sharedSecret, err := curve25519.X25519(x25519PrivKey[:], peerX25519PubKey[:])
-	if err != nil {
-		return nil, fmt.Errorf("X25519 key exchange failed: %v", err)
-	}
-
-	// Derive AES key from shared secret
-	aesKey := sha256.Sum256(sharedSecret[:])
-
-	// Create AES-GCM cipher
-	block, err := aes.NewCipher(aesKey[:])
-	if err != nil {
-		return nil, err
-	}
-
-	aesgcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, err
-	}
-
-	// Decrypt ciphertext
-	plaintext, err := aesgcm.Open(nil, nonce, ciphertext, nil)
-	if err != nil {
-		return nil, err
-	}
-
-	return plaintext, nil
-}
-
 // tryDecryptMessage attempts to decrypt a message if it's encrypted
 func (c *ClientRelay) tryDecryptMessage(content string, senderPubKeyHex string) string {
 	// Check if message is encrypted (format: ENC|nonce_base64|ciphertext_base64)
@@ -310,6 +244,24 @@ type ClientRelay struct {
 	onMessage func(from, text string)
 	// onPresence, if set, gets every pushed presence.update (TUI online dots).
 	onPresence func(key string, online bool)
+	// seen: (sender, message id) of every message already shown, so a replayed delivery is dropped (seen.go).
+	seen *seenSet
+	// lastPeer: the last peer this session wrote to or received from (/wallet send default recipient).
+	peerMu   sync.Mutex
+	lastPeer string
+	p2p      p2pState // p2p.go
+}
+
+func (c *ClientRelay) setLastPeer(k string) {
+	c.peerMu.Lock()
+	c.lastPeer = k
+	c.peerMu.Unlock()
+}
+
+func (c *ClientRelay) lastPeerKey() string {
+	c.peerMu.Lock()
+	defer c.peerMu.Unlock()
+	return c.lastPeer
 }
 
 // startGatewayPing starts periodic pinging of the gateway to maintain connection
@@ -533,6 +485,11 @@ func NewClientRelay(serverKey string, useTemp bool) (*ClientRelay, error) {
 		x25519PrivateKey: x25519Priv,
 		x25519PublicKey:  x25519Pub,
 	}
+	if useTemp {
+		client.seen = loadSeenSet("") // -temp writes nothing to disk
+	} else {
+		client.seen = loadSeenSet(seenFile)
+	}
 
 	log.Printf("%s X25519 encryption public key: %x", tag("crypto"), x25519Pub)
 
@@ -562,6 +519,7 @@ func registerTLTypes() {
 	tl.Register(PresenceSubscribeResponse{}, "presence.subscribeResponse success:bool statuses:string seq:long query_id:int256 = presence.SubscribeResponse")
 	tl.Register(PresenceUpdate{}, "presence.update pub_key:string online:bool last_seen:long seq:long query_id:int256 = presence.Update")
 	tl.Register(PresenceUpdateAck{}, "presence.updateAck success:bool query_id:int256 = presence.UpdateAck")
+	registerP2PTL()
 	tl.Register(MessageHistorySizeResponse{}, "chat.message_history_size_response success:bool message_count:int total_size:int message_id:int256 = chat.MessageHistorySizeResponse")
 }
 
@@ -676,13 +634,24 @@ func (c *ClientRelay) handleQuery(transferID []byte, query *rldp.Query) error {
 			)
 		}
 
+		// A replay of a message already shown (F2): answer like the first time so the relay stops retrying, show nothing.
+		if c.seen.has(data.From, data.MessageID) {
+			log.Printf("%s replayed delivery dropped: from %s id %x", tag("warn"), data.From, data.MessageID)
+			return c.rldp.SendAnswer(context.Background(), query.MaxAnswerSize, query.Timeout, query.ID, transferID,
+				ChatResponse{Success: true, Message: "Message received", MessageID: data.MessageID})
+		}
+
 		// Try to decrypt message
 		decryptedContent := c.tryDecryptMessage(data.Content, data.From)
+		if strings.HasSuffix(decryptedContent, " (decrypted)") {
+			c.seen.add(data.From, data.MessageID) // only after it opened: a forged copy under a real id cannot block it
+		}
 
 		// Display received message
 		if data.From == publicKeyToHex(c.publicKey) {
 			c.Output(fmt.Sprintf("\n%s Message to yourself: %s\n", tag("msg"), decryptedContent))
 		} else {
+			c.setLastPeer(data.From)
 			c.Output(fmt.Sprintf("\n%s Message from %s: %s\n", tag("msg"), data.From, decryptedContent))
 			if text, ok := strings.CutSuffix(decryptedContent, " (decrypted)"); ok && c.onMessage != nil && strings.HasPrefix(data.Content, "ENC|") {
 				c.onMessage(data.From, text)
@@ -711,6 +680,9 @@ func (c *ClientRelay) handleQuery(transferID []byte, query *rldp.Query) error {
 		}
 		return c.rldp.SendAnswer(context.Background(), query.MaxAnswerSize, query.Timeout, query.ID, transferID,
 			PresenceUpdateAck{Success: true, QueryID: data.QueryID})
+
+	case P2PConnectOffer, P2PRestartRequest:
+		return c.handleP2P(transferID, query)
 
 	default:
 		return fmt.Errorf("invalid message type")
@@ -877,6 +849,7 @@ func (c *ClientRelay) SendMessage(targetPubKey, message string) error {
 	if err != nil {
 		return err
 	}
+	c.setLastPeer(targetPubKey)
 	go c.deliver(msg)
 	return nil
 }
@@ -904,8 +877,8 @@ func (c *ClientRelay) sealedMessage(targetPubKey, message string) (ChatMessage, 
 		log.Printf("%s Derived X25519 key for peer %s: %x", tag("crypto"), targetPubKey, targetX25519PubKey)
 	}
 
-	// Encrypt message using X25519 ECDH
-	nonce, ciphertext, err := encryptMessage(c.x25519PrivateKey, targetX25519PubKey, []byte(message))
+	// The chat body, as the app seals it: v3 (ephemeral key per message) under -enc v3, else v1. Notes to self too.
+	nonce, ciphertext, err := encryptMessageForwardSecret(c.x25519PrivateKey, targetX25519PubKey, []byte(message))
 	if err != nil {
 		return ChatMessage{}, fmt.Errorf("failed to encrypt message: %v", err)
 	}
@@ -1048,6 +1021,7 @@ func (c *ClientRelay) GetMessageHistory(peerPubKey string) error {
 	fmt.Printf("%s Successfully fetched %d messages from history\n", tag("info"), len(storedMessages))
 
 	// Display messages with decryption
+	shown := map[string]bool{}
 	for _, storedMsg := range storedMessages {
 		_, err := hex.DecodeString(storedMsg.MessageID)
 		if err != nil {
@@ -1057,6 +1031,11 @@ func (c *ClientRelay) GetMessageHistory(peerPubKey string) error {
 		messageContent, ok := c.historyContent(storedMsg)
 		if !ok {
 			continue
+		}
+		if k := storedMsg.From + "|" + storedMsg.MessageID; shown[k] {
+			messageContent += " " + duplicateLabel
+		} else {
+			shown[k] = true
 		}
 
 		// Display message
@@ -1074,6 +1053,11 @@ func (c *ClientRelay) GetMessageHistory(peerPubKey string) error {
 
 	return nil
 }
+
+const (
+	sentV3Label    = "(sent with -enc v3: only the recipient can open it)"
+	duplicateLabel = "(duplicate: the relay listed this message id twice)"
+)
 
 // historyContent returns what /history shows for one stored message (decrypted when it can be).
 // ok=false: the message is skipped (sender key not convertible to X25519), as before the refactor.
@@ -1137,6 +1121,8 @@ func (c *ClientRelay) historyContent(m StoredMessage) (content string, ok bool) 
 						if err == nil {
 							messageContent = string(plaintext)
 							fmt.Printf("%s Successfully decrypted history message: %s\n", tag("crypto"), messageContent)
+						} else if m.From == publicKeyToHex(c.publicKey) && m.To != m.From && isForwardSecretEnvelope(ciphertext) {
+							messageContent = sentV3Label // ours, v3: its ephemeral key was wiped when it was sent
 						} else {
 							fmt.Printf("%s Failed to decrypt history message: %v\n", tag("warn"), err)
 							fmt.Printf("%s Sender: %s, Nonce: %x, Ciphertext length: %d\n", tag("warn"), m.From, nonce, len(ciphertext))
@@ -1192,6 +1178,10 @@ func main() {
 	first := flag.String("first", "", "bot: send this first message to -to")
 	turns := flag.Int("turns", 0, "bot: exit after sending this many messages (0 = no limit)")
 	plain := flag.Bool("plain", false, "line interface with explicit commands (for AI agents and scripts); automatic when not a terminal and with -bot")
+	enc := flag.String("enc", map[bool]string{false: "v1", true: "v3"}[modernEncryption.Load()],
+		"record format for messages you send: v1 (every app build reads it) or v3 (ephemeral key per message; app builds with ton-whisper e0f6c87+ only). Default v3 when VIPER_MSG_V2=1. Reading: all formats")
+	p2pAllow := flag.String("p2p-allow", "", "comma-separated public keys whose P2P offers are accepted (keys used with /p2p are added too)")
+	netFlag := flag.String("net", "testnet", "TON network for /wallet: testnet (default) or mainnet")
 	flag.CommandLine.SetOutput(os.Stdout)
 	flag.Usage = func() {
 		fmt.Println("Usage: viper-cli [flags] [relay_public_key_hex]")
@@ -1213,14 +1203,30 @@ func main() {
 	if len(args) > 0 {
 		serverKey = args[0]
 	}
+	v3, err := parseEnc(*enc)
+	if err != nil {
+		fmt.Println(tag("warn") + " " + err.Error())
+		os.Exit(1)
+	}
+	modernEncryption.Store(v3)
 	if *first != "" && (*to == "" || *botFile == "") {
 		fmt.Println(tag("warn") + " -first needs -bot and -to")
 		os.Exit(1)
 	}
 
+	if *netFlag != "testnet" && *netFlag != "mainnet" {
+		fmt.Println(tag("warn") + " -net " + strconv.Quote(*netFlag) + ": want testnet or mainnet")
+		os.Exit(1)
+	}
+	walletCfg, err := loadWalletConfig(walletConfigFile)
+	if err != nil {
+		fmt.Println(tag("warn") + " " + err.Error())
+		os.Exit(1)
+	}
+
 	// A person at a terminal gets the full-screen UI (tui.go); -plain, -bot and pipes keep the line interface below.
 	if useTUI(*plain, *botFile != "", isTerminal(os.Stdin), isTerminal(os.Stdout)) {
-		runTUI(serverKey, *addrFlag, *tempMode)
+		runTUI(serverKey, *addrFlag, *tempMode, *netFlag, walletCfg, *p2pAllow)
 		return
 	}
 
@@ -1233,6 +1239,9 @@ func main() {
 	// Relay address: -addr, else DHT, else fallback
 	serverAddr := resolveRelayAddr(*addrFlag, serverKey, findServerAddress)
 	client.fixedAddr = *addrFlag != ""
+	for _, k := range client.p2p.allowCSV(*p2pAllow) {
+		fmt.Printf("%s -p2p-allow: ignored %q (not a 64-hex public key)\n", tag("warn"), k)
+	}
 
 	// Connect to server
 	if err := client.Connect(serverAddr); err != nil {
@@ -1303,42 +1312,29 @@ func main() {
 	fmt.Printf("Your public key: %x\n", client.publicKey)
 	fmt.Println("\n=== Relay Chat ===")
 	fmt.Println("Commands:")
-	fmt.Println("/msg <public_key> <text> - send encrypted message")
-	fmt.Println("/history <public_key> - get message history with peer")
-	fmt.Println("/online <public_key> - is this person online now, or when last seen")
-	fmt.Println("exit - disconnect and exit")
+	for _, c := range registry {
+		fmt.Println(c.Usage + " - " + c.Help)
+	}
 	fmt.Printf("\n%s You can send messages to yourself using your public key: %x\n", tag("info"), client.publicKey)
 	fmt.Printf("%s All messages are automatically encrypted\n", tag("info"))
 
 	scanner := bufio.NewScanner(os.Stdin)
+	sess := &session{c: client, wallet: newWalletCtl(client.privateKey, *netFlag, walletCfg)}
+	sess.confirm = func(prompt string) bool {
+		fmt.Print(prompt)
+		if !scanner.Scan() {
+			return false
+		}
+		a := strings.ToLower(strings.TrimSpace(scanner.Text()))
+		return a == "y" || a == "yes"
+	}
 	fmt.Print("> ")
 
 	for scanner.Scan() {
-		input := strings.TrimSpace(scanner.Text())
-
-		cmd := parseCommand(input)
-		if cmd.kind == cmdExit {
+		sess.dispatch(strings.TrimSpace(scanner.Text()))
+		if sess.quit {
 			break
 		}
-		switch cmd.kind {
-		case cmdUsage:
-			fmt.Println(cmd.text)
-		case cmdMsg:
-			if err := client.SendMessage(cmd.key, cmd.text); err != nil {
-				fmt.Printf("%s %v\n", tag("warn"), err)
-			}
-		case cmdHistory:
-			if err := client.GetMessageHistory(cmd.key); err != nil {
-				fmt.Printf("%s Failed to get message history: %v\n", tag("warn"), err)
-			}
-		case cmdOnline:
-			if err := client.Online(cmd.key); err != nil {
-				fmt.Printf("%s %v\n", tag("warn"), err)
-			}
-		default:
-			fmt.Println(tag("warn") + " Unknown command. Use /msg, /history or /online")
-		}
-
 		fmt.Print("> ")
 	}
 

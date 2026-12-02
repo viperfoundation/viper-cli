@@ -47,7 +47,7 @@ func newParty(t *testing.T) party {
 func (p party) hex() string { return publicKeyToHex(p.pub) }
 
 func (p party) client() *ClientRelay {
-	return &ClientRelay{privateKey: p.priv, publicKey: p.pub, x25519PrivateKey: p.xPriv, x25519PublicKey: p.xPub}
+	return &ClientRelay{privateKey: p.priv, publicKey: p.pub, x25519PrivateKey: p.xPriv, x25519PublicKey: p.xPub, seen: loadSeenSet("")}
 }
 
 // encFor builds the wire content the way SendMessage does: ENC|nonce|ciphertext, sealed with ECDH(from, to).

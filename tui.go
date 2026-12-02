@@ -40,6 +40,7 @@ const (
 	ovNewChat
 	ovProfile
 	ovHelp
+	ovWallet
 )
 
 // Messages into the model.
@@ -88,6 +89,10 @@ type tuiModel struct {
 	copy            func(string) error
 	now             func() time.Time
 	seq             int
+	wallet          *walletCtl               // nil = no wallet window
+	run             func(line string) string // runs a registry command, returns its output (blocks: call in a Cmd)
+	wal             walletWin
+	palSel          int
 }
 
 func newTUI(st *chatStore, me, relayKey string) tuiModel {
@@ -104,7 +109,7 @@ func newTUI(st *chatStore, me, relayKey string) tuiModel {
 	n.Prompt = ""
 	n.CharLimit = 64
 	return tuiModel{st: st, me: me, relayKey: relayKey, relay: "connecting", w: 100, h: 30, input: in, newKey: k,
-		newName: n, online: map[string]bool{}, copy: clipboard.WriteAll, now: time.Now}
+		newName: n, online: map[string]bool{}, copy: clipboard.WriteAll, now: time.Now, wal: newWalletWin()}
 }
 
 func (m tuiModel) Init() tea.Cmd { return nil }
@@ -227,6 +232,29 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.st.setState(msg.id, state)
 		m.save()
 		return m, nil
+	case walletInfoMsg:
+		m.wal.loading = false
+		if msg.err != nil {
+			m.wal.bal, m.wal.active = "…", "…"
+			m.wal.msg, m.wal.msgErr = "balance unavailable: "+msg.err.Error(), true
+		} else {
+			m.wal.bal, m.wal.active = msg.bal, msg.active
+		}
+		return m, nil
+	case walletTxMsg:
+		if msg.err != nil {
+			m.wal.msg, m.wal.msgErr = "send failed: "+msg.err.Error(), true
+			return m, nil
+		}
+		m.wal.msg, m.wal.msgErr = fmt.Sprintf("%s. tx hash: %x", msg.what, msg.hash), false
+		return m, m.refreshWallet()
+	case cmdDone:
+		out := strings.TrimSpace(ansi.Strip(msg.out))
+		if out == "" {
+			out = msg.line + ": done"
+		}
+		m.flash = strings.ReplaceAll(out, "\n", " · ")
+		return m, nil
 	case tea.KeyMsg:
 		return m.key(msg)
 	}
@@ -290,8 +318,13 @@ func (m tuiModel) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "ctrl+p":
 		m.ov = ovProfile
 		return m, nil
+	case "ctrl+w":
+		cmd := m.openWallet()
+		return m, cmd
 	}
 	switch m.ov {
+	case ovWallet:
+		return m.walletKey(k)
 	case ovHelp:
 		if k.String() == "esc" || k.String() == "?" || k.String() == "q" {
 			m.ov = ovNone
@@ -301,6 +334,9 @@ func (m tuiModel) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		switch k.String() {
 		case "esc", "q":
 			m.ov = ovNone
+		case "w":
+			cmd := m.openWallet()
+			return m, cmd
 		case "enter", "c":
 			if err := m.copy(m.me); err != nil {
 				m.flash = "copy failed; select the key with the mouse"
@@ -313,6 +349,11 @@ func (m tuiModel) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.newChatKey(k)
 	}
 
+	if items := m.palette(); len(items) > 0 {
+		if nm, ok := m.paletteKey(k, items); ok {
+			return nm, nil
+		}
+	}
 	switch k.String() {
 	case "up":
 		m.selectRow(m.sel - 1)
@@ -353,6 +394,7 @@ func (m tuiModel) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	var cmd tea.Cmd
 	m.input, cmd = m.input.Update(k)
+	m.palSel = 0
 	return m, cmd
 }
 
@@ -362,6 +404,9 @@ func (m tuiModel) sendInput() (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	m.input.SetValue("")
+	if strings.HasPrefix(text, "/") {
+		return m.command(text)
+	}
 	peer := m.current()
 	now := m.now()
 	m.seq++
@@ -521,9 +566,15 @@ func (m tuiModel) View() string {
 		body = place(body, m.profileView(), w)
 	case ovHelp:
 		body = place(body, helpView(), w)
+	case ovWallet:
+		body = place(body, m.walletView(), w)
+	}
+	if items := m.palette(); len(items) > 0 {
+		pv := m.paletteView(items, min(rw-4, 80))
+		body = placeAt(body, pv, lw+2, bodyH-4-lipgloss.Height(pv), w)
 	}
 
-	foot := dim.Render(" ↑↓ chats · Enter open/send · Tab focus · Ctrl+N new chat · Ctrl+P profile · ? help · Ctrl+C quit")
+	foot := dim.Render(" ↑↓ chats · Enter open/send · Tab focus · Ctrl+N new chat · Ctrl+P profile · Ctrl+W wallet · / commands · ? help · Ctrl+C quit")
 	if m.flash != "" {
 		foot = " " + warn.Render(m.flash)
 	}
@@ -693,15 +744,21 @@ func (m tuiModel) profileView() string {
 	if m.flash != "" {
 		flash = green.Render(m.flash)
 	}
+	walletLine, hint := "", "Enter or c copy · Esc close"
+	if a := m.walletAddr(); a != "" {
+		walletLine = "\nWallet (" + m.wallet.net + "): " + bold.Render(a) + "\n"
+		hint = "Enter or c copy · w wallet · Esc close"
+	}
 	return card("Your public key",
 		bold.Render(m.me),
 		"",
 		"Anyone with this key can write to you. No phone, no email:",
 		"your account is this key; the private half never leaves this computer.",
 		"",
+		walletLine,
 		dim.Render("Relay "+shortKey(m.relayKey)+" · "+m.relay),
 		flash,
-		dim.Render("Enter or c copy · Esc close"))
+		dim.Render(hint))
 }
 
 func helpView() string {
@@ -713,14 +770,18 @@ func helpView() string {
 		{"PgUp / PgDn", "scroll the chat"},
 		{"Ctrl+N", "new chat: paste a public key"},
 		{"Ctrl+P", "my profile: show and copy my key"},
+		{"Ctrl+W", "wallet: balance, activate, send (asks y to confirm)"},
+		{"/", "in a chat: commands list; Tab/Enter completes"},
+		{"/wallet send 0.1", "pay this chat's person (never sent as a message)"},
+		{"/p2p", "direct-link signalling with this chat's person"},
 		{"?", "this help (from the list)"},
 		{"Ctrl+C", "quit"},
 	}
 	var ls []string
 	for _, r := range rows {
-		ls = append(ls, lipgloss.NewStyle().Foreground(accent).Width(14).Render(r[0])+r[1])
+		ls = append(ls, lipgloss.NewStyle().Foreground(accent).Width(17).Render(r[0])+r[1])
 	}
-	ls = append(ls, "", dim.Render("For scripts and AI agents: viper-cli -plain (/msg, /history, exit)."))
+	ls = append(ls, "", dim.Render("For scripts and AI agents: viper-cli -plain (/msg, /history, /online, /wallet, /p2p, exit)."))
 	return card("Keys", ls...)
 }
 
@@ -744,7 +805,7 @@ func place(bg, fg string, w int) string {
 // ---- running against the relay ----
 
 // runTUI owns the terminal: the client's own prints and logs are silenced, the screen goes to the real stdout.
-func runTUI(serverKey, addr string, temp bool) {
+func runTUI(serverKey, addr string, temp bool, net string, cfg walletConfig, p2pAllow string) {
 	tty := os.Stdout
 	devnull, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
 	if err == nil {
@@ -763,6 +824,14 @@ func runTUI(serverKey, addr string, temp bool) {
 	}
 	st, loadErr := loadStore(path)
 	m := newTUI(st, publicKeyToHex(client.publicKey), serverKey)
+	client.p2p.allowCSV(p2pAllow)
+	m.wallet = newWalletCtl(client.privateKey, net, cfg)
+	// Registry commands run here with their output captured; confirm always says no, so only the Wallet window's `y` can move money.
+	m.run = func(line string) string {
+		var out strings.Builder
+		(&session{c: client, out: &out, confirm: func(string) bool { return false }}).dispatch(line)
+		return out.String()
+	}
 	if loadErr != nil {
 		m.flash = loadErr.Error()
 	}
