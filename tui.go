@@ -134,6 +134,7 @@ type tuiModel struct {
 	p2p             *p2pState                                    // nil = no client
 	p2pConnect      func(peer string) (*P2PConnectAnswer, error) // blocks: call in a Cmd
 	rmPeer          string                                       // /contact asked to remove this contact; waits for y
+	msel            msgSel                                       // message selection, its menu, reply and edit (tui_select.go)
 }
 
 // p2pDone is the result of a /p2p connect run in the background.
@@ -572,6 +573,9 @@ func (m tuiModel) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.newChatKey(k)
 	}
 
+	if nm, cmd, ok := m.selKey(k); ok { // message selection (tui_select.go)
+		return nm, cmd
+	}
 	if items := m.palette(); len(items) > 0 {
 		if nm, ok := m.paletteKey(k, items); ok {
 			return nm, nil
@@ -631,6 +635,9 @@ func (m tuiModel) sendInput() (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	m.input.SetValue("")
+	if nm, cmd, ok := m.selSend(text); ok { // reply quote, edit (tui_select.go)
+		return nm, cmd
+	}
 	if strings.HasPrefix(text, "/") {
 		return m.command(text)
 	}
@@ -824,6 +831,7 @@ func (m tuiModel) View() string {
 	case ovWallet:
 		body = place(body, m.walletView(), w)
 	}
+	body = m.selOverlay(body, lw, bodyH, w) // tui_select.go
 	if items := m.palette(); len(items) > 0 {
 		pv := m.paletteView(items, min(rw-4, 80))
 		body = placeAt(body, pv, lw+2, bodyH-4-lipgloss.Height(pv), w)
@@ -835,6 +843,7 @@ func (m tuiModel) View() string {
 	} else if m.flash != "" {
 		foot = " " + warn.Render(m.flash)
 	}
+	foot = m.selFoot(foot) // tui_select.go
 	return header + "\n" + body + "\n" + ansi.Truncate(foot, w, "…")
 }
 
@@ -925,7 +934,7 @@ func (m tuiModel) chatView(w, h int) string {
 		}
 	}
 	head := []string{
-		spread(" "+bold.Render(m.name(peer))+"  "+sub, "", iw),
+		spread(" "+bold.Render(m.name(peer))+"  "+sub, m.selHeader(), iw),
 		" " + dim.Render("[e2e] encrypted end to end · the relay only carries ciphertext"),
 		dim.Render(strings.Repeat("─", iw)),
 	}
@@ -944,8 +953,9 @@ func (m tuiModel) chatView(w, h int) string {
 		}
 	}
 
-	areaH := h - 2 - len(head) - 3
-	end := len(lines) - min(m.scroll, max(0, len(lines)-areaH))
+	bar := m.selBar() // reply / edit bar above the input (tui_select.go)
+	areaH := h - 2 - len(head) - 3 - len(bar)
+	end := m.selEnd(msgs, iw, len(lines), areaH)
 	start := max(0, end-areaH)
 	view := lines[start:end]
 	for len(view) < areaH {
@@ -958,7 +968,7 @@ func (m tuiModel) chatView(w, h int) string {
 	if m.focus == focusInput && m.ov == ovNone {
 		box = box.BorderForeground(accent)
 	}
-	all := append(append(head, view...), box.Render(in.View()))
+	all := append(append(head, view...), append(bar, box.Render(in.View()))...)
 	return pane(w, h, false, true, strings.Join(all, "\n"))
 }
 
@@ -1035,6 +1045,7 @@ func helpView() string {
 		{"?", "this help (from the list)"},
 		{"Ctrl+C", "quit"},
 	}
+	rows = append(rows, selHelpRows()...) // tui_select.go
 	var ls []string
 	for _, r := range rows {
 		ls = append(ls, lipgloss.NewStyle().Foreground(accent).Width(17).Render(r[0])+r[1])
