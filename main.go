@@ -1399,6 +1399,7 @@ func (c *ClientRelay) historyContent(m StoredMessage) (content string, ok bool) 
 }
 
 func (c *ClientRelay) Disconnect() error {
+	c.closePunched() // the punched socket and its links end with the relay session (p2p_link.go)
 	messageID := make([]byte, 32)
 	rand.Read(messageID)
 	disconnectMsg := ChatMessage{

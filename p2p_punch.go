@@ -37,6 +37,7 @@ type pktIn struct {
 // shortcut: no IPv6 learned map, no dead-socket reopen, no birthday hook; upgrade when IPv6 or iOS suspend matter here.
 type probeConn struct {
 	net.PacketConn
+	reflexMu  sync.Mutex // one observeReflexive at a time: the answer channel is shared
 	id        [8]byte
 	learned   sync.Map // [8]byte -> learnedEndpoint: the source of the peer's last probe
 	reflexObs chan string
@@ -161,6 +162,8 @@ func (p *probeConn) learnedAddr(id [8]byte, since time.Time) *net.UDPAddr {
 
 // observeReflexive asks the relay's responder (port+1) what source this socket shows; "" when silent.
 func (p *probeConn) observeReflexive(relayAddr string, attempts int, per time.Duration) string {
+	p.reflexMu.Lock()
+	defer p.reflexMu.Unlock()
 	host, ps, err := net.SplitHostPort(relayAddr)
 	if err != nil {
 		return ""
@@ -202,10 +205,33 @@ var (
 	punchProbeInterval = 250 * time.Millisecond
 	punchProbeRounds   = 24
 	punchAcceptGrace   = 12 * time.Second
+	p2pReflexRefresh   = 20 * time.Second // keeps the NAT mapping of the punched socket (app p2p_punched_quic.go)
 )
 
 // punchDerivedSpread: ports either side of the derived one to punch (app :115).
 const punchDerivedSpread = 2
+
+// keepReflexive refreshes the socket's reflexive address on a timer: the probe keeps the NAT mapping open (app :540-560).
+func (c *ClientRelay) keepReflexive(pc *probeConn, every time.Duration) {
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-pc.done:
+			return
+		case <-t.C:
+			c.mu.RLock()
+			addr := c.serverAddr
+			c.mu.RUnlock()
+			if addr == "" {
+				continue
+			}
+			if r := pc.observeReflexive(addr, 1, 1500*time.Millisecond); r != "" {
+				c.p2p.setReflex(r)
+			}
+		}
+	}
+}
 
 // pqAttempt is the one running attempt per peer; a newer one takes the union of endpoints (app :912-944).
 type pqAttempt struct {

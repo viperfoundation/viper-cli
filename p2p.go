@@ -135,10 +135,22 @@ func (p *p2pState) mark(k string, offer bool) {
 func (p *p2pState) forget(k string) {
 	k = strings.ToLower(strings.TrimSpace(k))
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	delete(p.allow, k)
 	delete(p.asked, k)
 	delete(p.offer, k)
+	link := p.peers[k]
+	delete(p.peers, k)
+	p.mu.Unlock()
+	if link != nil { // allowlist removal closes the link (fail closed)
+		link.close()
+	}
+}
+
+// unhold lifts a manual disconnect: the next connect is the person's own.
+func (p *p2pState) unhold(k string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	delete(p.hold, k)
 }
 
 // status: "direct", "offer accepted", "requested" or "" (not connected; still allowed).
@@ -223,6 +235,7 @@ func (c *ClientRelay) probeSocket() (*probeConn, error) {
 		}
 		c.p2p.conn, c.p2p.tr, c.p2p.lis = probe, tr, lis
 		go c.acceptPunched(lis)
+		go c.keepReflexive(probe, p2pReflexRefresh)
 	}
 	return c.p2p.conn, nil
 }
@@ -274,12 +287,18 @@ func runP2P(s *session, line string) {
 		fmt.Fprintln(s.w(), tag("warn")+" Usage: /p2p <public_key>")
 		return
 	}
+	key, _ := normP2PKey(f[1])
+	if s.c.punchedPeer(key) != nil { // on a linked peer, /p2p is a disconnect (and holds the peer off)
+		s.c.disconnectPunched(key)
+		fmt.Fprintf(s.w(), "%s %s disconnected; /p2p again connects\n", tag("p2p"), key)
+		return
+	}
+	s.c.p2p.unhold(key)
 	ans, err := s.c.p2pConnect(f[1])
 	if err != nil {
 		fmt.Fprintf(s.w(), "%s %v\n", tag("warn"), err)
 		return
 	}
-	key, _ := normP2PKey(f[1])
 	if !ans.Success {
 		fmt.Fprintf(s.w(), "%s %s refused: %s\n", tag("p2p"), key, ans.Message)
 		return
