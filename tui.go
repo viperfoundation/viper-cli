@@ -314,6 +314,15 @@ func (m tuiModel) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.newName.SetValue("")
 		m.newKey.Focus()
 		m.newName.Blur()
+		// In someone's chat: name that person (key filled in, cursor on the name), so a stranger who
+		// wrote first can be saved as a contact without copying a key the chat shows only shortened.
+		if cur := m.current(); cur != m.me {
+			m.newKey.SetValue(cur)
+			if c := m.st.contact(cur); c != nil {
+				m.newName.SetValue(c.Name)
+			}
+			m.switchNewField(1)
+		}
 		return m, nil
 	case "ctrl+p":
 		m.ov = ovProfile
@@ -768,7 +777,7 @@ func helpView() string {
 		{"Tab", "switch between the chat list and the input"},
 		{"Esc", "back to the list · close a window"},
 		{"PgUp / PgDn", "scroll the chat"},
-		{"Ctrl+N", "new chat: paste a public key"},
+		{"Ctrl+N", "new chat: paste a public key; in a chat: name this person (save as contact)"},
 		{"Ctrl+P", "my profile: show and copy my key"},
 		{"Ctrl+W", "wallet: balance, activate, send (asks y to confirm)"},
 		{"/", "in a chat: commands list; Tab/Enter completes"},

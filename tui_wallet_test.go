@@ -252,3 +252,24 @@ func TestTUIRenderWalletAndPalette(t *testing.T) {
 	m = typeText(m, "/")
 	t.Log("\n" + ansi.Strip(m.View()))
 }
+
+// Ctrl+N in someone's chat names that person: the key is filled in and Enter saves the name.
+func TestTUICtrlNInChatNamesThePeer(t *testing.T) {
+	m, peer, _, _, _ := walletTUI(t)
+	m.st.addContact(peer, "") // keep the contact, clear nothing: the name field starts with the current name
+	m, _ = press(m, kCtrlN)
+	if m.ov != ovNewChat || m.newKey.Value() != peer || m.newField != 1 || m.newName.Value() != "Anna" {
+		t.Fatalf("ctrl+n in a chat: ov=%v key=%q field=%d name=%q", m.ov, m.newKey.Value(), m.newField, m.newName.Value())
+	}
+	m.newName.SetValue("Anna K")
+	m, _ = press(m, tea.KeyMsg{Type: tea.KeyEnter})
+	if c := m.st.contact(peer); c == nil || c.Name != "Anna K" || m.current() != peer {
+		t.Fatal("enter should save the new name for this chat's key and stay in the chat")
+	}
+	// In Saved Messages, Ctrl+N is a plain new chat with an empty key.
+	m.selectRow(indexOf(m.rows(), m.me))
+	m, _ = press(m, kCtrlN)
+	if m.newKey.Value() != "" || m.newField != 0 {
+		t.Fatal("ctrl+n in Saved Messages starts an empty new chat")
+	}
+}

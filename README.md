@@ -26,7 +26,7 @@ Moved here from `viper-private/clientRelay` with its full git history (`git subt
 | Tab | switch focus between the chat list and the input |
 | Esc | back to the list; close a window |
 | PgUp / PgDn | scroll the chat |
-| Ctrl+N | new chat: paste a public key (64 hex), optional local name |
+| Ctrl+N | new chat: paste a public key (64 hex), optional local name. In someone's chat: their key is filled in and the cursor is on the name, so Enter saves them as a contact |
 | Ctrl+P | my profile: my public key and wallet address in full; Enter or `c` copies the key, `w` opens the wallet |
 | Ctrl+W | Wallet window (below) |
 | `/` at the start of the input | command list (filtered as you type; ↑↓ choose, Tab or Enter completes) |
