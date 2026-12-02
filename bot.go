@@ -123,11 +123,16 @@ func (b *bot) ask(chat []chatTurn) (string, error) {
 	if len(chat) > maxContext {
 		chat = chat[len(chat)-maxContext:]
 	}
+	return chatCompletion(b.http, b.url, b.model, append([]chatTurn{{"system", b.persona}}, chat...))
+}
+
+// chatCompletion posts msgs (system turn included) to the OpenAI-compatible server and returns the final answer; bot and AI Chat share it.
+func chatCompletion(client *http.Client, url, model string, msgs []chatTurn) (string, error) {
 	body, _ := json.Marshal(map[string]any{
-		"model": b.model, "messages": append([]chatTurn{{"system", b.persona}}, chat...),
+		"model": model, "messages": msgs,
 		"max_tokens": 2048, "temperature": 0.7, // gpt-oss spends part of max_tokens on its reasoning
 	})
-	resp, err := b.http.Post(b.url+"/v1/chat/completions", "application/json", bytes.NewReader(body))
+	resp, err := client.Post(url+"/v1/chat/completions", "application/json", bytes.NewReader(body))
 	if err != nil {
 		return "", fmt.Errorf("model server: %v", err)
 	}

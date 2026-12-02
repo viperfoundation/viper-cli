@@ -134,6 +134,7 @@ type tuiModel struct {
 	p2p             *p2pState                                    // nil = no client
 	p2pConnect      func(peer string) (*P2PConnectAnswer, error) // blocks: call in a Cmd
 	rmPeer          string                                       // /contact asked to remove this contact; waits for y
+	ai              aiChat                                       // AI Chat: the local model (tui_ai.go)
 }
 
 // p2pDone is the result of a /p2p connect run in the background.
@@ -169,7 +170,7 @@ func (m tuiModel) rows() []string {
 		last[msg.Peer] = msg.At
 	}
 	var keys []string
-	seen := map[string]bool{m.me: true}
+	seen := map[string]bool{m.me: true, aiPeer: true}
 	for _, c := range m.st.Contacts {
 		if !seen[c.Key] {
 			seen[c.Key] = true
@@ -183,7 +184,7 @@ func (m tuiModel) rows() []string {
 		}
 	}
 	sort.SliceStable(keys, func(i, j int) bool { return last[keys[i]] > last[keys[j]] })
-	return append([]string{m.me}, keys...)
+	return append([]string{m.me, aiPeer}, keys...) // AI Chat pinned under Saved Messages
 }
 
 func (m tuiModel) current() string {
@@ -204,6 +205,9 @@ func shortKey(k string) string {
 func (m tuiModel) name(key string) string {
 	if key == m.me {
 		return "Saved Messages"
+	}
+	if key == aiPeer {
+		return "AI Chat"
 	}
 	if c := m.st.contact(key); c != nil && c.Name != "" {
 		return c.Name
@@ -380,6 +384,8 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		st.n, st.spent = st.n+1, st.spent+d
 		m.polls[msg.id] = st
 		return m, pollAfter(msg.id, d)
+	case aiReplyMsg:
+		return m.aiReply(msg)
 	case tea.KeyMsg:
 		return m.key(msg)
 	}
@@ -631,6 +637,9 @@ func (m tuiModel) sendInput() (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	m.input.SetValue("")
+	if m.current() == aiPeer { // AI Chat never reaches m.send, the relay or commands
+		return m.askAI(text)
+	}
 	if strings.HasPrefix(text, "/") {
 		return m.command(text)
 	}
@@ -916,6 +925,8 @@ func (m tuiModel) chatView(w, h int) string {
 	sub := dim.Render(shortKey(peer))
 	if peer == m.me {
 		sub = dim.Render("your notes, encrypted to your own key")
+	} else if peer == aiPeer {
+		sub = dim.Render("local model")
 	} else if m.online[peer] {
 		sub = green.Render("online")
 	}
@@ -929,13 +940,22 @@ func (m tuiModel) chatView(w, h int) string {
 		" " + dim.Render("[e2e] encrypted end to end · the relay only carries ciphertext"),
 		dim.Render(strings.Repeat("─", iw)),
 	}
+	if peer == aiPeer {
+		head[1] = " " + dim.Render("local model · nothing leaves this computer")
+	}
 
 	msgs := m.st.chat(peer)
 	lines := m.chatLines(msgs, iw)
+	if peer == aiPeer && m.ai.busy {
+		lines = append(lines, dim.Render("thinking…"))
+	}
 	if len(msgs) == 0 {
 		hint := "No messages here yet. Type below and press Enter."
 		if peer == m.me {
 			hint = "Saved Messages: notes to yourself, encrypted to your own key."
+		}
+		if peer == aiPeer {
+			hint = m.ai.hint()
 		}
 		lines = append(lines, "", lipgloss.PlaceHorizontal(iw, lipgloss.Center, dim.Render(hint)))
 		if len(m.rows()) == 1 {
@@ -1063,7 +1083,7 @@ func place(bg, fg string, w int) string {
 // ---- running against the relay ----
 
 // runTUI owns the terminal: the client's own prints and logs are silenced, the screen goes to the real stdout.
-func runTUI(serverKey, addr string, temp bool, net string, cfg walletConfig, p2pAllow string) {
+func runTUI(serverKey, addr string, temp bool, net string, cfg walletConfig, p2pAllow, llmURL, model string) {
 	tty := os.Stdout
 	devnull, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
 	if err == nil {
@@ -1090,6 +1110,7 @@ func runTUI(serverKey, addr string, temp bool, net string, cfg walletConfig, p2p
 	}
 	st, loadErr := loadStore(path)
 	m := newTUI(st, publicKeyToHex(client.publicKey), serverKey)
+	m.ai = newAIChat(llmURL, model)
 	client.p2p.allowCSV(p2pAllow)
 	m.wallet = newWalletCtl(client.privateKey, net, cfg)
 	m.p2p, m.p2pConnect = &client.p2p, client.p2pConnect

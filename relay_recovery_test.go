@@ -146,7 +146,7 @@ func TestQueuedMessageDeliveredAfterReconnect(t *testing.T) {
 	}
 	ping := func() error { return nil }
 	m = feed(m, relayMsg{status: "online", send: send, ping: ping})
-	m, _ = press(m, kDown, kEnter)
+	m, _ = press(m, kDown, kDown, kEnter)
 	m = typeText(m, "hello there")
 	m, cmd := press(m, kEnter)
 	m = feed(m, cmd()) // transport error: the message stays pending
@@ -174,7 +174,7 @@ func TestPermanentErrorMarksNotSentAtOnce(t *testing.T) {
 	m.st.addContact(friend, "Anna")
 	send := func(_, _, _ string) error { return errors.New("relay refused: bad key") }
 	m = feed(m, relayMsg{status: "online", send: send, ping: func() error { return nil }})
-	m, _ = press(m, kDown, kEnter)
+	m, _ = press(m, kDown, kDown, kEnter)
 	m = typeText(m, "hi")
 	m, cmd := press(m, kEnter)
 	x, retry := m.Update(cmd())
@@ -244,7 +244,7 @@ func TestColdStartFirstMessageDeliveredOnce(t *testing.T) {
 	friend := peerKey(t)
 	m.st.addContact(friend, "Anna")
 	m = feed(m, relayMsg{status: "connecting"}) // no send yet: Connect has not returned
-	m, _ = press(m, kDown, kEnter)
+	m, _ = press(m, kDown, kDown, kEnter)
 	m = typeText(m, "first ever")
 	m, cmd := press(m, kEnter) // composed and sent before the first online
 	if cmd != nil {
@@ -295,7 +295,7 @@ func TestDeliveredOnlyAfterRelayConfirms(t *testing.T) {
 	friend := peer.hex()
 	m.st.addContact(friend, "Anna")
 	m = feed(m, relayMsg{status: "online", send: c.sendChat, check: c.checkDelivered, ping: func() error { return nil }})
-	m, _ = press(m, kDown, kEnter)
+	m, _ = press(m, kDown, kDown, kEnter)
 	m = typeText(m, "hello")
 	m, sendCmd := press(m, kEnter)
 

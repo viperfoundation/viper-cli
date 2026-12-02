@@ -22,7 +22,7 @@ func chatWith(t *testing.T, msgs ...storedMsg) tuiModel {
 		msgs[i].Peer = friend
 	}
 	m.st.Messages = append(m.st.Messages, msgs...)
-	m, _ = press(m, kDown, kEnter)
+	m, _ = press(m, kDown, kDown, kEnter) // Saved Messages, AI Chat, then the friend
 	return m
 }
 

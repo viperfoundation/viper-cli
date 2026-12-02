@@ -149,8 +149,8 @@ func TestTUISavedMessagesPinned(t *testing.T) {
 	a, b := peerKey(t), peerKey(t)
 	m = feed(m, incomingMsg{from: a, text: "older", at: time.Unix(100, 0)})
 	m = feed(m, incomingMsg{from: b, text: "newer", at: time.Unix(200, 0)})
-	if r := m.rows(); len(r) != 3 || r[0] != m.me || r[1] != b || r[2] != a {
-		t.Fatalf("rows = %v, want saved, newest, older", r)
+	if r := m.rows(); len(r) != 4 || r[0] != m.me || r[1] != aiPeer || r[2] != b || r[3] != a {
+		t.Fatalf("rows = %v, want saved, AI Chat, newest, older", r)
 	}
 	v := m.View()
 	for _, want := range []string{"Saved Messages", "notes to yourself", "encrypted end to end", "Ctrl+N"} {
@@ -247,7 +247,7 @@ func TestTUISendStates(t *testing.T) {
 		}
 		return nil
 	}, ping: func() error { return nil }})
-	m, _ = press(m, kDown, kEnter)
+	m, _ = press(m, kDown, kDown, kEnter)
 	m = typeText(m, "hello there")
 	m, cmd := press(m, kEnter)
 	msgs := m.st.chat(friend)
@@ -301,7 +301,7 @@ func TestTUIIncomingUnread(t *testing.T) {
 	if !strings.Contains(v, shortKey(stranger)) || !strings.Contains(v, "hi from far away") || !strings.Contains(v, " 1 ") {
 		t.Fatal("list row lacks key, preview or unread count")
 	}
-	m, _ = press(m, kDown)
+	m, _ = press(m, kDown, kDown)
 	if m.st.Unread[stranger] != 0 || !strings.Contains(m.View(), "hi from far away") {
 		t.Fatal("opening the chat must clear unread and show the message")
 	}
@@ -354,7 +354,7 @@ func TestTUIPresenceAndRelayStatus(t *testing.T) {
 	}
 	m = feed(m, relayMsg{status: "online", send: func(string, string, string) error { return nil }, ping: func() error { return nil }})
 	m = feed(m, presenceMsg{key: friend, online: true})
-	m, _ = press(m, kDown)
+	m, _ = press(m, kDown, kDown)
 	v := m.View()
 	if !strings.Contains(v, "relay online") || !strings.Contains(v, "● Anna") || !strings.Contains(v, "online") {
 		t.Fatal("relay status or online dot missing")
@@ -448,7 +448,7 @@ func TestTUIOpenChatShowsStoredMessages(t *testing.T) {
 	}
 	r := newTUI(st, m.me, defaultRelayKey)
 	r.w, r.h, r.now = 80, 24, m.now
-	r, _ = press(r, kDown, kEnter)
+	r, _ = press(r, kDown, kDown, kEnter)
 	v := r.View()
 	i, j := strings.Index(v, "first from me"), strings.LastIndex(v, "answer from agent-b") // the list row also previews the last one
 	if i < 0 || j < 0 || i > j {

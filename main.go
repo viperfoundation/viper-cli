@@ -1468,7 +1468,7 @@ func main() {
 
 	// A person at a terminal gets the full-screen UI (tui.go); -plain, -bot and pipes keep the line interface below.
 	if useTUI(*plain, *botFile != "", isTerminal(os.Stdin), isTerminal(os.Stdout)) {
-		runTUI(serverKey, *addrFlag, *tempMode, *netFlag, walletCfg, *p2pAllow)
+		runTUI(serverKey, *addrFlag, *tempMode, *netFlag, walletCfg, *p2pAllow, *llmURL, *model)
 		return
 	}
 
