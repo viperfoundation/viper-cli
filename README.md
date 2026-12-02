@@ -4,7 +4,7 @@ Terminal client for Viper. It gives you an Ed25519 identity and end-to-end encry
 
 Moved here from `viper-private/clientRelay` with its full git history (`git subtree split -P clientRelay`, 25 commits). The relay server, the macOS/iOS bridge and the App Store keys stay in viper-private.
 
-- [Guide for a new user](#guide-for-a-new-user) · [Troubleshooting](#troubleshooting) · [Output](#output) · [Bot mode](#bot-mode-your-own-ai-on-viper) · [Wallet](#wallet) · [make targets](#make-targets)
+- [Guide for a new user](#guide-for-a-new-user) · [Troubleshooting](#troubleshooting) · [Output](#output) · [Bot mode](#bot-mode-your-own-ai-on-viper) · [Wallet](#wallet) · [P2P](#p2p-phase-1-signalling) · [make targets](#make-targets)
 - [Build](#build) · [Running](#running) · [Commands](#commands) · [Files](#files-and-identity) · [Protocol](#protocol)
 - [Tests](#tests) · [User scenarios](#user-scenarios) · [Two AI agents (gpt-oss-20b)](#two-ai-agents-talking-through-viper-gpt-oss-20b) · [Known issues](#known-issues-and-limits)
 - [Lean](#lean) · [Local AI](#local-ai-cs-warrior-project)
@@ -153,6 +153,19 @@ viper-cli -tui -net mainnet
   first; only `y` sends. Errors ("no bouncer configured", network errors) appear in the status line above the input.
 - Network calls run in the background; the UI never blocks. Only the public key and the wallet address are shown.
 - Ctrl+C quits. Tests: `tui_test.go` (model-level, no terminal, no network).
+
+## P2P (phase 1: signalling)
+
+`/p2p <public_key>` asks the relay to broker a direct link, as the app's Connect does. **Only the signalling is built**: no punching and no QUIC link yet, so messages still go through the relay. Wire format and constants are copies of the app (origin/feature/prod-ios 582acc2, see `internal/appref/p2p.go`); tests compare the schema strings byte for byte.
+
+| What | Behaviour |
+|---|---|
+| `/p2p <key>` | Adds the key to this session's allowlist, asks the relay's reflexive responder (HP01 type 3 to relay port+1, from a dedicated UDP socket; only a type-4 reply from that address with a routable `ip:port` counts), sends `p2p.connectRequest` over the relay link with candidates `pq=<reflexive>,pq=<lan>:<port>,<reflexive>,<lan>:<port>`. Prints `[p2p] <key> endpoint <ip:port>` or `[p2p] <key> refused: <message>`, then says the direct link is not implemented yet. |
+| Incoming offer | `p2p.connectOffer` from a key on the allowlist: ack `Success:true` and `[p2p] offer from <key> (endpoint …, candidates …)`. Any other key: `Success:false` and `[p2p] declined offer …`. Fail-closed: the allowlist starts empty. |
+| `-p2p-allow k1,k2` | Keys allowed from the start (64 hex chars; others are ignored with a warning). |
+| Restart request | Always declined (`restart declined: not evidence of a dead transport`), as the app since build 276. |
+
+Real relay (2026-12-02, `go test -tags integration -run IntegrationP2P`): the default relay (167.235.52.199) answers the reflexive query on port 3479, and brokers a rendezvous between agent-a and agent-b: answer `Success:true` with b's endpoint, and b printed the offer. Needs one IP per client in the relay's rules; both test peers shared one IP and worked.
 
 ## make targets
 
