@@ -39,7 +39,9 @@ type probeConn struct {
 	net.PacketConn
 	reflexMu  sync.Mutex // one observeReflexive at a time: the answer channel is shared
 	id        [8]byte
-	learned   sync.Map // [8]byte -> learnedEndpoint: the source of the peer's last probe
+	learnedMu sync.Mutex
+	learned   map[[8]byte]learnedEndpoint // the source of the peer's last probe, at most learnedCap ids
+	learnedQ  [][8]byte                   // first-learned order: the oldest id goes first
 	reflexObs chan string
 	reflexSrc atomic.Pointer[net.UDPAddr]
 	in        chan pktIn
@@ -117,7 +119,7 @@ func (p *probeConn) handleProbe(buf []byte, addr net.Addr) {
 		}
 		var sender [8]byte
 		copy(sender[:], buf[5:13])
-		p.learned.Store(sender, learnedEndpoint{addr: cloneUDPAddr(ua), at: time.Now()})
+		p.learn(sender, learnedEndpoint{addr: cloneUDPAddr(ua), at: time.Now()})
 		if buf[4] == hp01TypeReq {
 			p.sendProbe(ua, hp01TypeAck) // always answer, so the peer finds us too
 		}
@@ -152,12 +154,31 @@ func (p *probeConn) sendProbe(dst *net.UDPAddr, typ byte) {
 
 // learnedAddr is the source of the peer's last probe, if it was heard at or after since.
 func (p *probeConn) learnedAddr(id [8]byte, since time.Time) *net.UDPAddr {
-	if v, ok := p.learned.Load(id); ok {
-		if e := v.(learnedEndpoint); !e.at.Before(since) {
-			return e.addr
-		}
+	p.learnedMu.Lock()
+	defer p.learnedMu.Unlock()
+	if e, ok := p.learned[id]; ok && !e.at.Before(since) {
+		return e.addr
 	}
 	return nil
+}
+
+// learnedCap bounds the learned map: a spoofed REQ costs one slot, and the oldest id is dropped (review, small).
+const learnedCap = 256
+
+func (p *probeConn) learn(id [8]byte, e learnedEndpoint) {
+	p.learnedMu.Lock()
+	defer p.learnedMu.Unlock()
+	if p.learned == nil {
+		p.learned = map[[8]byte]learnedEndpoint{}
+	}
+	if _, ok := p.learned[id]; !ok {
+		p.learnedQ = append(p.learnedQ, id)
+		if len(p.learnedQ) > learnedCap {
+			delete(p.learned, p.learnedQ[0])
+			p.learnedQ = p.learnedQ[1:]
+		}
+	}
+	p.learned[id] = e
 }
 
 // observeReflexive asks the relay's responder (port+1) what source this socket shows; "" when silent.

@@ -309,3 +309,57 @@ func mustBoxed(t *testing.T, id uint32, payload []byte) []byte {
 	}
 	return b
 }
+
+// Review small: spoofed probes cannot grow the learned map past its cap; the oldest entry goes.
+func TestLearnedMapIsBounded(t *testing.T) {
+	me := newParty(t)
+	raw, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pc := newProbeConn(raw, me.pub)
+	t.Cleanup(func() { pc.Close() })
+	cli, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cli.Close()
+	const n = 300
+	var ids [n][8]byte
+	for i := 0; i < n; i++ {
+		ids[i][0], ids[i][1] = byte(i), byte(i>>8)
+		probe := append([]byte("HP01"+string([]byte{hp01TypeReq})), ids[i][:]...)
+		cli.WriteTo(probe, raw.LocalAddr())
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for pc.learnedAddr(ids[n-1], time.Time{}) == nil && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if pc.learnedAddr(ids[n-1], time.Time{}) == nil {
+		t.Fatal("the newest probe was not learned")
+	}
+	if pc.learnedAddr(ids[0], time.Time{}) != nil {
+		t.Fatalf("the oldest of %d spoofed ids is still held: the map is unbounded", n)
+	}
+}
+
+// Review small: Disconnect ends the P2P session; a later connect or offer does not reopen the punched socket.
+func TestNoSocketReopenAfterDisconnect(t *testing.T) {
+	me, x := newParty(t), newParty(t)
+	c := me.client()
+	c.p2p.add(x.hex())
+	if _, err := c.probeSocket(); err != nil {
+		t.Fatal(err)
+	}
+	c.Disconnect()
+	c.connectPunched(x.hex(), []string{"pq=127.0.0.1:9"})
+	c.p2p.mu.Lock()
+	conn, attempts := c.p2p.conn, len(c.p2p.attempts)
+	c.p2p.mu.Unlock()
+	if conn != nil {
+		t.Fatal("the punched socket was reopened after Disconnect")
+	}
+	if attempts != 0 {
+		t.Fatalf("%d punch attempts started after Disconnect", attempts)
+	}
+}

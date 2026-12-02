@@ -116,6 +116,7 @@ func (c *ClientRelay) attachPunchedPeer(conn *quicgo.Conn, inbound bool) {
 // closePunched tears the punched socket down: its listener, transport, and every link on it.
 func (c *ClientRelay) closePunched() {
 	c.p2p.mu.Lock()
+	c.p2p.closed = true
 	peers, attempts := c.p2p.peers, c.p2p.attempts
 	lis, tr, pc := c.p2p.lis, c.p2p.tr, c.p2p.conn
 	c.p2p.peers, c.p2p.attempts, c.p2p.lis, c.p2p.tr, c.p2p.conn = nil, nil, nil, nil, nil
