@@ -93,6 +93,16 @@ type tuiModel struct {
 	run             func(line string) string // runs a registry command, returns its output (blocks: call in a Cmd)
 	wal             walletWin
 	palSel          int
+	p2p             *p2pState                                    // nil = no client
+	p2pConnect      func(peer string) (*P2PConnectAnswer, error) // blocks: call in a Cmd
+	rmPeer          string                                       // /contact asked to remove this contact; waits for y
+}
+
+// p2pDone is the result of a /p2p connect run in the background.
+type p2pDone struct {
+	peer string
+	ans  *P2PConnectAnswer
+	err  error
 }
 
 func newTUI(st *chatStore, me, relayKey string) tuiModel {
@@ -121,9 +131,17 @@ func (m tuiModel) rows() []string {
 		last[msg.Peer] = msg.At
 	}
 	var keys []string
+	seen := map[string]bool{m.me: true}
 	for _, c := range m.st.Contacts {
-		if c.Key != m.me {
+		if !seen[c.Key] {
+			seen[c.Key] = true
 			keys = append(keys, c.Key)
+		}
+	}
+	for _, msg := range m.st.Messages { // a chat with messages stays listed even when it is not a contact
+		if !seen[msg.Peer] {
+			seen[msg.Peer] = true
+			keys = append(keys, msg.Peer)
 		}
 	}
 	sort.SliceStable(keys, func(i, j int) bool { return last[keys[i]] > last[keys[j]] })
@@ -248,6 +266,17 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.wal.msg, m.wal.msgErr = fmt.Sprintf("%s. tx hash: %x", msg.what, msg.hash), false
 		return m, m.refreshWallet()
+	case p2pDone:
+		switch {
+		case msg.err != nil:
+			m.flash = "P2P not started: " + msg.err.Error()
+		case !msg.ans.Success:
+			m.p2p.forget(msg.peer)
+			m.flash = "P2P refused by " + m.name(msg.peer) + ": " + msg.ans.Message
+		default:
+			m.flash = "P2P on for " + m.name(msg.peer) + " (signalling only, no direct link yet)"
+		}
+		return m, nil
 	case cmdDone:
 		out := strings.TrimSpace(ansi.Strip(msg.out))
 		if out == "" {
@@ -282,7 +311,7 @@ func (m tuiModel) subscribe() tea.Cmd {
 // receive stores an incoming message and reports whether it opened a new chat.
 func (m *tuiModel) receive(in incomingMsg) bool {
 	cur := m.current()
-	added := m.st.addContact(in.from, "")
+	added := m.st.addIncoming(in.from)
 	m.seq++
 	m.st.Messages = append(m.st.Messages, storedMsg{ID: fmt.Sprintf("in-%d-%d", in.at.UnixNano(), m.seq),
 		Peer: in.from, Text: in.text, At: in.at.Unix()})
@@ -303,26 +332,43 @@ func indexOf(xs []string, x string) int {
 	return 0
 }
 
+// openNaming opens New Chat; in someone's chat the key is filled in and the cursor is on the name, so a stranger
+// who wrote first can be saved as a contact without copying a key the chat shows only shortened.
+func (m *tuiModel) openNaming() {
+	m.ov, m.newField, m.newErr = ovNewChat, 0, ""
+	m.newKey.SetValue("")
+	m.newName.SetValue("")
+	m.newKey.Focus()
+	m.newName.Blur()
+	if cur := m.current(); cur != m.me {
+		m.newKey.SetValue(cur)
+		if c := m.st.contact(cur); c != nil {
+			m.newName.SetValue(c.Name)
+		}
+		m.switchNewField(1)
+	}
+}
+
 func (m tuiModel) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	m.flash = ""
+	if m.rmPeer != "" && k.String() != "ctrl+c" { // /contact remove: only a plain y confirms
+		peer := m.rmPeer
+		m.rmPeer = ""
+		if k.String() == "y" {
+			m.st.removeContact(peer)
+			m.save()
+			m.sel = indexOf(m.rows(), peer) // the chat stays listed if it has messages, else the list shifts
+			m.flash = "Removed " + m.name(peer) + " from contacts (chat kept)"
+			return m, m.subscribe()
+		}
+		m.flash = "Contact kept"
+		return m, nil
+	}
 	switch k.String() {
 	case "ctrl+c":
 		return m, tea.Quit
 	case "ctrl+n":
-		m.ov, m.newField, m.newErr = ovNewChat, 0, ""
-		m.newKey.SetValue("")
-		m.newName.SetValue("")
-		m.newKey.Focus()
-		m.newName.Blur()
-		// In someone's chat: name that person (key filled in, cursor on the name), so a stranger who
-		// wrote first can be saved as a contact without copying a key the chat shows only shortened.
-		if cur := m.current(); cur != m.me {
-			m.newKey.SetValue(cur)
-			if c := m.st.contact(cur); c != nil {
-				m.newName.SetValue(c.Name)
-			}
-			m.switchNewField(1)
-		}
+		m.openNaming()
 		return m, nil
 	case "ctrl+p":
 		m.ov = ovProfile
@@ -584,7 +630,9 @@ func (m tuiModel) View() string {
 	}
 
 	foot := dim.Render(" ↑↓ chats · Enter open/send · Tab focus · Ctrl+N new chat · Ctrl+P profile · Ctrl+W wallet · / commands · ? help · Ctrl+C quit")
-	if m.flash != "" {
+	if m.rmPeer != "" {
+		foot = " " + warn.Render("Remove "+m.name(m.rmPeer)+" from contacts? Messages stay. y confirms, any other key cancels")
+	} else if m.flash != "" {
 		foot = " " + warn.Render(m.flash)
 	}
 	return header + "\n" + body + "\n" + ansi.Truncate(foot, w, "…")
@@ -666,6 +714,11 @@ func (m tuiModel) chatView(w, h int) string {
 		sub = dim.Render("your notes, encrypted to your own key")
 	} else if m.online[peer] {
 		sub = green.Render("online")
+	}
+	if peer != m.me && m.p2p != nil {
+		if s := m.p2p.status(peer); s != "" {
+			sub += "  " + green.Render("p2p: "+s)
+		}
 	}
 	head := []string{
 		spread(" "+bold.Render(m.name(peer))+"  "+sub, "", iw),
@@ -782,7 +835,8 @@ func helpView() string {
 		{"Ctrl+W", "wallet: balance, activate, send (asks y to confirm)"},
 		{"/", "in a chat: commands list; Tab/Enter completes"},
 		{"/wallet send 0.1", "pay this chat's person (never sent as a message)"},
-		{"/p2p", "direct-link signalling with this chat's person"},
+		{"/p2p", "toggle P2P with this chat's person (phase 1: signalling only, no direct link yet)"},
+		{"/contact [name]", "toggle this chat's person as a contact (removing asks y; messages stay)"},
 		{"?", "this help (from the list)"},
 		{"Ctrl+C", "quit"},
 	}
@@ -835,6 +889,7 @@ func runTUI(serverKey, addr string, temp bool, net string, cfg walletConfig, p2p
 	m := newTUI(st, publicKeyToHex(client.publicKey), serverKey)
 	client.p2p.allowCSV(p2pAllow)
 	m.wallet = newWalletCtl(client.privateKey, net, cfg)
+	m.p2p, m.p2pConnect = &client.p2p, client.p2pConnect
 	// Registry commands run here with their output captured; confirm always says no, so only the Wallet window's `y` can move money.
 	m.run = func(line string) string {
 		var out strings.Builder

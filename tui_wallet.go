@@ -6,6 +6,8 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
+	"encoding/hex"
 	"fmt"
 	"sort"
 	"strings"
@@ -95,6 +97,22 @@ func (m tuiModel) walletAddr() string {
 	return a.String()
 }
 
+// theirAddr is the wallet address of the open chat's person (their key is their wallet key); "" in Saved Messages.
+func (m tuiModel) theirAddr() string {
+	if m.wallet == nil || m.current() == m.me {
+		return ""
+	}
+	raw, err := hex.DecodeString(m.current())
+	if err != nil || len(raw) != ed25519.PublicKeySize {
+		return ""
+	}
+	a, err := walletAddress(ed25519.PublicKey(raw), m.wallet.net)
+	if err != nil {
+		return ""
+	}
+	return a.String()
+}
+
 func (m *tuiModel) walletErr(err error) {
 	m.wal.msg, m.wal.msgErr, m.wal.state = err.Error(), true, wsMain
 }
@@ -108,7 +126,7 @@ func (m *tuiModel) askSend(peer string, amt tlb.Coins) {
 	}
 	w := m.wallet
 	m.wal.state, m.wal.msg, m.wal.msgErr = wsConfirm, "", false
-	m.wal.prompt = fmt.Sprintf("Send %s TON to %s (peer %s) on %s?", amt.String(), to, shortKey(peer), w.net)
+	m.wal.prompt = fmt.Sprintf("Send %s TON to %s · V3R2 · %s (%s)?", amt.String(), m.name(peer), to, w.net)
 	m.wal.do = m.transferCmd("Sent "+amt.String()+" TON", to, amt, false)
 }
 
@@ -185,6 +203,14 @@ func (m tuiModel) walletKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		} else {
 			m.flash = "Wallet address is copied"
 		}
+	case "t":
+		if a := m.theirAddr(); a != "" {
+			if err := m.copy(a); err != nil {
+				m.flash = "copy failed; select the address with the mouse"
+			} else {
+				m.flash = "Their wallet address is copied"
+			}
+		}
 	case "r":
 		return m, m.refreshWallet()
 	case "a":
@@ -214,7 +240,7 @@ func (m *tuiModel) walletField(f int) {
 
 func (m tuiModel) walletView() string {
 	w := m.wal
-	row := func(k, v string) string { return lipgloss.NewStyle().Foreground(accent).Width(10).Render(k) + v }
+	row := func(k, v string) string { return lipgloss.NewStyle().Foreground(accent).Width(14).Render(k) + v }
 	status := map[string]string{"yes": green.Render("active"), "no": warn.Render("not active (press a to activate)"),
 		"unknown": dim.Render("unknown"), "…": dim.Render("…")}[w.active]
 	bal := w.bal
@@ -231,6 +257,10 @@ func (m tuiModel) walletView() string {
 		"",
 	}
 	hint := "a activate · s send · r refresh · c copy address · Esc close"
+	if t := m.theirAddr(); t != "" {
+		lines = append(lines[:2], append([]string{row("Their wallet", bold.Render(t)+dim.Render("  ("+m.name(m.current())+"'s wallet)"))}, lines[2:]...)...)
+		hint = "a activate · s send to them · t copy their address · r refresh · c copy mine · Esc close"
+	}
 	field := func(i int, label string, in textinput.Model) string {
 		in.Width = 62
 		c := lipgloss.Color("240")
@@ -264,14 +294,25 @@ func (m tuiModel) walletView() string {
 
 // ---- "/" command palette ----
 
-// palette: the registry commands matching what is typed after a leading "/" (empty once a space is typed).
+// tuiCmds are the in-chat commands, exactly these (Saved Messages: only /wallet). The chat supplies the key.
+func (m tuiModel) tuiCmds() []cmdSpec {
+	cs := []cmdSpec{{Name: "/wallet", Usage: "/wallet", Help: "open the Wallet window (Ctrl+W); /wallet send <amount> pays this chat's person"}}
+	if m.current() != m.me {
+		cs = append(cs,
+			cmdSpec{Name: "/p2p", Usage: "/p2p", Help: "toggle P2P with this person (signalling only for now, no direct link)"},
+			cmdSpec{Name: "/contact", Usage: "/contact [name]", Help: "toggle this person as a contact (removing asks y; messages stay)"})
+	}
+	return cs
+}
+
+// palette: the in-chat commands matching what is typed after a leading "/" (empty once a space is typed).
 func (m tuiModel) palette() []cmdSpec {
 	v := m.input.Value()
 	if m.focus != focusInput || m.ov != ovNone || !strings.HasPrefix(v, "/") || strings.Contains(v, " ") {
 		return nil
 	}
 	var out []cmdSpec
-	for _, c := range registry {
+	for _, c := range m.tuiCmds() {
 		if strings.HasPrefix(c.Name, v) {
 			out = append(out, c)
 		}
@@ -330,11 +371,13 @@ func (m tuiModel) paletteKey(k tea.KeyMsg, items []cmdSpec) (tuiModel, bool) {
 	return m, true
 }
 
-// command runs one "/…" line typed in the open chat. It never becomes a chat message.
+// command runs one "/…" line typed in the open chat. It never becomes a chat message, and the key always
+// comes from the chat: a key typed after the command is ignored.
 func (m tuiModel) command(line string) (tea.Model, tea.Cmd) {
-	name, _, _ := strings.Cut(line, " ")
+	name, rest, _ := strings.Cut(line, " ")
+	rest = strings.TrimSpace(rest)
 	known := false
-	for _, c := range registry {
+	for _, c := range m.tuiCmds() {
 		known = known || c.Name == name
 	}
 	if !known {
@@ -352,14 +395,13 @@ func (m tuiModel) command(line string) (tea.Model, tea.Cmd) {
 		cmd := m.openWallet()
 		switch args.sub {
 		case "send":
-			to := args.to
-			if to == "" {
-				to = peer
-			}
-			if to == m.me && args.to == "" {
-				m.walletErr(fmt.Errorf("open a chat with a person first, or: /wallet send %s to <public_key>", args.amount.String()))
+			if peer == m.me {
+				m.walletErr(fmt.Errorf("open a chat with a person first: /wallet send %s pays the person of the open chat", args.amount.String()))
 			} else if m.ov == ovWallet {
-				m.askSend(strings.ToLower(to), args.amount)
+				m.askSend(peer, args.amount)
+				if args.to != "" {
+					m.flash = "key ignored: the chat's person is used"
+				}
 			}
 		case "activate":
 			if m.ov == ovWallet {
@@ -368,20 +410,39 @@ func (m tuiModel) command(line string) (tea.Model, tea.Cmd) {
 		}
 		return m, cmd
 	case "/p2p":
-		if line == "/p2p" {
-			if peer == m.me {
-				m.flash = "open a chat with a person first, or: /p2p <public_key>"
-				return m, nil
-			}
-			line += " " + peer
+		if rest != "" {
+			m.flash = "/p2p takes no key: it uses this chat's person"
+			return m, nil
 		}
-	case "exit":
-		return m, tea.Quit
+		if m.p2p == nil || m.p2pConnect == nil {
+			m.flash = "not connected to the relay yet"
+			return m, nil
+		}
+		if m.p2p.status(peer) != "" {
+			m.p2p.forget(peer)
+			m.flash = "P2P off for " + m.name(peer)
+			return m, nil
+		}
+		connect := m.p2pConnect
+		m.flash = "P2P: asking for a link to " + m.name(peer) + "…"
+		return m, func() tea.Msg { a, err := connect(peer); return p2pDone{peer, a, err} }
+	case "/contact":
+		if m.st.isContact(peer) {
+			m.rmPeer = peer
+			return m, nil
+		}
+		if rest == "" {
+			m.openNaming()
+			return m, nil
+		}
+		if _, isKey := normP2PKey(rest); isKey {
+			m.flash = "/contact takes a name, not a key: it uses this chat's person"
+			return m, nil
+		}
+		m.st.addContact(peer, rest)
+		m.save()
+		m.flash = rest + " added to contacts"
+		return m, m.subscribe()
 	}
-	if m.run == nil {
-		m.flash = "not connected to the relay yet"
-		return m, nil
-	}
-	run := m.run
-	return m, func() tea.Msg { return cmdDone{line, run(line)} }
+	return m, nil
 }

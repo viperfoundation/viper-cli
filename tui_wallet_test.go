@@ -1,6 +1,11 @@
 package main
 
 import (
+	"crypto/ed25519"
+	"encoding/hex"
+	"github.com/xssnick/tonutils-go/tl"
+	"github.com/xssnick/tonutils-go/ton/wallet"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -56,14 +61,27 @@ func TestTUIPaletteFilters(t *testing.T) {
 	m, _, _, _, _ := walletTUI(t)
 	m = typeText(m, "/")
 	v := ansi.Strip(m.View())
-	for _, want := range []string{"/wallet", "/p2p", "/msg", "/history", "/online"} {
+	for _, want := range []string{"/wallet", "/p2p", "/contact [name]"} {
 		if !strings.Contains(v, want) {
 			t.Fatalf("palette after / lacks %s:\n%s", want, v)
 		}
 	}
+	for _, no := range []string{"/msg", "/history", "/online", "exit"} {
+		if strings.Contains(v, no) {
+			t.Fatalf("palette lists %s:\n%s", no, v)
+		}
+	}
+	if got := m.palette(); len(got) != 3 || got[0].Name != "/contact" || got[1].Name != "/p2p" || got[2].Name != "/wallet" {
+		t.Fatalf("palette in a chat: %+v", got)
+	}
+	m.selectRow(0)
+	if got := m.palette(); len(got) != 1 || got[0].Name != "/wallet" {
+		t.Fatalf("palette in Saved Messages: %+v", got)
+	}
+	m.selectRow(1)
 	m = typeText(m, "w")
 	v = ansi.Strip(m.View())
-	if !strings.Contains(v, "TON wallet") || strings.Contains(v, "send encrypted message") {
+	if !strings.Contains(v, "Wallet window") || strings.Contains(v, "/p2p") {
 		t.Fatalf("/w must leave only /wallet:\n%s", v)
 	}
 	m, _ = press(m, kEnter) // completes, does not run
@@ -158,7 +176,7 @@ func TestTUIWalletSendInChatNeverReachesRelay(t *testing.T) {
 	m = typeText(m, "/wallet send 0.1")
 	m, cmd := press(m, kEnter)
 	m = exec(m, cmd)
-	if m.ov != ovWallet || m.wal.state != wsConfirm || !strings.Contains(m.wal.prompt, shortKey(peer)) || !strings.Contains(m.wal.prompt, "0.1 TON") {
+	if m.ov != ovWallet || m.wal.state != wsConfirm || !strings.Contains(m.wal.prompt, "Anna · V3R2 · "+usedAddr(t, m, peer)) || !strings.Contains(m.wal.prompt, "0.1 TON") {
 		t.Fatalf("must ask to confirm a send to the chat peer: %+v", m.wal)
 	}
 	if len(m.st.Messages) != before || *sent != 0 || len(relay.queries) != 0 || len(ch.sends) != 0 {
@@ -181,6 +199,51 @@ func TestTUIWalletSendInChatNeverReachesRelay(t *testing.T) {
 	}
 }
 
+// usedAddr: the address a send to peer really goes to (non-bounceable form of the same V3R2 account).
+func usedAddr(t *testing.T, m tuiModel, peer string) string {
+	t.Helper()
+	a, err := m.wallet.sendTarget(peer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := walletAddrOf(t, m, peer); a.Bounce(true).String() != w {
+		t.Fatalf("send target %s is not the V3R2 account %s", a, w)
+	}
+	return a.String()
+}
+
+func walletAddrOf(t *testing.T, m tuiModel, peerHex string) string {
+	t.Helper()
+	raw, _ := hex.DecodeString(peerHex)
+	a, err := wallet.AddressFromPubKey(ed25519.PublicKey(raw), wallet.V3R2, wallet.DefaultSubwallet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a.Testnet(m.wallet.net == "testnet").Bounce(true).String()
+}
+
+func TestTUIWalletShowsTheirAddress(t *testing.T) {
+	m, peer, _, _, _ := walletTUI(t)
+	m, cmd := press(m, kCtrlW)
+	m = exec(m, cmd)
+	want := walletAddrOf(t, m, peer)
+	if m.theirAddr() != want || !strings.Contains(ansi.Strip(m.View()), "Their wallet") || !strings.Contains(ansi.Strip(m.View()), want) {
+		t.Fatalf("their address %q want %q", m.theirAddr(), want)
+	}
+	var copied string
+	m.copy = func(s string) error { copied = s; return nil }
+	m, _ = press(m, runeKey('t'))
+	if copied != want {
+		t.Fatalf("t copied %q", copied)
+	}
+	m.ov = ovNone
+	m.selectRow(0)
+	m, _ = press(m, kCtrlW)
+	if m.theirAddr() != "" || strings.Contains(ansi.Strip(m.View()), "Their wallet") {
+		t.Fatal("Saved Messages shows only our own wallet")
+	}
+}
+
 func TestTUIWalletSendInSavedMessagesNeedsKey(t *testing.T) {
 	m, _, _, relay, _ := walletTUI(t)
 	m.selectRow(0)
@@ -191,15 +254,147 @@ func TestTUIWalletSendInSavedMessagesNeedsKey(t *testing.T) {
 	}
 }
 
-func TestTUIP2PWithoutKeyUsesChatPeer(t *testing.T) {
-	m, peer, _, _, _ := walletTUI(t)
-	var got string
-	m.run = func(line string) string { got = line; return "ok" }
-	m = typeText(m, "/p2p")
+// p2pTUI wires the model to a real client with a fake relay (answers every connectRequest with success).
+func p2pTUI(t *testing.T) (m tuiModel, peer string, relay *fakeRelay) {
+	m, peer, _, _, _ = walletTUI(t)
+	me := newParty(t)
+	refl, _ := fakeResponder(t, func(*net.UDPAddr) []byte {
+		s := "203.0.113.9:4444"
+		return append([]byte("HP01\x04"+string(rune(len(s)))), s...)
+	})
+	c := me.client()
+	c.serverAddr = refl
+	relay = &fakeRelay{respond: func(q, r tl.Serializable) error {
+		*r.(*P2PConnectAnswer) = P2PConnectAnswer{Success: true, Endpoint: "198.51.100.2:777"}
+		return nil
+	}}
+	c.rldp = relay
+	t.Cleanup(func() {
+		if c.p2p.conn != nil {
+			c.p2p.conn.Close()
+		}
+	})
+	m.p2p, m.p2pConnect = &c.p2p, c.p2pConnect
+	return m, peer, relay
+}
+
+func chatCmd(t *testing.T, m tuiModel, line string) tuiModel {
+	t.Helper()
+	m = typeText(m, line)
 	m, cmd := press(m, kEnter)
-	m = exec(m, cmd)
-	if got != "/p2p "+peer || m.flash != "ok" {
-		t.Fatalf("ran %q flash %q", got, m.flash)
+	return exec(m, cmd)
+}
+
+func TestTUIP2PToggle(t *testing.T) {
+	m, peer, relay := p2pTUI(t)
+	before := len(m.st.Messages)
+	m = chatCmd(t, m, "/p2p")
+	if len(relay.queries) != 1 || relay.queries[0].query.(P2PConnectRequest).TargetPubKey != peer || !m.p2p.allowed(peer) {
+		t.Fatalf("on: queries %d allowed %v", len(relay.queries), m.p2p.allowed(peer))
+	}
+	if !strings.Contains(m.flash, "P2P on for Anna") || !strings.Contains(m.flash, "signalling only") || !strings.Contains(ansi.Strip(m.View()), "p2p: requested") {
+		t.Fatalf("on: flash %q", m.flash)
+	}
+	m = chatCmd(t, m, "/p2p")
+	if len(relay.queries) != 1 || m.p2p.allowed(peer) || m.flash != "P2P off for Anna" || strings.Contains(ansi.Strip(m.View()), "p2p: requested") {
+		t.Fatalf("off: queries %d allowed %v flash %q", len(relay.queries), m.p2p.allowed(peer), m.flash)
+	}
+	m = chatCmd(t, m, "/p2p")
+	if len(relay.queries) != 2 || !m.p2p.allowed(peer) || !strings.Contains(ansi.Strip(m.View()), "p2p: requested") {
+		t.Fatal("on again sends a new request")
+	}
+	m.p2p.mark(peer, true)
+	if !strings.Contains(ansi.Strip(m.View()), "p2p: offer accepted") {
+		t.Fatal("accepted offer shows in the header")
+	}
+	if len(m.st.Messages) != before {
+		t.Fatal("/p2p must add no chat line")
+	}
+	// a typed key is never used
+	other := peerKey(t)
+	m = chatCmd(t, m, "/p2p "+other)
+	if len(relay.queries) != 2 || m.p2p.allowed(other) {
+		t.Fatal("a typed key must be ignored")
+	}
+}
+
+func TestTUIP2PRefusedStaysOff(t *testing.T) {
+	m, peer, relay := p2pTUI(t)
+	relay.respond = func(q, r tl.Serializable) error {
+		*r.(*P2PConnectAnswer) = P2PConnectAnswer{Message: "rendezvous unavailable"}
+		return nil
+	}
+	m = chatCmd(t, m, "/p2p")
+	if m.p2p.status(peer) != "" || !strings.Contains(m.flash, "refused") {
+		t.Fatalf("flash %q status %q", m.flash, m.p2p.status(peer))
+	}
+}
+
+func TestTUIContactToggle(t *testing.T) {
+	m, peer, _, relay, sent := walletTUI(t)
+	m.st.removeContact(peer)
+	m.st.Messages = append(m.st.Messages, storedMsg{ID: "in-1", Peer: peer, Text: "hi", At: 1})
+	if m.st.isContact(peer) || indexOf(m.rows(), peer) == 0 {
+		t.Fatal("a chat with messages is listed without being a contact")
+	}
+	before := len(m.st.Messages)
+	m = chatCmd(t, m, "/contact Bobby")
+	if c := m.st.contact(peer); c == nil || c.Name != "Bobby" || !m.st.isContact(peer) || !strings.Contains(m.flash, "added") {
+		t.Fatalf("add: %+v flash %q", m.st.contact(peer), m.flash)
+	}
+	m = chatCmd(t, m, "/contact")
+	if m.rmPeer != peer || !strings.Contains(ansi.Strip(m.View()), "Remove Bobby from contacts") {
+		t.Fatal("remove asks first")
+	}
+	m, _ = press(m, kN)
+	if m.rmPeer != "" || !m.st.isContact(peer) {
+		t.Fatal("n cancels")
+	}
+	m = chatCmd(t, m, "/contact")
+	m, _ = press(m, kY)
+	if m.st.contact(peer) != nil || len(m.st.Messages) != before || m.rows()[m.sel] != peer {
+		t.Fatalf("y removes the contact only, messages stay: %+v", m.st.Contacts)
+	}
+	// persisted: reload keeps the messages, not the contact
+	s2, err := loadStore(m.st.path)
+	if err != nil || s2.contact(peer) != nil || len(s2.Messages) != before {
+		t.Fatalf("reload: %v %+v", err, s2)
+	}
+	// no name: opens the naming field for this chat's key
+	m = chatCmd(t, m, "/contact")
+	if m.ov != ovNewChat || m.newKey.Value() != peer || m.newField != 1 {
+		t.Fatal("/contact without a name opens the naming field")
+	}
+	m.ov = ovNone
+	m = chatCmd(t, m, "/contact "+peerKey(t))
+	if m.st.isContact(peer) || m.ov != ovNone {
+		t.Fatal("a typed key is not a name")
+	}
+	if len(m.st.Messages) != before || *sent != 0 || len(relay.queries) != 0 {
+		t.Fatal("/contact is never a chat message and never reaches the relay")
+	}
+	m.selectRow(0)
+	m = chatCmd(t, m, "/contact Me")
+	if !strings.Contains(m.flash, "unknown command") || len(m.st.Contacts) != 0 {
+		t.Fatalf("not available in Saved Messages: %q", m.flash)
+	}
+}
+
+func TestStoreOldFileKeepsContactsAndAutoFlag(t *testing.T) {
+	s := &chatStore{}
+	s.addIncoming("aa")
+	if s.isContact("aa") {
+		t.Fatal("sender who wrote first is not a contact")
+	}
+	s.addContact("aa", "Anna")
+	if !s.isContact("aa") {
+		t.Fatal("naming makes a contact")
+	}
+	path := filepath.Join(t.TempDir(), chatsFile)
+	os.WriteFile(path, []byte(`{"contacts":[{"key":"aa"}],"messages":[]}`), 0600)
+	old, _ := loadStore(path)
+	if !old.isContact("aa") {
+		t.Fatal("entries of old files stay contacts")
 	}
 }
 
@@ -214,7 +409,7 @@ func TestTUIProfileShowsWalletAddress(t *testing.T) {
 		t.Fatal("w in the profile opens the wallet")
 	}
 	h := ansi.Strip(helpView())
-	for _, s := range []string{"Ctrl+W", "/wallet send", "/p2p"} {
+	for _, s := range []string{"Ctrl+W", "/wallet send", "/p2p", "/contact"} {
 		if !strings.Contains(h, s) {
 			t.Fatalf("help lacks %s", s)
 		}

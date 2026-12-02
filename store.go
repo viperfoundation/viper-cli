@@ -15,6 +15,9 @@ const chatsFile = "viper_chats.json"
 type contact struct {
 	Key  string `json:"key"`
 	Name string `json:"name,omitempty"`
+	// Auto: added only because this person wrote first; not a contact the user chose. Old files have no
+	// flag, so every entry in them stays a contact.
+	Auto bool `json:"auto,omitempty"`
 }
 
 // Message states follow the app: pending (clock), sent (relay accepted), failed; "" = received.
@@ -94,9 +97,35 @@ func (s *chatStore) contact(key string) *contact {
 	return nil
 }
 
-// addContact adds key (or renames it when name is given) and reports whether it was new.
+// isContact: a contact the user chose (an Auto entry is only a chat with someone who wrote first).
+func (s *chatStore) isContact(key string) bool {
+	c := s.contact(key)
+	return c != nil && !c.Auto
+}
+
+// addIncoming makes sure a sender has an entry (for presence), without making them a contact.
+func (s *chatStore) addIncoming(key string) bool {
+	if s.contact(key) != nil {
+		return false
+	}
+	s.Contacts = append(s.Contacts, contact{Key: key, Auto: true})
+	return true
+}
+
+// removeContact drops the contact entry only; the chat's messages stay.
+func (s *chatStore) removeContact(key string) {
+	for i := range s.Contacts {
+		if s.Contacts[i].Key == key {
+			s.Contacts = append(s.Contacts[:i], s.Contacts[i+1:]...)
+			return
+		}
+	}
+}
+
+// addContact adds key as a real contact (or renames it when name is given) and reports whether it was new.
 func (s *chatStore) addContact(key, name string) bool {
 	if c := s.contact(key); c != nil {
+		c.Auto = false
 		if name != "" {
 			c.Name = name
 		}

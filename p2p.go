@@ -27,7 +27,9 @@ func init() {
 type p2pState struct {
 	mu    sync.Mutex
 	allow map[string]bool
-	conn  net.PacketConn // dedicated probe socket, opened by the first /p2p
+	asked map[string]bool // we sent this peer a request that was answered with success
+	offer map[string]bool // this peer's offer was accepted
+	conn  net.PacketConn  // dedicated probe socket, opened by the first /p2p
 }
 
 func normP2PKey(k string) (string, bool) {
@@ -61,6 +63,45 @@ func (p *p2pState) add(k string) bool {
 	}
 	p.allow[k] = true
 	return true
+}
+
+// mark records a request we sent (offer=false) or an offer we accepted (offer=true).
+func (p *p2pState) mark(k string, offer bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	m := &p.asked
+	if offer {
+		m = &p.offer
+	}
+	if *m == nil {
+		*m = map[string]bool{}
+	}
+	(*m)[strings.ToLower(k)] = true
+}
+
+// forget removes k from the allowlist (its offers are declined again) and drops the session state.
+func (p *p2pState) forget(k string) {
+	k = strings.ToLower(strings.TrimSpace(k))
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	delete(p.allow, k)
+	delete(p.asked, k)
+	delete(p.offer, k)
+}
+
+// status: "offer accepted", "requested" or "" (not connected; still allowed).
+func (p *p2pState) status(k string) string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	switch {
+	case !p.allow[k]:
+		return ""
+	case p.offer[k]:
+		return "offer accepted"
+	case p.asked[k]:
+		return "requested"
+	}
+	return ""
 }
 
 func (p *p2pState) allowed(k string) bool {
@@ -163,6 +204,9 @@ func (c *ClientRelay) p2pConnect(key string) (*P2PConnectAnswer, error) {
 	if err := c.rldp.DoQuery(ctx, 8192, req, &ans); err != nil {
 		return nil, fmt.Errorf("rendezvous query failed: %v", err)
 	}
+	if ans.Success {
+		c.p2p.mark(key, false)
+	}
 	return &ans, nil
 }
 
@@ -194,6 +238,7 @@ func (c *ClientRelay) handleP2P(transferID []byte, query *rldp.Query) error {
 		from := strings.ToLower(d.FromPubKey)
 		ok := c.p2p.allowed(from)
 		if ok {
+			c.p2p.mark(from, true)
 			c.Output(fmt.Sprintf("\n%s offer from %s (endpoint %s, candidates %s)\n", tag("p2p"), from, d.Endpoint, d.Candidates))
 		} else {
 			c.Output(fmt.Sprintf("\n%s declined offer from %s: not on the allowlist (/p2p <key> or -p2p-allow)\n", tag("p2p"), from))
