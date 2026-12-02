@@ -1069,7 +1069,15 @@ func runTUI(serverKey, addr string, temp bool, net string, cfg walletConfig, p2p
 	if err == nil {
 		os.Stdout = devnull
 	}
-	log.SetOutput(io.Discard) // shortcut: logs are dropped in the TUI; run -plain to see them
+	// The TUI owns the screen, so log lines go to a file next to the chats. Only log.Printf lines land there:
+	// stdout (which prints decrypted text) stays /dev/null.
+	if lf, err := os.OpenFile(logFile, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
+		log.SetOutput(lf)
+		log.SetFlags(log.LstdFlags | log.Lmicroseconds)
+		log.Printf("%s viper-cli TUI started", tag("info"))
+	} else {
+		log.SetOutput(io.Discard)
+	}
 
 	client, err := NewClientRelay(serverKey, temp)
 	if err != nil {

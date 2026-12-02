@@ -12,6 +12,9 @@ import (
 
 const chatsFile = "viper_chats.json"
 
+// logFile is the TUI log next to the chats: relay, P2P and message ids, never message text or keys.
+const logFile = "viper-cli.log"
+
 type contact struct {
 	Key  string `json:"key"`
 	Name string `json:"name,omitempty"`

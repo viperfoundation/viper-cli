@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"log"
 	"net"
 	"sort"
 	"strconv"
@@ -204,6 +205,7 @@ func (c *ClientRelay) p2pConnect(key string) (*P2PConnectAnswer, error) {
 	if err := c.rldp.DoQuery(ctx, 8192, req, &ans); err != nil {
 		return nil, fmt.Errorf("rendezvous query failed: %v", err)
 	}
+	log.Printf("%s connect %s reflexive %q candidates %s -> success %v endpoint %s msg %q", tag("p2p"), key, reflexive, req.Candidates, ans.Success, ans.Endpoint, ans.Message)
 	if ans.Success {
 		c.p2p.mark(key, false)
 	}
@@ -237,6 +239,7 @@ func (c *ClientRelay) handleP2P(transferID []byte, query *rldp.Query) error {
 	case P2PConnectOffer:
 		from := strings.ToLower(d.FromPubKey)
 		ok := c.p2p.allowed(from)
+		log.Printf("%s offer from %s endpoint %s candidates %s -> ack %v", tag("p2p"), from, d.Endpoint, d.Candidates, ok)
 		if ok {
 			c.p2p.mark(from, true)
 			c.Output(fmt.Sprintf("\n%s offer from %s (endpoint %s, candidates %s)\n", tag("p2p"), from, d.Endpoint, d.Candidates))
@@ -245,6 +248,7 @@ func (c *ClientRelay) handleP2P(transferID []byte, query *rldp.Query) error {
 		}
 		ans = P2PConnectOfferAck{Success: ok, QueryID: d.QueryID}
 	case P2PRestartRequest:
+		log.Printf("%s restart request from %s reason %q -> declined", tag("p2p"), d.RequesterPubKey, d.Reason)
 		msg := "restart declined: not evidence of a dead transport" // declined since app build 276
 		if !strings.EqualFold(d.TargetPubKey, publicKeyToHex(c.publicKey)) {
 			msg = "restart target mismatch"

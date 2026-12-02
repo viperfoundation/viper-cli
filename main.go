@@ -774,6 +774,7 @@ func (c *ClientRelay) handleQuery(transferID []byte, query *rldp.Query) error {
 	}
 	switch data := query.Data.(type) {
 	case ChatMessage:
+		log.Printf("%s recv from %s id %x len %d", tag("msg"), data.From, data.MessageID, len(data.Content))
 		// Handle server shutdown
 		if data.From == "server" && data.Content == "/server_shutdown" {
 			c.Output("\n" + tag("warn") + " Relay server is shutting down...")
@@ -1132,6 +1133,7 @@ func (c *ClientRelay) deliver(msg ChatMessage) error {
 	var response ChatResponse
 	err := c.query(ctx, 1024, msg, &response)
 	cancel()
+	log.Printf("%s send to %s id %x len %d: err=%v ok=%v %q", tag("msg"), msg.To, msg.MessageID, len(msg.Content), err, response.Success, response.Message)
 
 	switch {
 	case err != nil:
