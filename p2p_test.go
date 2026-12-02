@@ -249,7 +249,7 @@ func TestP2PCommandSignalling(t *testing.T) {
 			}}
 			c.rldp = f
 			out := captureStdout(t, func() { runP2P(&session{c: c}, "/p2p "+peer.hex()) })
-			t.Cleanup(func() { c.p2p.conn.Close() })
+			t.Cleanup(func() { c.closePunched() })
 			req := f.queries[0].query.(P2PConnectRequest)
 			cands := splitCandidates(req.Candidates)
 			if req.FromPubKey != me.hex() || req.TargetPubKey != peer.hex() || len(req.QueryID) != 32 || len(cands) < 2 || cands[0] != "pq=203.0.113.9:4444" || cands[len(cands)-1] == "" {

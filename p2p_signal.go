@@ -22,8 +22,10 @@ func (c *ClientRelay) reverseRendezvous(peerHex string) {
 	if c.punchedPeer(peerHex) != nil || !c.p2p.reverseDue(peerHex, time.Now(), p2pReverseCooldown) {
 		return
 	}
-	pc, err := c.probeSocket()
-	if err != nil {
+	c.p2p.mu.Lock()
+	pc := c.p2p.conn // never opens a socket: a torn-down client must not come back to life
+	c.p2p.mu.Unlock()
+	if pc == nil {
 		return
 	}
 	qid := make([]byte, 32)
