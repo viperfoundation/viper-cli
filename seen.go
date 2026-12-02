@@ -52,10 +52,26 @@ func (s *seenSet) has(peer string, id []byte) bool {
 	return ok
 }
 
+// addIfNew records the message and reports true only if it was not recorded yet: the check and the insert are one step,
+// so two paths delivering the same id at once show it once (review 4).
+func (s *seenSet) addIfNew(peer string, id []byte) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.at[seenKey(peer, id)]; ok {
+		return false
+	}
+	s.addLocked(peer, id)
+	return true
+}
+
 // add records a shown message, applies both bounds and writes the file (temp file + rename: never half-written).
 func (s *seenSet) add(peer string, id []byte) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.addLocked(peer, id)
+}
+
+func (s *seenSet) addLocked(peer string, id []byte) {
 	now := time.Now()
 	s.at[seenKey(peer, id)] = now.Unix()
 	cut := now.Add(-seenWindow).Unix()

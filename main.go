@@ -804,13 +804,17 @@ func (c *ClientRelay) handleQuery(transferID []byte, query *rldp.Query) error {
 		}
 
 		decryptedContent := c.tryDecryptMessage(data.Content, data.From)
+		shown := true
 		if strings.HasSuffix(decryptedContent, " (decrypted)") {
-			c.seen.add(data.From, data.MessageID) // only after it opened: a forged copy under a real id cannot block it
+			// only after it opened: a forged copy under a real id cannot block it; check and record are one step (review 4)
+			shown = c.seen.addIfNew(data.From, data.MessageID)
 		}
 		if data.From != publicKeyToHex(c.publicKey) {
 			c.setLastPeer(data.From)
 		}
-		c.deliverChat(data.From, data.MessageID, data.Content, decryptedContent)
+		if shown {
+			c.deliverChat(data.From, data.MessageID, data.Content, decryptedContent)
+		}
 
 		// Send acknowledgment
 		response := ChatResponse{

@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -198,5 +200,52 @@ func TestDirectAnswerOver4096Rejected(t *testing.T) {
 	}
 	if directSendAnswering(t, 5000) {
 		t.Fatal("a 5000-byte answer was accepted")
+	}
+}
+
+// p2pDeliver sends one boxed query over pp and waits for the answer (goroutine-safe: no testing calls).
+func p2pDeliver(pp *punchedPeer, payload []byte) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	st, err := pp.conn.OpenStreamSync(ctx)
+	if err != nil {
+		return err
+	}
+	if err := writePunchedBoxed(st, idQuicQuery, payload); err != nil {
+		return err
+	}
+	st.SetReadDeadline(time.Now().Add(5 * time.Second))
+	_, _, err = readPunchedBoxed(st, 0)
+	return err
+}
+
+// Review 4: one id, delivered at the same moment over P2P and by relay, is shown exactly once (200 rounds).
+func TestShownOnceUnderConcurrentPaths(t *testing.T) {
+	a, b, ca, cb, shown := linkedPair(t)
+	pb := cb.punchedPeer(a.hex())
+	f := &fakeRelay{}
+	ca.rldp = f
+	const rounds = 200
+	for i := 0; i < rounds; i++ {
+		id := make([]byte, 32)
+		copy(id, fmt.Sprintf("race-%d", i))
+		text := fmt.Sprintf("m%d", i)
+		payload := quicMsg(t, b, a, text, id)
+		relay := &rldp.Query{Data: ChatMessage{From: b.hex(), To: a.hex(), Content: encFor(t, b, a, text), MessageID: id}}
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() { defer wg.Done(); p2pDeliver(pb, payload) }()
+		go func() { defer wg.Done(); ca.handleQuery(nil, relay) }()
+		wg.Wait()
+	}
+	got := shown()
+	seen := map[string]int{}
+	for _, g := range got {
+		seen[g]++
+	}
+	for i := 0; i < rounds; i++ {
+		if n := seen[fmt.Sprintf("m%d", i)]; n != 1 {
+			t.Fatalf("round %d shown %d times, want 1 (%d shown in all)", i, n, len(got))
+		}
 	}
 }

@@ -80,10 +80,9 @@ func (c *ClientRelay) handleP2PChat(peerHex string, msg ChatMessage) ChatRespons
 		return reject
 	}
 	ok := ChatResponse{Success: true, Message: "Message received (p2p quic)", MessageID: msg.MessageID}
-	if c.seen.has(peerHex, msg.MessageID) {
+	if !c.seen.addIfNew(peerHex, msg.MessageID) { // shown already (by either path): acked, not shown again
 		return ok
 	}
-	c.seen.add(peerHex, msg.MessageID)
 	c.setLastPeer(peerHex)
 	c.deliverChat(peerHex, msg.MessageID, msg.Content, decrypted)
 	return ok
