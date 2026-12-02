@@ -30,7 +30,7 @@ type p2pState struct {
 	allow map[string]bool
 	asked map[string]bool // we sent this peer a request that was answered with success
 	offer map[string]bool // this peer's offer was accepted
-	conn  net.PacketConn  // dedicated probe socket, opened by the first /p2p
+	conn  *probeConn      // the punched socket (p2p_punch.go), opened by the first /p2p
 }
 
 func normP2PKey(k string) (string, bool) {
@@ -159,7 +159,7 @@ func splitCandidates(s string) []string {
 }
 
 // probeSocket returns the session's probe socket, opening it on first use.
-func (c *ClientRelay) probeSocket() (net.PacketConn, error) {
+func (c *ClientRelay) probeSocket() (*probeConn, error) {
 	c.p2p.mu.Lock()
 	defer c.p2p.mu.Unlock()
 	if c.p2p.conn == nil {
@@ -167,7 +167,7 @@ func (c *ClientRelay) probeSocket() (net.PacketConn, error) {
 		if err != nil {
 			return nil, err
 		}
-		c.p2p.conn = pc
+		c.p2p.conn = newProbeConn(pc, c.publicKey)
 	}
 	return c.p2p.conn, nil
 }
@@ -186,9 +186,9 @@ func (c *ClientRelay) p2pConnect(key string) (*P2PConnectAnswer, error) {
 	if err != nil {
 		return nil, fmt.Errorf("probe socket: %v", err)
 	}
-	reflexive, err := reflexQuery(pc, c.serverAddr, c.publicKey, 3, 1500*time.Millisecond)
-	if err != nil {
-		fmt.Printf("%s reflexive endpoint: %v; sending local candidates only\n", tag("warn"), err)
+	reflexive := pc.observeReflexive(c.serverAddr, 3, 1500*time.Millisecond)
+	if reflexive == "" {
+		fmt.Printf("%s reflexive endpoint: no answer from the relay; sending local candidates only\n", tag("warn"))
 	}
 	port := pc.LocalAddr().(*net.UDPAddr).Port
 	qid := make([]byte, 32)
