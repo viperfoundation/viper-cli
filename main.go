@@ -242,6 +242,8 @@ type ClientRelay struct {
 	fixedAddr  bool
 	// onMessage, if set, gets every incoming message from a peer that decrypted (bot mode).
 	onMessage func(from, text string)
+	// onIncoming, if set (TUI), gets every incoming chat message, decrypted or not, instead of the printed line.
+	onIncoming func(from, text string)
 	// seen: (sender, message id) of every message already shown, so a replayed delivery is dropped (seen.go).
 	seen *seenSet
 	// lastPeer: the last peer this session wrote to or received from (/wallet send default recipient).
@@ -644,7 +646,12 @@ func (c *ClientRelay) handleQuery(transferID []byte, query *rldp.Query) error {
 		}
 
 		// Display received message
-		if data.From == publicKeyToHex(c.publicKey) {
+		if c.onIncoming != nil {
+			if data.From != publicKeyToHex(c.publicKey) {
+				c.setLastPeer(data.From)
+			}
+			c.onIncoming(data.From, strings.TrimSuffix(decryptedContent, " (decrypted)"))
+		} else if data.From == publicKeyToHex(c.publicKey) {
 			c.Output(fmt.Sprintf("\n%s Message to yourself: %s\n", tag("msg"), decryptedContent))
 		} else {
 			c.setLastPeer(data.From)
@@ -1148,6 +1155,7 @@ func main() {
 	turns := flag.Int("turns", 0, "bot: exit after sending this many messages (0 = no limit)")
 	enc := flag.String("enc", map[bool]string{false: "v1", true: "v3"}[modernEncryption.Load()],
 		"record format for messages you send: v1 (every app build reads it) or v3 (ephemeral key per message; app builds with ton-whisper e0f6c87+ only). Default v3 when VIPER_MSG_V2=1. Reading: all formats")
+	tuiFlag := flag.Bool("tui", false, "full-screen terminal UI for people (default: raw line mode for scripts and AI agents)")
 	netFlag := flag.String("net", "testnet", "TON network for /wallet: testnet (default) or mainnet")
 	flag.CommandLine.SetOutput(os.Stdout)
 	flag.Usage = func() {
@@ -1257,6 +1265,11 @@ func main() {
 	}()
 
 	fmt.Printf("%s Connected to relay server\n", tag("ok"))
+	if *tuiFlag && *botFile == "" {
+		runTUI(client, newWalletCtl(client.privateKey, *netFlag, walletCfg))
+		client.Disconnect()
+		return
+	}
 	if *botFile != "" {
 		runBot(client, *botFile, *model, *llmURL, *to, *first, *turns)
 		return

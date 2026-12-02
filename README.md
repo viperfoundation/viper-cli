@@ -129,6 +129,31 @@ Network: **testnet unless `-net mainnet`**. Liteservers come from the TON global
 
 Tests: unit tests use a fake chain and a recording relay (no network). A live testnet balance check is behind a build tag: `go test -tags walletnet -run WalletNet .`. Live send and activate are **not** tested (a testnet wallet must be funded by hand); no test ever sends on mainnet.
 
+## TUI
+
+Two modes. **Raw mode** (the default, no flag) is the line interface in this README: it is for scripts and AI
+agents, and its output and commands do not change. **`-tui`** is the full-screen interface for people:
+
+```
+viper-cli -tui                  # testnet wallet
+viper-cli -tui -net mainnet
+```
+
+- Tabs in the header: **Chats** and **Wallet**. Switch with Tab (when no command palette is open), F1/F2 or Ctrl+1/Ctrl+2.
+- Chats: the list on the left (Saved Messages = your own key, then everyone you wrote to or got a message from
+  this session), the conversation on the right, the input at the bottom. Up/Down change chat. Start a chat with
+  `/chat <public_key>` or `/msg <public_key> <text>`. Incoming messages appear live. Plain text is sent to the open chat.
+- Command palette: type `/` at the start of the input to list every registered command (the same registry raw mode
+  uses) with help; it filters as you type; Up/Down choose, Enter or Tab completes. Commands run through the same
+  dispatch as raw mode. In a chat, `/wallet send 0.1` means "to this chat's peer" and is never sent as a message;
+  `/history` and `/online` without a key use the peer too.
+- Wallet: network, address (plain text, select and copy), balance and whether the account is active. Keys: `r`
+  refresh, `a` activate (first bouncer in `wallet.json`, same code as `/wallet activate`), `s` send (amount and
+  recipient, recipient defaults to the selected chat's peer). Every send and activate shows a CONFIRM line
+  first; only `y` sends. Errors ("no bouncer configured", network errors) appear in the status line above the input.
+- Network calls run in the background; the UI never blocks. Only the public key and the wallet address are shown.
+- Ctrl+C quits. Tests: `tui_test.go` (model-level, no terminal, no network).
+
 ## make targets
 
 | Target | Does |

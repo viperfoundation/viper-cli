@@ -265,3 +265,20 @@ func (w *walletCtl) transfer(ctx context.Context, to *address.Address, amt tlb.C
 	}
 	fmt.Printf("%s send failed: %v\n", tag("warn"), err)
 }
+
+// activeChecker is optional: a chain that can tell whether the wallet contract is deployed (the TUI shows it).
+type activeChecker interface {
+	Active(ctx context.Context, addr *address.Address) (bool, error)
+}
+
+func (l *liteChain) Active(ctx context.Context, addr *address.Address) (bool, error) {
+	blk, err := l.api.CurrentMasterchainInfo(ctx)
+	if err != nil {
+		return false, err
+	}
+	acc, err := l.api.GetAccount(ctx, blk, addr)
+	if err != nil {
+		return false, err
+	}
+	return acc.IsActive, nil
+}
