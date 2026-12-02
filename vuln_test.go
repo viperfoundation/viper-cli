@@ -106,7 +106,7 @@ func TestReplay(t *testing.T) {
 		f := &fakeRelay{}
 		cb.rldp = f
 		var bot []string
-		cb.onMessage = func(_, text string) { bot = append(bot, text) }
+		cb.onMessage = func(_, _, text string) { bot = append(bot, text) }
 		out := captureStdout(t, func() {
 			for i := 0; i < 3; i++ {
 				if err := cb.handleQuery(nil, &rldp.Query{Data: m}); err != nil {

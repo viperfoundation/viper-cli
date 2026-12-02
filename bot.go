@@ -68,7 +68,7 @@ func newBot(c *ClientRelay, personaPath, model, url, only string, turns int) (*b
 	b := &bot{c: c, persona: persona, model: model, url: strings.TrimRight(url, "/"), only: only, turns: turns,
 		chats: map[string][]chatTurn{}, in: make(chan botEvent, 100), done: make(chan struct{}),
 		http: &http.Client{Timeout: 10 * time.Minute}}
-	c.onMessage = func(from, text string) {
+	c.onMessage = func(from, _, text string) {
 		if b.only != "" && from != b.only {
 			return
 		}

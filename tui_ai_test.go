@@ -99,3 +99,13 @@ func TestAIChatForwardNeverSends(t *testing.T) {
 		t.Fatalf("forward to AI Chat queued a relay send: cmd=%v sent=%d", cmd != nil, sent)
 	}
 }
+
+// Reactions in AI Chat would be addressed to the relay: refused.
+func TestAIChatNoReactions(t *testing.T) {
+	m := newTUI(&chatStore{}, strings.Repeat("a", 64), "")
+	m.addAI("answer", false)
+	m.openReactions(m.st.chat(aiPeer)[0].ID)
+	if m.ov == ovReact {
+		t.Fatal("reaction picker opened in AI Chat")
+	}
+}

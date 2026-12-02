@@ -218,7 +218,7 @@ func TestResendKeepsMessageIDAndShowsOnce(t *testing.T) {
 	rf := &fakeRelay{}
 	r.rldp = rf
 	shown := 0
-	r.onMessage = func(string, string) { shown++ }
+	r.onMessage = func(string, string, string) { shown++ }
 	out := captureStdout(t, func() {
 		for _, q := range []ChatMessage{a, b} {
 			if err := r.handleQuery(nil, &rldp.Query{Data: q}); err != nil {

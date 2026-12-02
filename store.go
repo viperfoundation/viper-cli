@@ -41,6 +41,8 @@ type storedMsg struct {
 	At     int64  `json:"at"`
 	State  string `json:"state,omitempty"`
 	Edited bool   `json:"edited,omitempty"` // changed on this computer (tui_select.go)
+	// Reactions: one emoji per person (key = their hex key; mine = my key). reaction.go, tui_react.go.
+	Reactions map[string]string `json:"reactions,omitempty"`
 }
 
 type chatStore struct {
@@ -147,6 +149,23 @@ func (s *chatStore) setState(id, state string) {
 		if s.Messages[i].ID == id {
 			s.Messages[i].State = state
 		}
+	}
+}
+
+// setReaction sets from's reaction on message id; an empty emoji removes it.
+func (s *chatStore) setReaction(id, from, emoji string) {
+	for i := range s.Messages {
+		if s.Messages[i].ID != id {
+			continue
+		}
+		if emoji == "" {
+			delete(s.Messages[i].Reactions, from)
+			continue
+		}
+		if s.Messages[i].Reactions == nil {
+			s.Messages[i].Reactions = map[string]string{}
+		}
+		s.Messages[i].Reactions[from] = emoji
 	}
 }
 

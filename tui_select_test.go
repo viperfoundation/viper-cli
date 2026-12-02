@@ -183,11 +183,11 @@ func TestSelEditOwnText(t *testing.T) {
 	}
 }
 
-func TestSelReactionsStub(t *testing.T) {
+func TestSelReactionsOpensPicker(t *testing.T) {
 	m, _ := selTUI(t, "a")
 	m, _ = press(m, kUp, kEnter, kRune('a'))
-	if m.flash != "reactions: soon" {
-		t.Fatalf("Reactions must call openReactions, flash %q", m.flash)
+	if m.ov != ovReact {
+		t.Fatalf("Reactions in the bubble menu must open the reactions picker (ov=%v, flash %q)", m.ov, m.flash)
 	}
 }
 

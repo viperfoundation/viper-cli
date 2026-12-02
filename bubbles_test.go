@@ -211,12 +211,12 @@ func TestDeliverChatPrintsNothingForControl(t *testing.T) {
 	var got []string
 	c.onControl = func(from, text string) { got = append(got, text) }
 	out := swapStdout(t, func() {
-		c.deliverChat("ab", "READ_UP_TO:1796053041035", "READ_UP_TO:1796053041035 (decrypted)")
+		c.deliverChat("ab", nil, "READ_UP_TO:1796053041035", "READ_UP_TO:1796053041035 (decrypted)")
 	})
 	if out != "" || len(got) != 1 || got[0] != "READ_UP_TO:1796053041035" {
 		t.Fatalf("control: printed %q, onControl %q", out, got)
 	}
-	if out := swapStdout(t, func() { c.deliverChat("ab", "ENC|x|y", "hello (decrypted)") }); !strings.Contains(out, "hello") {
+	if out := swapStdout(t, func() { c.deliverChat("ab", nil, "ENC|x|y", "hello (decrypted)") }); !strings.Contains(out, "hello") {
 		t.Fatalf("user text must print, got %q", out)
 	}
 }

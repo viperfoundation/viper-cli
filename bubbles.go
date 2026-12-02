@@ -61,6 +61,10 @@ func (m tuiModel) bubble(msg storedMsg, iw int, footer bool) []string {
 		ls = append(ls, dim.Render(meta))
 		bw = max(bw, lipgloss.Width(meta))
 	}
+	if r := m.reactLine(msg); r != "" { // tui_react.go
+		ls = append(ls, r)
+		bw = max(bw, ansi.StringWidth(r))
+	}
 	for i, l := range ls {
 		ls[i] = " " + lipgloss.PlaceHorizontal(iw-2, pos, lipgloss.PlaceHorizontal(bw, pos, l))
 	}

@@ -45,11 +45,13 @@ const (
 	ovProfile
 	ovHelp
 	ovWallet
+	ovReact // reactions picker (tui_react.go)
 )
 
 // Messages into the model.
 type incomingMsg struct {
 	from, text string
+	id         string // the relay message id hex; "" when the wire gave none
 	at         time.Time
 }
 type sentMsg struct {
@@ -136,6 +138,8 @@ type tuiModel struct {
 	rmPeer          string                                       // /contact asked to remove this contact; waits for y
 	ai              aiChat                                       // AI Chat: the local model (tui_ai.go)
 	msel            msgSel                                       // message selection, its menu, reply and edit (tui_select.go)
+	react           func(peer, id, emoji string) error           // sends a reaction (main.go SendReaction, in a Cmd)
+	rx              reactPicker                                  // the reactions picker (tui_react.go)
 }
 
 // p2pDone is the result of a /p2p connect run in the background.
@@ -387,6 +391,8 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, pollAfter(msg.id, d)
 	case aiReplyMsg:
 		return m.aiReply(msg)
+	case reactionMsg, reactDone:
+		return m.reactMsg(msg) // tui_react.go
 	case tea.KeyMsg:
 		return m.key(msg)
 	}
@@ -467,11 +473,21 @@ func (m *tuiModel) receive(in incomingMsg) bool {
 		}
 		return false
 	}
+	if in.id != "" { // a duplicate of a message already shown (same peer, same wire id) is dropped
+		for _, s := range m.st.Messages {
+			if !s.Mine && s.Peer == in.from && s.ID == in.id {
+				return false
+			}
+		}
+	}
 	cur := m.current()
 	added := m.st.addIncoming(in.from)
 	m.seq++
-	m.st.Messages = append(m.st.Messages, storedMsg{ID: fmt.Sprintf("in-%d-%d", in.at.UnixNano(), m.seq),
-		Peer: in.from, Text: in.text, At: in.at.Unix()})
+	id := in.id // the wire id, so reactions can name it; in-<ns>-<seq> only when the wire gave none
+	if id == "" {
+		id = fmt.Sprintf("in-%d-%d", in.at.UnixNano(), m.seq)
+	}
+	m.st.Messages = append(m.st.Messages, storedMsg{ID: id, Peer: in.from, Text: in.text, At: in.at.Unix()})
 	if in.from != cur || m.ov != ovNone {
 		m.st.Unread[in.from]++
 	}
@@ -551,6 +567,8 @@ func (m tuiModel) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "ctrl+w":
 		cmd := m.openWallet()
 		return m, cmd
+	case "ctrl+r": // react to the last message from them (tui_react.go)
+		return m.reactLast()
 	}
 	switch m.ov {
 	case ovWallet:
@@ -577,6 +595,8 @@ func (m tuiModel) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case ovNewChat:
 		return m.newChatKey(k)
+	case ovReact:
+		return m.reactKey(k)
 	}
 
 	if nm, cmd, ok := m.selKey(k); ok { // message selection (tui_select.go)
@@ -839,6 +859,8 @@ func (m tuiModel) View() string {
 		body = place(body, helpView(), w)
 	case ovWallet:
 		body = place(body, m.walletView(), w)
+	case ovReact:
+		body = place(body, m.reactView(), w)
 	}
 	body = m.selOverlay(body, lw, bodyH, w) // tui_select.go
 	if items := m.palette(); len(items) > 0 {
@@ -1057,6 +1079,7 @@ func helpView() string {
 		{"PgUp / PgDn", "scroll the chat"},
 		{"Ctrl+N", "new chat: paste a public key or @username; in a chat: name this person (save as contact)"},
 		{"Ctrl+P", "my profile: show and copy my key"},
+		{"Ctrl+R", "react to their last message (empty input): pick an emoji; ←/→ and Enter"},
 		{"Ctrl+W", "wallet: balance, activate, send (asks y to confirm)"},
 		{"/", "in a chat: commands list; Tab/Enter completes"},
 		{"/wallet send 0.1", "pay this chat's person (never sent as a message)"},
@@ -1125,6 +1148,7 @@ func runTUI(serverKey, addr string, temp bool, net string, cfg walletConfig, p2p
 	client.p2p.allowCSV(p2pAllow)
 	m.wallet = newWalletCtl(client.privateKey, net, cfg)
 	m.p2p, m.p2pConnect = &client.p2p, client.p2pConnect
+	m.react = client.SendReaction // tui_react.go
 	// Registry commands run here with their output captured; confirm always says no, so only the Wallet window's `y` can move money.
 	m.run = func(line string) string {
 		var out strings.Builder
@@ -1135,9 +1159,10 @@ func runTUI(serverKey, addr string, temp bool, net string, cfg walletConfig, p2p
 		m.flash = loadErr.Error()
 	}
 	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithOutput(tty))
-	client.onMessage = func(from, text string) { p.Send(incomingMsg{from: from, text: text, at: time.Now()}) }
+	client.onMessage = func(from, id, text string) { p.Send(incomingMsg{from: from, id: id, text: text, at: time.Now()}) }
 	client.onControl = func(from, text string) { p.Send(incomingMsg{from: from, text: text, at: time.Now()}) }
 	client.onPresence = func(key string, online bool) { p.Send(presenceMsg{key: key, online: online}) }
+	client.onReaction = func(from, id, emoji string) { p.Send(reactionMsg{id: id, from: from, emoji: emoji}) } // tui_react.go
 	online := relayMsg{status: "online", send: client.sendChat, check: client.checkDelivered, ping: client.Ping, watch: client.Presence, lookup: client.LookupUsername}
 	client.onConnected = func() { p.Send(online) } // after a reconnect: presence re-subscribes, queued sends go
 	go func() {

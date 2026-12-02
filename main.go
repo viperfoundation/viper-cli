@@ -270,12 +270,14 @@ type ClientRelay struct {
 	// Relay address in use; fixedAddr = given with -addr, so reconnects never ask the DHT.
 	serverAddr string
 	fixedAddr  bool
-	// onMessage, if set, gets every incoming message from a peer that decrypted (bot mode).
-	onMessage func(from, text string)
+	// onMessage, if set, gets every incoming message from a peer that decrypted (bot mode); id = relay message id hex.
+	onMessage func(from, messageIDHex, text string)
 	// onControl, if set, gets app control text (READ_UP_TO:<ms>) from a peer; it is never printed.
 	onControl func(from, text string)
 	// onPresence, if set, gets every pushed presence.update (TUI online dots).
 	onPresence func(key string, online bool)
+	// onReaction, if set, gets every incoming chat.reaction (from, message id hex, emoji); reaction.go.
+	onReaction func(from, messageIDHex, emoji string)
 	// seen: (sender, message id) of every message already shown, so a replayed delivery is dropped (seen.go).
 	seen *seenSet
 	// lastPeer: the last peer this session wrote to or received from (/wallet send default recipient).
@@ -488,7 +490,7 @@ func NewClientRelay(serverKey string, useTemp bool) (*ClientRelay, error) {
 
 // Output method to send messages with mutex synchronization
 // deliverChat shows one decrypted incoming message; app control text is routed to onControl and never printed.
-func (c *ClientRelay) deliverChat(from, content, decrypted string) {
+func (c *ClientRelay) deliverChat(from string, messageID []byte, content, decrypted string) {
 	text, ok := strings.CutSuffix(decrypted, " (decrypted)")
 	if controlPrefix(text) != "" {
 		if c.onControl != nil {
@@ -501,7 +503,7 @@ func (c *ClientRelay) deliverChat(from, content, decrypted string) {
 	} else {
 		c.Output(fmt.Sprintf("\n%s Message from %s: %s\n", tag("msg"), from, decrypted))
 		if ok && c.onMessage != nil && strings.HasPrefix(stripAppPrefix(content), "ENC|") {
-			c.onMessage(from, text)
+			c.onMessage(from, hex.EncodeToString(messageID), text) // the wire id: the TUI keeps it (reactions need it)
 		}
 	}
 }
@@ -536,6 +538,7 @@ func registerTLTypes() {
 	tl.Register(SearchUsersResponse{}, "chat.search_users_response success:bool users:string message_id:int256 = chat.SearchUsersResponse")
 	tl.Register(DeliveryCheckRequest{}, "chat.delivery_check_request message_id:int256 = chat.DeliveryCheckRequest")
 	tl.Register(DeliveryCheckResponse{}, "chat.delivery_check_response success:bool message_id:int256 = chat.DeliveryCheckResponse")
+	tl.Register(ChatMessageReaction{}, "chat.reaction from:string to:string message_id:int256 emoji:string = chat.Reaction") // reaction.go
 	registerP2PTL()
 	tl.Register(MessageHistorySizeResponse{}, "chat.message_history_size_response success:bool message_count:int total_size:int message_id:int256 = chat.MessageHistorySizeResponse")
 }
@@ -807,7 +810,7 @@ func (c *ClientRelay) handleQuery(transferID []byte, query *rldp.Query) error {
 		if data.From != publicKeyToHex(c.publicKey) {
 			c.setLastPeer(data.From)
 		}
-		c.deliverChat(data.From, data.Content, decryptedContent)
+		c.deliverChat(data.From, data.MessageID, data.Content, decryptedContent)
 
 		// Send acknowledgment
 		response := ChatResponse{
@@ -832,6 +835,8 @@ func (c *ClientRelay) handleQuery(transferID []byte, query *rldp.Query) error {
 		return rl.SendAnswer(context.Background(), query.MaxAnswerSize, query.Timeout, query.ID, transferID,
 			PresenceUpdateAck{Success: true, QueryID: data.QueryID})
 
+	case ChatMessageReaction:
+		return c.handleReaction(rl, transferID, query, data)
 	case P2PConnectOffer, P2PRestartRequest:
 		return c.handleP2P(transferID, query)
 
