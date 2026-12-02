@@ -233,11 +233,24 @@ func (c *ClientRelay) keepReflexive(pc *probeConn, every time.Duration) {
 	}
 }
 
+// punchTiming is the timing an attempt runs on, copied when it starts: a test may change the vars meanwhile.
+type punchTiming struct {
+	interval time.Duration
+	rounds   int
+	grace    time.Duration
+	dial     time.Duration
+}
+
+func currentPunchTiming() punchTiming {
+	return punchTiming{punchProbeInterval, punchProbeRounds, punchAcceptGrace, punchedDialWindow}
+}
+
 // pqAttempt is the one running attempt per peer; a newer one takes the union of endpoints (app :912-944).
 type pqAttempt struct {
 	cancel context.CancelFunc
 	cands  []string
 	exact  map[string]bool
+	tm     punchTiming
 }
 
 func (a *pqAttempt) lacks(exact []string) bool {
@@ -304,8 +317,9 @@ func (c *ClientRelay) connectPunched(peerHex string, cands []string) {
 		cands = append(append([]string{}, cands...), prev.cands...)
 		prev.cancel()
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), punchProbeInterval*time.Duration(punchProbeRounds)+punchAcceptGrace+punchedDialWindow)
-	att := &pqAttempt{cancel: cancel, cands: cands, exact: map[string]bool{}}
+	tm := currentPunchTiming()
+	ctx, cancel := context.WithTimeout(context.Background(), tm.interval*time.Duration(tm.rounds)+tm.grace+tm.dial)
+	att := &pqAttempt{cancel: cancel, cands: cands, exact: map[string]bool{}, tm: tm}
 	for _, e := range punchExact(cands) {
 		att.exact[e] = true
 	}
@@ -349,7 +363,7 @@ func (c *ClientRelay) runPunch(ctx context.Context, pc *probeConn, peerPub ed255
 	// Spray until the peer's own probe shows its source: that address is the one proven to reach us.
 	var confirmed *net.UDPAddr
 	start := time.Now()
-	for i := 0; i < punchProbeRounds && c.punchedPeer(peerHex) == nil; i++ {
+	for i := 0; i < att.tm.rounds && c.punchedPeer(peerHex) == nil; i++ {
 		spray()
 		if confirmed = pc.learnedAddr(peerID, start); confirmed != nil {
 			break
@@ -357,12 +371,12 @@ func (c *ClientRelay) runPunch(ctx context.Context, pc *probeConn, peerPub ed255
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(punchProbeInterval):
+		case <-time.After(att.tm.interval):
 		}
 	}
 	if !dials {
 		// The smaller key dials; keep the mapping warm and wait for it, then dial anyway.
-		until := time.Now().Add(punchAcceptGrace)
+		until := time.Now().Add(att.tm.grace)
 		for time.Now().Before(until) && c.punchedPeer(peerHex) == nil {
 			spray()
 			if l := pc.learnedAddr(peerID, start); l != nil {
@@ -371,7 +385,7 @@ func (c *ClientRelay) runPunch(ctx context.Context, pc *probeConn, peerPub ed255
 			select {
 			case <-ctx.Done():
 				return
-			case <-time.After(punchProbeInterval):
+			case <-time.After(att.tm.interval):
 			}
 		}
 		if c.punchedPeer(peerHex) != nil {
@@ -388,7 +402,7 @@ func (c *ClientRelay) runPunch(ctx context.Context, pc *probeConn, peerPub ed255
 		}
 		stop := make(chan struct{})
 		go func(dst *net.UDPAddr) { // keep punching during the handshake
-			t := time.NewTicker(punchProbeInterval)
+			t := time.NewTicker(att.tm.interval)
 			defer t.Stop()
 			for {
 				select {
@@ -399,8 +413,8 @@ func (c *ClientRelay) runPunch(ctx context.Context, pc *probeConn, peerPub ed255
 				}
 			}
 		}(ua)
-		dctx, dcancel := context.WithTimeout(ctx, punchedDialWindow)
-		conn, err := tr.Dial(dctx, ua, punchedQUICClientTLS(c.privateKey, peerPub), punchedQUICConfig())
+		dctx, dcancel := context.WithTimeout(ctx, att.tm.dial)
+		conn, err := tr.Dial(dctx, ua, punchedQUICClientTLS(c.privateKey, peerPub), punchedQUICConfigFor(att.tm.dial))
 		dcancel()
 		close(stop)
 		if err == nil {

@@ -21,8 +21,10 @@ const (
 	punchedQUICALPN   = "viper-p2p-quic" // ours, not tonutils' "ton": a wrong listener fails at ALPN
 	punchedQUICSNI    = "viper.p2p"      // a constant: identity is the raw key, not a name
 	punchedQUICMaxObj = 4 << 20          // a query's answer allowance (quic.DefaultMaxObjectSize)
-	punchedDialWindow = 10 * time.Second // the whole handshake window, not quic-go's 5 s default
 )
+
+// punchedDialWindow is the whole handshake window, not quic-go's 5 s default (app :1585-1590). A var for tests.
+var punchedDialWindow = 10 * time.Second
 
 // The boxed-object ids of tonutils' QUIC framing, computed the same way (tl.CRC of the same schema).
 var (
@@ -34,12 +36,15 @@ var (
 // punchedQUICCurves: X25519 alone, no ML-KEM share (app :1600-1615): a 1216 B ClientHello costs a second Initial per try on a radio.
 var punchedQUICCurves = []forktls.CurveID{forktls.X25519}
 
-func punchedQUICConfig() *quicgo.Config {
+func punchedQUICConfig() *quicgo.Config { return punchedQUICConfigFor(punchedDialWindow) }
+
+// punchedQUICConfigFor takes the handshake window explicitly, so an attempt keeps the one it started with.
+func punchedQUICConfigFor(dial time.Duration) *quicgo.Config {
 	return &quicgo.Config{
 		Versions:                       []quicgo.Version{quicgo.Version1},
 		MaxIdleTimeout:                 15 * time.Second,
 		KeepAlivePeriod:                5 * time.Second,
-		HandshakeIdleTimeout:           punchedDialWindow,
+		HandshakeIdleTimeout:           dial,
 		InitialPacketSize:              1232,
 		InitialStreamReceiveWindow:     4 << 20,
 		MaxStreamReceiveWindow:         6 << 20,
