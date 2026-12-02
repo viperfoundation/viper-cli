@@ -244,6 +244,21 @@ type ClientRelay struct {
 	onMessage func(from, text string)
 	// seen: (sender, message id) of every message already shown, so a replayed delivery is dropped (seen.go).
 	seen *seenSet
+	// lastPeer: the last peer this session wrote to or received from (/wallet send default recipient).
+	peerMu   sync.Mutex
+	lastPeer string
+}
+
+func (c *ClientRelay) setLastPeer(k string) {
+	c.peerMu.Lock()
+	c.lastPeer = k
+	c.peerMu.Unlock()
+}
+
+func (c *ClientRelay) lastPeerKey() string {
+	c.peerMu.Lock()
+	defer c.peerMu.Unlock()
+	return c.lastPeer
 }
 
 // startGatewayPing starts periodic pinging of the gateway to maintain connection
@@ -632,6 +647,7 @@ func (c *ClientRelay) handleQuery(transferID []byte, query *rldp.Query) error {
 		if data.From == publicKeyToHex(c.publicKey) {
 			c.Output(fmt.Sprintf("\n%s Message to yourself: %s\n", tag("msg"), decryptedContent))
 		} else {
+			c.setLastPeer(data.From)
 			c.Output(fmt.Sprintf("\n%s Message from %s: %s\n", tag("msg"), data.From, decryptedContent))
 			if text, ok := strings.CutSuffix(decryptedContent, " (decrypted)"); ok && c.onMessage != nil && strings.HasPrefix(data.Content, "ENC|") {
 				c.onMessage(data.From, text)
@@ -802,6 +818,7 @@ func (c *ClientRelay) SendMessage(targetPubKey, message string) error {
 	if err != nil {
 		return err
 	}
+	c.setLastPeer(targetPubKey)
 	go c.deliver(msg)
 	return nil
 }
@@ -1131,6 +1148,7 @@ func main() {
 	turns := flag.Int("turns", 0, "bot: exit after sending this many messages (0 = no limit)")
 	enc := flag.String("enc", map[bool]string{false: "v1", true: "v3"}[modernEncryption.Load()],
 		"record format for messages you send: v1 (every app build reads it) or v3 (ephemeral key per message; app builds with ton-whisper e0f6c87+ only). Default v3 when VIPER_MSG_V2=1. Reading: all formats")
+	netFlag := flag.String("net", "testnet", "TON network for /wallet: testnet (default) or mainnet")
 	flag.CommandLine.SetOutput(os.Stdout)
 	flag.Usage = func() {
 		fmt.Println("Usage: viper-cli [flags] [relay_public_key_hex]")
@@ -1159,6 +1177,16 @@ func main() {
 	modernEncryption.Store(v3)
 	if *first != "" && (*to == "" || *botFile == "") {
 		fmt.Println(tag("warn") + " -first needs -bot and -to")
+		os.Exit(1)
+	}
+
+	if *netFlag != "testnet" && *netFlag != "mainnet" {
+		fmt.Println(tag("warn") + " -net " + strconv.Quote(*netFlag) + ": want testnet or mainnet")
+		os.Exit(1)
+	}
+	walletCfg, err := loadWalletConfig(walletConfigFile)
+	if err != nil {
+		fmt.Println(tag("warn") + " " + err.Error())
 		os.Exit(1)
 	}
 
@@ -1241,42 +1269,29 @@ func main() {
 	fmt.Printf("Your public key: %x\n", client.publicKey)
 	fmt.Println("\n=== Relay Chat ===")
 	fmt.Println("Commands:")
-	fmt.Println("/msg <public_key> <text> - send encrypted message")
-	fmt.Println("/history <public_key> - get message history with peer")
-	fmt.Println("/online <public_key> - is this person online now, or when last seen")
-	fmt.Println("exit - disconnect and exit")
+	for _, c := range registry {
+		fmt.Println(c.Usage + " - " + c.Help)
+	}
 	fmt.Printf("\n%s You can send messages to yourself using your public key: %x\n", tag("info"), client.publicKey)
 	fmt.Printf("%s All messages are automatically encrypted\n", tag("info"))
 
 	scanner := bufio.NewScanner(os.Stdin)
+	sess := &session{c: client, wallet: newWalletCtl(client.privateKey, *netFlag, walletCfg)}
+	sess.confirm = func(prompt string) bool {
+		fmt.Print(prompt)
+		if !scanner.Scan() {
+			return false
+		}
+		a := strings.ToLower(strings.TrimSpace(scanner.Text()))
+		return a == "y" || a == "yes"
+	}
 	fmt.Print("> ")
 
 	for scanner.Scan() {
-		input := strings.TrimSpace(scanner.Text())
-
-		cmd := parseCommand(input)
-		if cmd.kind == cmdExit {
+		sess.dispatch(strings.TrimSpace(scanner.Text()))
+		if sess.quit {
 			break
 		}
-		switch cmd.kind {
-		case cmdUsage:
-			fmt.Println(cmd.text)
-		case cmdMsg:
-			if err := client.SendMessage(cmd.key, cmd.text); err != nil {
-				fmt.Printf("%s %v\n", tag("warn"), err)
-			}
-		case cmdHistory:
-			if err := client.GetMessageHistory(cmd.key); err != nil {
-				fmt.Printf("%s Failed to get message history: %v\n", tag("warn"), err)
-			}
-		case cmdOnline:
-			if err := client.Online(cmd.key); err != nil {
-				fmt.Printf("%s %v\n", tag("warn"), err)
-			}
-		default:
-			fmt.Println(tag("warn") + " Unknown command. Use /msg, /history or /online")
-		}
-
 		fmt.Print("> ")
 	}
 

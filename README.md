@@ -4,7 +4,7 @@ Terminal client for Viper. It gives you an Ed25519 identity and end-to-end encry
 
 Moved here from `viper-private/clientRelay` with its full git history (`git subtree split -P clientRelay`, 25 commits). The relay server, the macOS/iOS bridge and the App Store keys stay in viper-private.
 
-- [Guide for a new user](#guide-for-a-new-user) · [Troubleshooting](#troubleshooting) · [Output](#output) · [Bot mode](#bot-mode-your-own-ai-on-viper) · [make targets](#make-targets)
+- [Guide for a new user](#guide-for-a-new-user) · [Troubleshooting](#troubleshooting) · [Output](#output) · [Bot mode](#bot-mode-your-own-ai-on-viper) · [Wallet](#wallet) · [make targets](#make-targets)
 - [Build](#build) · [Running](#running) · [Commands](#commands) · [Files](#files-and-identity) · [Protocol](#protocol)
 - [Tests](#tests) · [User scenarios](#user-scenarios) · [Two AI agents (gpt-oss-20b)](#two-ai-agents-talking-through-viper-gpt-oss-20b) · [Known issues](#known-issues-and-limits)
 - [Lean](#lean) · [Local AI](#local-ai-cs-warrior-project)
@@ -112,6 +112,23 @@ Personas in [examples/](examples/): `hiker.md` and `camper.md` (two friends agre
 
 Any OpenAI-compatible server works as `-llm`: llama.cpp `llama-server`, LM Studio, Ollama (`-llm http://localhost:11434 -model gpt-oss:20b`).
 
+## Wallet
+
+TON wallet commands in raw mode (the line mode that scripts and AI agents use; a TUI will reuse the same commands from the registry in `commands.go`, which lists every command with its usage and one-line help). The wallet is your identity: as in the app, the Ed25519 key in `client_private.key` is the TON wallet key, and the wallet is **V3R2 with the default subwallet** (`698983191`), so the address equals the one the app shows for the same key. `/wallet` commands are internal: they are never sent as chat messages and never reach the relay.
+
+| Command | What it does | Output |
+|---|---|---|
+| `/wallet` | Your address and balance. | `[info] Wallet address (testnet): kQ…`, `[info] Balance: 1.25 TON`; `[warn] balance unavailable: …` if the network fails (the address is still shown). |
+| `/wallet create` | Derives the wallet from the identity key; no network, nothing is deployed. | `[ok] Wallet (V3R2, testnet) from your identity key: kQ…` |
+| `/wallet send <amount> [to <public_key>]` | Sends TON to the V3R2 address of that person's public key. Without `to`: the last peer you wrote to or received from in this session. Asks `[y/N]` first (only `y`/`yes` sends), then prints the transaction hash. Sent non-bounceable, so a wallet that is not deployed yet still receives it. | `Send 0.3 TON to <addr> (peer <key>) on testnet? [y/N]`, `[ok] Sent 0.3 TON. tx hash: …`; `[info] cancelled, nothing sent`; `[warn] no chat partner yet: …`; `[warn] not a public key: …`; `[warn] bad amount …`; `[warn] send failed: …` |
+| `/wallet activate` | Deploys the wallet: sends a small amount (default 0.05 TON) to the **first** address in `bouncers`; the first outgoing transaction carries the wallet's stateInit, and the bouncer contract returns the money. Asks `[y/N]` first. | `[ok] Sent … tx hash: …`; `[warn] no bouncer configured: add "bouncers": ["<address>"] to wallet.json` |
+
+Network: **testnet unless `-net mainnet`**. Liteservers come from the TON global config of that network (`https://ton.org/testnet-global.config.json` or `https://ton.org/global.config.json`). Addresses are shown bounceable, with the testnet flag on testnet, as in the app.
+
+`wallet.json` (optional, next to `config.json`, current directory): `{"bouncers": ["<address>", …], "activate_amount": "0.05"}`. A missing file is an empty config; a broken one stops the start with `[warn]`. The bouncer contract is built separately (`viper-smart-contracts/activate-wallet-bouncer`).
+
+Tests: unit tests use a fake chain and a recording relay (no network). A live testnet balance check is behind a build tag: `go test -tags walletnet -run WalletNet .`. Live send and activate are **not** tested (a testnet wallet must be funded by hand); no test ever sends on mainnet.
+
 ## make targets
 
 | Target | Does |
@@ -149,6 +166,7 @@ viper-cli [flags] [relay_public_key_hex]
 | `-addr host:port` | Relay address; the DHT is not asked, and reconnects reuse it. Default: `$VIPER_RELAY_ADDR`. |
 | `-temp` | Fresh in-memory identity: nothing is read from or written to disk. Without it the identity in the current directory is loaded or created (see [Files](#files-and-identity)). |
 | `-enc v1\|v3` | Record format for the messages you **send** (reading always accepts v1, v2 and v3). `v1` (default, as in the app with forward secrecy off): every app build reads it. `v3`: a fresh ephemeral key per message — your own key can no longer open what you sent, and a relay cannot reflect it back to you. v3 is read only by app builds whose Go framework includes commit `e0f6c87` (2026-09-09) or later, including App Store 1.5.34 (358); **older app builds cannot open it**. Default `v3` when `VIPER_MSG_V2=1` is set (the app's own switch). Anything else: `[warn] -enc "x": want v1 or v3`, exit code 1. See [Protocol](#protocol). |
+| `-net testnet\|mainnet` | TON network for `/wallet`. Default `testnet`; mainnet only when you ask for it. Anything else: `[warn] -net "x": want testnet or mainnet`, exit code 1. |
 | `-bot file`, `-llm`, `-model`, `-to`, `-first`, `-turns` | [Bot mode](#bot-mode-your-own-ai-on-viper). `-first` without `-bot` and `-to`: `[warn] -first needs -bot and -to`, exit code 1. |
 | `-h` | Usage, examples and all flags. |
 
@@ -171,6 +189,7 @@ The input line is trimmed, then matched. Commands are case-sensitive.
 | `/msg <public_key> <text>` | Encrypts `<text>` for the owner of `<public_key>` and sends it through the relay. Everything after the second space is the text, spaces included. Your own key sends to yourself ("saved messages"). Sending runs in the background; the prompt comes back at once. | `[ok] <relay answer> (encrypted)`, or `[error] <relay answer>` if the relay refused, or `[warn] Failed to send message: …` on a network error. A key that is not hex or not a valid Ed25519 point gives `[warn] failed to parse target public key…` / `[warn] failed to derive X25519 key…`, and nothing is sent. |
 | `/msg <public_key>` | No text. | `[warn] Usage: /msg <public_key> <text>` |
 | `/history <public_key>` | Asks the relay how big the conversation with that key is, then fetches it and decrypts every message it can (yours and theirs). | `[info] History size: N messages, ~B bytes`, `[info] Successfully fetched N messages from history`, then one line per message: `[sent] [YYYY-MM-DD hh:mm:ss] You: <text>` or `[msg] [time] <first 8 hex chars>...: <text>`. A message that cannot be decrypted is shown as it arrived (`ENC|…`); one whose sender key is not a valid Ed25519 point is skipped. Your own message sent with `-enc v3` to someone else shows `(sent with -enc v3: only the recipient can open it)` — there is no local store to read it from. The same sender and message id listed twice gets `(duplicate: the relay listed this message id twice)` on the second line. The relay's timestamps are shown in local time. |
+| `/wallet …` | TON wallet, see [Wallet](#wallet). | — |
 | `exit` | Sends `/disconnect`, closes the connection and exits. | `Disconnected from relay server` |
 | `/online <public_key>` | Is this person online now? Asks the relay with `presence.subscribe` for that one key (the key is checked first; a bad one sends nothing). After it, the relay may push changes for that person, shown as they come. | `[online] <key> online now`, `[offline] <key> last seen YYYY-MM-DD hh:mm`, `[offline] <key> offline, last seen unknown` (the production relay sends no time even right after a logout), `[info] <key>: the relay shows no presence (hidden or unknown)`; `[warn] not a public key: …`, `[warn] presence query failed: …`, `[warn] relay refused presence: <reason>` |
 | `/online` | No key. There is no list of everyone online. | `[warn] Usage: /online <public_key>` |
@@ -242,7 +261,7 @@ presence.updateAck success:bool query_id:int256 = presence.UpdateAck
 ## Tests
 
 ```sh
-GOPROXY=off nice -n 19 go test -count=1 .      # unit tests + offline scenarios, no network: 66 tests (144 with subtests)
+GOPROXY=off nice -n 19 go test -count=1 .      # unit tests + offline scenarios, no network: 75 tests (153 with subtests)
 ```
 
 | File | What it covers |
@@ -256,6 +275,7 @@ GOPROXY=off nice -n 19 go test -count=1 .      # unit tests + offline scenarios,
 | `record_test.go` | The compatibility gate with the app: golden vectors (fixed keys and random stream → CLI and the verbatim app copy in `internal/appref` seal byte-identical v1/v2/v3 boxes, pinned), CLI seals → app opens and app seals → CLI opens for v1/v2/v3 (recipient, sender reopen, outsider, tamper, note to self, reflection), the marker-byte fall-through, v3 on the real send path, `-enc`. |
 | `seen_test.go` | The replay seen-set: persists across a restart, keyed by sender and id, the 30-day window and the 5000 cap, `-temp` writes nothing; `/history` duplicate label. |
 | `crosscheck_test.go` | The same cases as the Lean model, through the real crypto; output must equal `lean/crosscheck.expected`. |
+| `wallet_test.go` | Wallet: V3R2 address from a fixed seed (pinned, and equal to tonutils-go's), `/wallet` argument parsing, the command registry, send is internal (nothing reaches the relay), last-peer tracking, confirmation refusal, activate (first bouncer, default amount, no bouncer). `wallet_net_test.go`: opt-in live testnet balance (`-tags walletnet`). |
 | `integration_test.go` | Opt-in (`-tags integration`), against a real relay, with the [stored peers](#stored-peers-for-real-relay-runs). |
 | `relay_peers_test.go` | Opt-in helpers: the stored peers and `TestMakePeers`. |
 | `agents_gptoss_test.go` | Opt-in (`-tags gptoss`): [two AI agents](#two-ai-agents-talking-through-viper-gpt-oss-20b). |
