@@ -25,9 +25,13 @@ func (p *punchedPeer) close() { _ = p.conn.CloseWithError(0, "") }
 
 // punchedPeer returns the live link to peerHex, or nil.
 func (c *ClientRelay) punchedPeer(peerHex string) *punchedPeer {
+	k := strings.ToLower(peerHex)
 	c.p2p.mu.Lock()
 	defer c.p2p.mu.Unlock()
-	if p := c.p2p.peers[strings.ToLower(peerHex)]; p.alive() {
+	if !c.p2p.allow[k] || c.p2p.hold[k] { // a link to a removed or held peer is not used (review 2)
+		return nil
+	}
+	if p := c.p2p.peers[k]; p.alive() {
 		return p
 	}
 	return nil
@@ -55,8 +59,12 @@ func (c *ClientRelay) acceptPunched(lis *quicgo.Listener) {
 	}
 }
 
-// attachPunchedPeer registers a live connection and watches it until it ends. Fail closed: no key, not allowlisted, or
-// not preferred over the one we keep, and the connection is closed.
+// attachRaceHook is a test seam: it runs inside an attach, between the checks and the insert.
+var attachRaceHook func()
+
+// attachPunchedPeer registers a live connection and watches it until it ends. Fail closed: no key, not allowlisted, held,
+// or not preferred over the one we keep, and the connection is closed. The allowlist, hold and insert are one locked step,
+// so a removal cannot land between the check and the store (review 2).
 func (c *ClientRelay) attachPunchedPeer(conn *quicgo.Conn, inbound bool) {
 	pub := conn.ConnectionState().TLS.PeerRawPublicKey
 	if len(pub) != 32 {
@@ -64,18 +72,18 @@ func (c *ClientRelay) attachPunchedPeer(conn *quicgo.Conn, inbound bool) {
 		return
 	}
 	peerHex := strings.ToLower(hex.EncodeToString(pub))
-	if !c.p2p.allowed(peerHex) {
-		_ = conn.CloseWithError(1, "not allowed")
-		return
-	}
-	if c.p2p.held(peerHex) {
-		_ = conn.CloseWithError(1, "disconnected")
-		return
-	}
 	// The smaller key's dial is the one both sides keep; a same-side newer dial wins over its older one.
 	preferOutbound := publicKeyToHex(c.publicKey) < peerHex
 	peer := &punchedPeer{conn: conn, peerHex: peerHex, inbound: inbound, preferred: (!inbound) == preferOutbound}
 	c.p2p.mu.Lock()
+	if !c.p2p.allow[peerHex] || c.p2p.hold[peerHex] {
+		c.p2p.mu.Unlock()
+		_ = conn.CloseWithError(1, "not allowed")
+		return
+	}
+	if attachRaceHook != nil { // tests: a removal that races this attach
+		attachRaceHook()
+	}
 	existing := c.p2p.peers[peerHex]
 	if existing.alive() && existing.preferred && !peer.preferred {
 		c.p2p.mu.Unlock()
