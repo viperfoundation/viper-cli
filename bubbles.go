@@ -32,7 +32,7 @@ func (m tuiModel) chatLines(msgs []storedMsg, iw int) []string {
 			lines = append(lines, "") // one blank line between groups
 		}
 		last := i == len(msgs)-1 || !sameGroup(msg, msgs[i+1])
-		lines = append(lines, m.bubble(msg, iw, last)...)
+		lines = append(lines, m.selMark(i, msg, m.bubble(msg, iw, last))...) // selection marks (tui_select.go)
 	}
 	return lines
 }
@@ -54,7 +54,7 @@ func (m tuiModel) bubble(msg storedMsg, iw int, footer bool) []string {
 	ls := strings.Split(box, "\n")
 	bw := lipgloss.Width(ls[0])
 	if footer {
-		meta := m.clock(msg.At)
+		meta := m.clock(msg.At) + msg.editedMark() // (edited) mark: tui_select.go
 		if msg.Mine {
 			meta += stateMark(msg.State)
 		}

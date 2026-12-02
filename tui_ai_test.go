@@ -89,3 +89,13 @@ func TestAIChatHintNamesModel(t *testing.T) {
 		t.Fatalf("empty AI chat lacks the hint %q", want)
 	}
 }
+
+// Forward from the bubble menu into AI Chat must never hit the relay.
+func TestAIChatForwardNeverSends(t *testing.T) {
+	m := newTUI(&chatStore{}, strings.Repeat("a", 64), "")
+	sent := 0
+	m.send = func(peer, text, id string) error { sent++; return nil }
+	if cmd := m.queue(aiPeer, "hi"); cmd != nil || sent != 0 || len(m.st.chat(aiPeer)) != 0 {
+		t.Fatalf("forward to AI Chat queued a relay send: cmd=%v sent=%d", cmd != nil, sent)
+	}
+}

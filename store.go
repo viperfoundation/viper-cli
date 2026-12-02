@@ -34,12 +34,13 @@ const (
 )
 
 type storedMsg struct {
-	ID    string `json:"id"`
-	Peer  string `json:"peer"`
-	Mine  bool   `json:"mine"`
-	Text  string `json:"text"`
-	At    int64  `json:"at"`
-	State string `json:"state,omitempty"`
+	ID     string `json:"id"`
+	Peer   string `json:"peer"`
+	Mine   bool   `json:"mine"`
+	Text   string `json:"text"`
+	At     int64  `json:"at"`
+	State  string `json:"state,omitempty"`
+	Edited bool   `json:"edited,omitempty"` // changed on this computer (tui_select.go)
 }
 
 type chatStore struct {
