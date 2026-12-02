@@ -3,12 +3,14 @@ package main
 import (
 	"context"
 	"net"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	quicgo "github.com/xssnick/quic-go-ton"
 	"github.com/xssnick/tonutils-go/adnl/rldp"
+	"github.com/xssnick/tonutils-go/tl"
 )
 
 // Review 1: an offer from a held (manually disconnected) peer is declined before any packet goes to it.
@@ -127,5 +129,74 @@ func TestPunchedPeerRefusesUnlisted(t *testing.T) {
 	ca.p2p.mu.Unlock()
 	if ca.punchedPeer(b.hex()) != nil {
 		t.Fatal("a link to an unlisted peer is still used")
+	}
+}
+
+// directSendAnswering runs one direct send from b to a whose answer is a ChatResponse of about n bytes, and reports
+// whether the send counted it as delivered.
+func directSendAnswering(t *testing.T, n int) bool {
+	t.Helper()
+	a, b := newParty(t), newParty(t)
+	cb := b.client()
+	cb.p2p.add(a.hex())
+	t.Cleanup(func() { cb.closePunched() })
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	sraw, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := &quicgo.Transport{Conn: newProbeConn(sraw, a.pub)}
+	lis, err := st.Listen(punchedQUICServerTLS(a.priv), punchedQUICConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { lis.Close(); st.Close() })
+	body, err := tl.Serialize(ChatResponse{Success: true, Message: strings.Repeat("x", n)}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { // a answers the first query on the first stream
+		sconn, err := lis.Accept(ctx)
+		if err != nil {
+			return
+		}
+		s, err := sconn.AcceptStream(ctx)
+		if err != nil {
+			return
+		}
+		if _, _, err := readPunchedBoxed(s, 0); err != nil {
+			return
+		}
+		writePunchedBoxed(s, idQuicAnswer, body)
+	}()
+
+	craw, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ct := &quicgo.Transport{Conn: newProbeConn(craw, b.pub)}
+	t.Cleanup(func() { ct.Close() })
+	conn, err := ct.Dial(ctx, sraw.LocalAddr(), punchedQUICClientTLS(b.priv, a.pub), punchedQUICConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cb.p2p.mu.Lock()
+	if cb.p2p.peers == nil {
+		cb.p2p.peers = map[string]*punchedPeer{}
+	}
+	cb.p2p.peers[a.hex()] = &punchedPeer{conn: conn, peerHex: a.hex()}
+	cb.p2p.mu.Unlock()
+	return cb.trySendDirect(a.hex(), "x", strings.Repeat("ab", 32))
+}
+
+// Review 3: a direct answer is read up to 4096 bytes (the app's maxAnswer); a larger one is not a delivery.
+func TestDirectAnswerOver4096Rejected(t *testing.T) {
+	if !directSendAnswering(t, 100) {
+		t.Fatal("a small answer was not counted as delivered")
+	}
+	if directSendAnswering(t, 5000) {
+		t.Fatal("a 5000-byte answer was accepted")
 	}
 }

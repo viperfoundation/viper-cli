@@ -16,6 +16,9 @@ import (
 // shortcut: no silence cutoff and no retry on a new stream; upgrade when a radio stall shows up in the field.
 var p2pAnswerLimit = 8 * time.Second
 
+// p2pMaxAnswer bounds a direct answer (app p2p_direct_send.go:177 maxAnswer 4096); a larger one is not a delivery.
+const p2pMaxAnswer = 4096
+
 // trySendDirect sends text as the stored message storeID over a live link. True = the peer answered Success.
 // False = the caller sends it by relay under the same id.
 func (c *ClientRelay) trySendDirect(peer, text, storeID string) bool {
@@ -58,7 +61,7 @@ func (c *ClientRelay) trySendDirect(peer, text, storeID string) bool {
 		st.CancelWrite(1)
 		return false // not sent
 	}
-	id, body, err := readPunchedBoxed(st, punchedQUICMaxObj)
+	id, body, err := readPunchedBoxed(st, p2pMaxAnswer)
 	if err != nil || id != idQuicAnswer {
 		return false // sent, no answer: the relay gets it under the same id
 	}
