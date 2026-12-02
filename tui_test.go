@@ -166,7 +166,7 @@ func TestTUINewChat(t *testing.T) {
 	if m.ov != ovNewChat || !strings.Contains(m.View(), "New Chat") {
 		t.Fatal("Ctrl+N did not open New Chat")
 	}
-	m = typeText(m, "abc")
+	m = typeText(m, "a b!")
 	m, _ = press(m, kEnter, kEnter)
 	if m.newErr == "" || len(m.st.Contacts) != 0 || !strings.Contains(m.View(), "64 hex") {
 		t.Fatal("a bad key must be refused with a message")
@@ -195,13 +195,52 @@ func TestTUINewChat(t *testing.T) {
 	}
 }
 
+// New Chat with @name: Enter looks it up (looking up…), shows the short key, and a second Enter starts the chat
+// with the name as the contact name. A name the relay does not know is «not found», and nothing is added.
+func TestTUINewChatUsername(t *testing.T) {
+	m := testTUI(t)
+	friend := peerKey(t)
+	m.lookup = func(ref string) (string, error) {
+		if ref == "@anna" {
+			return friend, nil
+		}
+		return "", errors.New("not found")
+	}
+	m, _ = press(m, kCtrlN)
+	m = typeText(m, "@anna")
+	m, cmd := press(m, kEnter)
+	if !strings.Contains(m.View(), "looking up") || cmd == nil {
+		t.Fatal("Enter on @name must start the lookup")
+	}
+	m = feed(m, cmd())
+	if !strings.Contains(m.View(), friend[:6]) || len(m.st.Contacts) != 0 {
+		t.Fatal("found name must show the key and not add the contact yet")
+	}
+	m, _ = press(m, kEnter)
+	if m.ov != ovNone || m.current() != friend {
+		t.Fatalf("after Enter: overlay %v current %s", m.ov, m.current())
+	}
+	if c := m.st.contact(friend); c == nil || c.Name != "anna" {
+		t.Fatalf("contact = %+v; want the username as the name", c)
+	}
+
+	m.selectRow(indexOf(m.rows(), m.me)) // Ctrl+N inside someone's chat names that person; New Chat from the notes chat
+	m, _ = press(m, kCtrlN)
+	m = typeText(m, "@nobody")
+	m, cmd = press(m, kEnter)
+	m = feed(m, cmd())
+	if !strings.Contains(m.View(), "not found") || m.ov != ovNewChat || len(m.st.Contacts) != 1 {
+		t.Fatal("unknown name must show not found and stay in New Chat")
+	}
+}
+
 func TestTUISendStates(t *testing.T) {
 	m := testTUI(t)
 	friend := peerKey(t)
 	m.st.addContact(friend, "Anna")
 	var sentTo, sentText string
 	fail := false
-	m = feed(m, relayMsg{status: "online", send: func(p, s string) error {
+	m = feed(m, relayMsg{status: "online", send: func(p, s, _ string) error {
 		sentTo, sentText = p, s
 		if fail {
 			return errors.New("relay timeout")
@@ -222,8 +261,8 @@ func TestTUISendStates(t *testing.T) {
 	if sentTo != friend || sentText != "hello there" || m.st.chat(friend)[0].State != stateSent {
 		t.Fatalf("send(%s, %q) state %s", sentTo, sentText, m.st.chat(friend)[0].State)
 	}
-	if !strings.Contains(m.View(), "15:04 ✓") {
-		t.Fatal("sent message lacks time and check")
+	if !strings.Contains(m.View(), "15:04 ◷") { // accepted by the relay, not delivered yet: the clock until the check says so
+		t.Fatal("sent message lacks time and clock")
 	}
 	fail = true
 	m = typeText(m, "second")
@@ -238,13 +277,13 @@ func TestTUISendStates(t *testing.T) {
 	}
 }
 
-func TestTUIOfflineSendFails(t *testing.T) {
+func TestTUIOfflineSendQueues(t *testing.T) {
 	m := testTUI(t)
 	m, _ = press(m, kEnter)
 	m = typeText(m, "note")
 	m, cmd := press(m, kEnter)
-	if cmd != nil || m.st.chat(m.me)[0].State != stateFailed || !strings.Contains(m.View(), "not connected") {
-		t.Fatal("without the relay a message must fail at once, visibly")
+	if cmd != nil || m.st.chat(m.me)[0].State != statePending || !strings.Contains(m.View(), "◷") {
+		t.Fatal("without the relay a message must queue as pending, sent on connect")
 	}
 }
 
@@ -313,7 +352,7 @@ func TestTUIPresenceAndRelayStatus(t *testing.T) {
 	if !strings.Contains(m.View(), "connecting") {
 		t.Fatal("header must show the relay connecting")
 	}
-	m = feed(m, relayMsg{status: "online", send: func(string, string) error { return nil }, ping: func() error { return nil }})
+	m = feed(m, relayMsg{status: "online", send: func(string, string, string) error { return nil }, ping: func() error { return nil }})
 	m = feed(m, presenceMsg{key: friend, online: true})
 	m, _ = press(m, kDown)
 	v := m.View()
@@ -365,7 +404,7 @@ func TestTUIPresenceSubscribe(t *testing.T) {
 		asked = append(asked, keys)
 		return map[string]presenceStatus{anna: {online: true}}, nil
 	}
-	x, cmd := m.Update(relayMsg{status: "online", send: func(string, string) error { return nil }, ping: func() error { return nil }, watch: watch})
+	x, cmd := m.Update(relayMsg{status: "online", send: func(string, string, string) error { return nil }, ping: func() error { return nil }, watch: watch})
 	m = x.(tuiModel)
 	for _, msg := range cmd().(tea.BatchMsg) { // the ping tick and the subscribe
 		if r := msg(); r != nil {

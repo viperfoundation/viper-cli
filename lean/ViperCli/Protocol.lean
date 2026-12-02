@@ -70,7 +70,6 @@ Go tests outside the model (proofmap reads this list; each line says why no theo
 - `TestTUISavedMessagesPinned` — chat list order on screen.
 - `TestTUINewChat` — the New Chat window (key check reuses hexToPublicKey/ed25519PublicKeyToX25519).
 - `TestTUISendStates` — delivery marks on screen (pending/sent/failed) from the relay's answer.
-- `TestTUIOfflineSendFails` — screen state when not connected.
 - `TestTUIIncomingUnread` — unread counts and auto-created chats on screen.
 - `TestTUIOverlays` — profile, copy, help and key handling on screen.
 - `TestTUIPresenceAndRelayStatus` — relay status and online dot on screen.
@@ -95,7 +94,6 @@ Go tests outside the model (proofmap reads this list; each line says why no theo
 - `TestReflexQueryRejectsOtherSourceAndGarbage` — command handling / user interface, not modelled.
 - `TestRegistryListsEveryCommand` — command handling / user interface, not modelled.
 - `TestStoreLoadsOldFormat` — TUI screen / local chat file: user interface and local storage, not modelled.
-- `TestTUIP2PWithoutKeyUsesChatPeer` — TUI screen / local chat file: user interface and local storage, not modelled.
 - `TestTUIPaletteFilters` — TUI screen / local chat file: user interface and local storage, not modelled.
 - `TestTUIProfileShowsWalletAddress` — TUI screen / local chat file: user interface and local storage, not modelled.
 - `TestTUIRenderWalletAndPalette` — TUI screen / local chat file: user interface and local storage, not modelled.
@@ -109,6 +107,38 @@ Go tests outside the model (proofmap reads this list; each line says why no theo
 - `TestWalletSendIsInternalAndUsesLastPeer` — TON wallet command: a separate chain, not the relay protocol.
 - `TestWalletSendRefusedSendsNothing` — TON wallet command: a separate chain, not the relay protocol.
 - `TestWalletShowsAddressAndBalance` — TON wallet command: a separate chain, not the relay protocol.
+- `TestBubbleGroupOneFooter` — main/tui-next merge: UI, delivery state, wire format vs the app, or local storage; no theorem needed (checked by the Go test itself).
+- `TestBubbleLongMessageWraps` — main/tui-next merge: UI, delivery state, wire format vs the app, or local storage; no theorem needed (checked by the Go test itself).
+- `TestBubbleOwnRightPeerLeft` — main/tui-next merge: UI, delivery state, wire format vs the app, or local storage; no theorem needed (checked by the Go test itself).
+- `TestBubbleScrollBottomShowsLatest` — main/tui-next merge: UI, delivery state, wire format vs the app, or local storage; no theorem needed (checked by the Go test itself).
+- `TestChatMessageIDMatchesApp` — main/tui-next merge: UI, delivery state, wire format vs the app, or local storage; no theorem needed (checked by the Go test itself).
+- `TestColdStartFirstMessageDeliveredOnce` — main/tui-next merge: UI, delivery state, wire format vs the app, or local storage; no theorem needed (checked by the Go test itself).
+- `TestControlMessagesAreNotChatLines` — main/tui-next merge: UI, delivery state, wire format vs the app, or local storage; no theorem needed (checked by the Go test itself).
+- `TestDeliverChatPrintsNothingForControl` — main/tui-next merge: UI, delivery state, wire format vs the app, or local storage; no theorem needed (checked by the Go test itself).
+- `TestDeliveredOnlyAfterRelayConfirms` — main/tui-next merge: UI, delivery state, wire format vs the app, or local storage; no theorem needed (checked by the Go test itself).
+- `TestDeliveryPollParksThenRepollsOnReconnect` — main/tui-next merge: UI, delivery state, wire format vs the app, or local storage; no theorem needed (checked by the Go test itself).
+- `TestInputLeftGoesToChats` — main/tui-next merge: UI, delivery state, wire format vs the app, or local storage; no theorem needed (checked by the Go test itself).
+- `TestLookupUsernameAgainstRelay` — main/tui-next merge: UI, delivery state, wire format vs the app, or local storage; no theorem needed (checked by the Go test itself).
+- `TestParsePeerRef` — main/tui-next merge: UI, delivery state, wire format vs the app, or local storage; no theorem needed (checked by the Go test itself).
+- `TestPermanentErrorMarksNotSentAtOnce` — main/tui-next merge: UI, delivery state, wire format vs the app, or local storage; no theorem needed (checked by the Go test itself).
+- `TestPrefixedEncryptedContentDecrypts` — main/tui-next merge: UI, delivery state, wire format vs the app, or local storage; no theorem needed (checked by the Go test itself).
+- `TestQueuedMessageDeliveredAfterReconnect` — main/tui-next merge: UI, delivery state, wire format vs the app, or local storage; no theorem needed (checked by the Go test itself).
+- `TestReadReceiptMarksOwnMessages` — main/tui-next merge: UI, delivery state, wire format vs the app, or local storage; no theorem needed (checked by the Go test itself).
+- `TestRecoveryReconnectsAtOnceWhenPeerCloses` — main/tui-next merge: UI, delivery state, wire format vs the app, or local storage; no theorem needed (checked by the Go test itself).
+- `TestRecoveryRegisterRetriesThenSucceeds` — main/tui-next merge: UI, delivery state, wire format vs the app, or local storage; no theorem needed (checked by the Go test itself).
+- `TestResendKeepsMessageIDAndShowsOnce` — main/tui-next merge: UI, delivery state, wire format vs the app, or local storage; no theorem needed (checked by the Go test itself).
+- `TestRetrySameIDShownOnce` — main/tui-next merge: UI, delivery state, wire format vs the app, or local storage; no theorem needed (checked by the Go test itself).
+- `TestSentContentCarriesAppVersionPrefix` — main/tui-next merge: UI, delivery state, wire format vs the app, or local storage; no theorem needed (checked by the Go test itself).
+- `TestStoreLoadsBothBranchesFormats` — main/tui-next merge: UI, delivery state, wire format vs the app, or local storage; no theorem needed (checked by the Go test itself).
+- `TestStoreOldFileKeepsContactsAndAutoFlag` — main/tui-next merge: UI, delivery state, wire format vs the app, or local storage; no theorem needed (checked by the Go test itself).
+- `TestTUIContactToggle` — main/tui-next merge: UI, delivery state, wire format vs the app, or local storage; no theorem needed (checked by the Go test itself).
+- `TestTUICtrlNInChatNamesThePeer` — main/tui-next merge: UI, delivery state, wire format vs the app, or local storage; no theorem needed (checked by the Go test itself).
+- `TestTUINewChatUsername` — main/tui-next merge: UI, delivery state, wire format vs the app, or local storage; no theorem needed (checked by the Go test itself).
+- `TestTUIOfflineSendQueues` — main/tui-next merge: UI, delivery state, wire format vs the app, or local storage; no theorem needed (checked by the Go test itself).
+- `TestTUIP2PRefusedStaysOff` — main/tui-next merge: UI, delivery state, wire format vs the app, or local storage; no theorem needed (checked by the Go test itself).
+- `TestTUIP2PToggle` — main/tui-next merge: UI, delivery state, wire format vs the app, or local storage; no theorem needed (checked by the Go test itself).
+- `TestTUIWalletShowsTheirAddress` — main/tui-next merge: UI, delivery state, wire format vs the app, or local storage; no theorem needed (checked by the Go test itself).
+- `TestWireMatchesApp` — main/tui-next merge: UI, delivery state, wire format vs the app, or local storage; no theorem needed (checked by the Go test itself).
 
 Standalone file on purpose: the cs-warrior plugin `crypto-protocol` compiles it alone with `lean`.
 -/

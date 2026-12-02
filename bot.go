@@ -1,7 +1,7 @@
 package main
 
 // Bot mode (-bot persona.md): every decrypted message from a peer goes to a local model through the OpenAI-compatible
-// chat API (POST {-llm}/v1/chat/completions: mlx_lm.server, also Ollama, llama.cpp, LM Studio) with the
+// chat API (POST {-llm}/v1/chat/completions: Ollama, llama.cpp, LM Studio, …) with the
 // persona file as the system prompt and the conversation with that peer so far; the answer goes back to the sender
 // through the normal encrypted path. -to limits the bot to one peer, -first opens the conversation, -turns stops it.
 
@@ -148,7 +148,7 @@ func (b *bot) ask(chat []chatTurn) (string, error) {
 	return text, nil
 }
 
-// finalAnswer strips gpt-oss Harmony markup, which mlx_lm.server returns raw: the text of the final channel, else as is.
+// finalAnswer strips gpt-oss Harmony markup, which some servers return raw: the text of the final channel, else as is.
 func finalAnswer(s string) string {
 	const final = "<|channel|>final<|message|>"
 	if i := strings.LastIndex(s, final); i >= 0 {

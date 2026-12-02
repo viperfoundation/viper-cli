@@ -9,6 +9,8 @@ Moved here from `viper-private/clientRelay` with its full git history (`git subt
 - [Tests](#tests) · [User scenarios](#user-scenarios) · [Two AI agents (gpt-oss-20b)](#two-ai-agents-talking-through-viper-gpt-oss-20b) · [Known issues](#known-issues-and-limits)
 - [Lean](#lean) · [Local AI](#local-ai-cs-warrior-project)
 
+A step-by-step run on the production relay with screenshots (Russian): [docs/report-2026-11-29/REPORT.html](docs/report-2026-11-29/REPORT.html).
+
 ## Two modes
 
 | | **TUI** (for people) | **`-plain`** (for AI agents and scripts) |
@@ -44,6 +46,23 @@ Typing a letter while the list has focus starts a message in the selected chat. 
 Screens (real run, production relay, the two stored test peers): [chat list](docs/tui/01-chat-list.png) · [chat](docs/tui/02-chat.png) · [the other side](docs/tui/02b-chat-peer.png) · [new chat](docs/tui/03-new-chat.png) · [profile](docs/tui/04-profile.png) · [help](docs/tui/05-help.png) · [-plain next to the TUI](docs/tui/06-plain-vs-tui.png) · [80×24](docs/tui/07-80x24.png)
 
 In the TUI the diagnostic log lines are not shown; run `-plain` to see them. The rest of this README describes the `-plain` interface unless it says TUI.
+
+## Download and verify
+
+Builds are on [GitHub Releases](https://github.com/viperfoundation/viper-cli/releases): `viper-cli-linux-amd64`, `viper-cli-linux-arm64`, and for macOS one universal file `viper-cli-macos` (Apple Silicon and Intel), plus `SHA256SUMS` and its signature `SHA256SUMS.sig`.
+
+Every release is signed by **Maksim Chernyshov** with the ed25519 release key in this repo, [`RELEASE_KEY.pub`](RELEASE_KEY.pub) (fingerprint `SHA256:RWp7hG0cDhA5zz3WDfJFUir50pU42fVvz7VNxTskTFk`). To check that a download is his and unchanged (only `ssh-keygen` and `shasum`, which every Mac and Linux has):
+
+```sh
+# 1. the list of hashes was signed with Maksim Chernyshov's release key
+ssh-keygen -Y verify -f allowed_signers -I "Maksim Chernyshov" -n file -s SHA256SUMS.sig < SHA256SUMS
+#    → Good "file" signature for Maksim Chernyshov with ED25519 key SHA256:RWp7hG0c…
+# 2. your file matches the signed list
+shasum -a 256 -c SHA256SUMS --ignore-missing
+#    → viper-cli-linux-amd64: OK
+```
+
+`allowed_signers` is in this repo; compare the fingerprint above with the one printed in step 1. On macOS the file is also signed by Apple as **Developer ID Application: Maksim Chernyshov (QG7K2G7RJM)** and notarized, so Gatekeeper lets it run. Check it: `codesign -dv --verbose=2 viper-cli-macos` (Authority = that name) and `spctl -a -vv -t install viper-cli-macos` (→ accepted, source=Notarized Developer ID). After downloading: `chmod +x viper-cli-macos`.
 
 ## Guide for a new user
 

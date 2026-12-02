@@ -29,12 +29,14 @@ func captureStdout(t *testing.T, fn func()) string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	bgSends.Wait() // a background SendMessage from earlier still prints through os.Stdout
 	old := os.Stdout
 	os.Stdout = w
 	done := make(chan []byte)
 	go func() { b, _ := io.ReadAll(r); done <- b }()
 	defer func() { os.Stdout = old }()
 	fn()
+	bgSends.Wait()
 	w.Close()
 	return string(<-done)
 }
@@ -46,8 +48,10 @@ type fakePeer struct {
 	closed  bool
 }
 
-func (p *fakePeer) Ping(context.Context) (time.Duration, error) { return time.Millisecond, p.pingErr }
-func (p *fakePeer) Close()                                      { p.closed = true }
+func (p *fakePeer) Ping(context.Context) (time.Duration, error)          { return time.Millisecond, p.pingErr }
+func (p *fakePeer) Close()                                               { p.closed = true }
+func (p *fakePeer) Reinit()                                              {}
+func (p *fakePeer) SetDisconnectHandler(func(string, ed25519.PublicKey)) {}
 
 func serverCmd(t *testing.T, f *fakeRelay, i int) ChatMessage {
 	t.Helper()

@@ -79,7 +79,7 @@ func TestSendMessageWire(t *testing.T) {
 		if m.From != a.hex() || m.To != to.hex() || len(m.MessageID) != 32 {
 			t.Fatalf("header %+v", m)
 		}
-		if !strings.HasPrefix(m.Content, "ENC|") || strings.Contains(m.Content, text) {
+		if !strings.HasPrefix(m.Content, "1|ENC|") || strings.Contains(m.Content, text) {
 			t.Fatalf("content not sealed: %q", m.Content)
 		}
 		if got := to.client().tryDecryptMessage(m.Content, m.From); got != text+" (decrypted)" {

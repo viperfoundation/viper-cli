@@ -34,7 +34,7 @@ func walletTUI(t *testing.T) (m tuiModel, peer string, ch *fakeChain, relay *fak
 	m.selectRow(indexOf(m.rows(), peer))
 	m.wallet = s.wallet
 	sent = new(int)
-	m.send = func(string, string) error { *sent++; return nil }
+	m.send = func(string, string, string) error { *sent++; return nil }
 	m.run = func(line string) string {
 		var out strings.Builder
 		(&session{c: s.c, out: &out, confirm: func(string) bool { return false }}).dispatch(line)

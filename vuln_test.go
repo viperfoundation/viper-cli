@@ -159,8 +159,8 @@ func TestVulnTimestampNotAuthenticated(t *testing.T) {
 				t.Fatalf("v3=%v ts %d: %q", v3, ts, got)
 			}
 		}
-		if !strings.HasPrefix(m.Content, "ENC|") || strings.Count(m.Content, "|") != 2 {
-			t.Fatal("wire content no longer ENC|nonce|ct: protocol changed? update the test")
+		if !strings.HasPrefix(m.Content, "1|ENC|") || strings.Count(m.Content, "|") != 3 {
+			t.Fatal("wire content no longer 1|ENC|nonce|ct: protocol changed? update the test")
 		}
 	}
 }

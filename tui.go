@@ -6,11 +6,15 @@ package main
 // line interface (main.go). Chats live in viper_chats.json (store.go), because the relay forgets delivered messages.
 
 import (
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"log"
+	"math/rand"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -52,11 +56,18 @@ type sentMsg struct {
 	id  string
 	err error
 }
+type retryMsg struct{ id string }
 type relayMsg struct {
-	status string // "online", "connecting", or an error text
-	send   func(peer, text string) error
+	status string                            // "online", "connecting", or an error text
+	send   func(peer, text, id string) error // id: the stored message id (sendChat)
 	ping   func() error
 	watch  func(peers []string) (map[string]presenceStatus, error) // presence.subscribe (main.go Presence)
+	lookup func(ref string) (string, error)                        // @name → key (username.go)
+	check  func(storeID string) (bool, error)                      // delivery_check of a stored message (checkDelivered)
+}
+type lookupMsg struct {
+	ref, key string
+	err      error
 }
 type presenceMsg struct {
 	key    string
@@ -70,6 +81,25 @@ type pingTick struct{}
 
 var pingEvery = 5 * time.Second // tests shorten it
 
+// Delivery polling, as the app (deliverywatch.go): first check 2 s after the accept, doubling to 60 s; after 90 s
+// without a yes it parks until the next reconnect. The payload is never resent by polling.
+var (
+	deliveryFirst    = 2 * time.Second
+	deliveryMax      = 60 * time.Second
+	deliveryLifetime = 90 * time.Second
+)
+
+type pollState struct {
+	n     int           // checks so far
+	spent time.Duration // waited so far
+}
+type pollMsg struct{ id string }
+type deliveredMsg struct {
+	id  string
+	ok  bool
+	err error
+}
+
 type tuiModel struct {
 	st              *chatStore
 	me, relayKey    string
@@ -82,8 +112,16 @@ type tuiModel struct {
 	newKey, newName textinput.Model
 	newField        int
 	newErr, flash   string
+	newPending      bool   // a @name lookup is on the wire
+	newFound        string // key the relay gave for newFoundFor
+	newFoundFor     string
+	lookup          func(ref string) (string, error)
 	online          map[string]bool
-	send            func(peer, text string) error
+	check           func(storeID string) (bool, error)
+	polls           map[string]pollState // delivery_check polling per sent message (see deliveredMsg)
+	inflight        map[string]bool      // message ids on the wire now
+	tries           map[string]int       // transport failures per message id (backoff)
+	send            func(peer, text, id string) error
 	ping            func() error
 	watch           func(peers []string) (map[string]presenceStatus, error)
 	copy            func(string) error
@@ -111,7 +149,7 @@ func newTUI(st *chatStore, me, relayKey string) tuiModel {
 	in.Prompt = ""
 	in.CharLimit = 4000
 	k := textinput.New()
-	k.Placeholder = "64 hex characters"
+	k.Placeholder = "public key or @username"
 	k.Prompt = ""
 	k.CharLimit = 64
 	n := textinput.New()
@@ -119,7 +157,7 @@ func newTUI(st *chatStore, me, relayKey string) tuiModel {
 	n.Prompt = ""
 	n.CharLimit = 64
 	return tuiModel{st: st, me: me, relayKey: relayKey, relay: "connecting", w: 100, h: 30, input: in, newKey: k,
-		newName: n, online: map[string]bool{}, copy: clipboard.WriteAll, now: time.Now, wal: newWalletWin()}
+		newName: n, online: map[string]bool{}, polls: map[string]pollState{}, inflight: map[string]bool{}, tries: map[string]int{}, copy: clipboard.WriteAll, now: time.Now, wal: newWalletWin()}
 }
 
 func (m tuiModel) Init() tea.Cmd { return nil }
@@ -207,10 +245,20 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		was := m.relay
 		m.relay = msg.status
 		if msg.send != nil {
-			m.send, m.ping, m.watch = msg.send, msg.ping, msg.watch
+			m.send, m.ping, m.watch, m.lookup, m.check = msg.send, msg.ping, msg.watch, msg.lookup, msg.check
 			tick := tea.Tick(pingEvery, func(time.Time) tea.Msg { return pingTick{} })
-			if msg.status == "online" && was != "online" { // (re)connected: the relay forgot the watch list
-				return m, tea.Batch(tick, m.subscribe())
+			if msg.status == "online" && was != "online" { // (re)connected: the relay forgot the watch list; queued sends go now
+				cmds := []tea.Cmd{tick, m.subscribe()}
+				for _, s := range m.st.Messages {
+					if s.Mine && s.State == statePending {
+						cmds = append(cmds, m.resend(s.ID))
+					}
+					if s.Mine && s.State == stateSent { // the relay may have a stored message for us to confirm now
+						delete(m.polls, s.ID)
+						cmds = append(cmds, m.poll(s.ID))
+					}
+				}
+				return m, tea.Batch(cmds...)
 			}
 			return m, tick
 		}
@@ -229,12 +277,26 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		ping := m.ping
 		return m, func() tea.Msg {
 			if err := ping(); err != nil {
-				return relayMsg{status: "reconnecting", send: m.send, ping: ping, watch: m.watch}
+				return relayMsg{status: "reconnecting", send: m.send, ping: ping, watch: m.watch, lookup: m.lookup}
 			}
-			return relayMsg{status: "online", send: m.send, ping: ping, watch: m.watch}
+			return relayMsg{status: "online", send: m.send, ping: ping, watch: m.watch, lookup: m.lookup}
 		}
 	case presenceMsg:
 		m.online[msg.key] = msg.online
+		return m, nil
+	case lookupMsg:
+		m.newPending = false
+		if strings.TrimSpace(m.newKey.Value()) != msg.ref {
+			return m, nil // typed on since: the answer is stale
+		}
+		if msg.err == nil {
+			msg.err = validPeerKey(msg.key)
+		}
+		if msg.err != nil {
+			m.newErr, m.newFound, m.newFoundFor = msg.err.Error(), "", ""
+			return m, nil
+		}
+		m.newFound, m.newFoundFor = msg.key, msg.ref
 		return m, nil
 	case incomingMsg:
 		if m.receive(msg) {
@@ -242,6 +304,13 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case sentMsg:
+		delete(m.inflight, msg.id)
+		if errors.Is(msg.err, errTransient) { // the connection, not the message: stays pending, retried with backoff
+			n := m.tries[msg.id]
+			m.tries[msg.id] = n + 1
+			return m, tea.Tick(retryDelay(n), func(time.Time) tea.Msg { return retryMsg{id: msg.id} })
+		}
+		delete(m.tries, msg.id)
 		state := stateSent
 		if msg.err != nil {
 			state = stateFailed
@@ -249,6 +318,9 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.st.setState(msg.id, state)
 		m.save()
+		if state == stateSent {
+			return m, pollAfter(msg.id, deliveryFirst)
+		}
 		return m, nil
 	case walletInfoMsg:
 		m.wal.loading = false
@@ -284,10 +356,82 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.flash = strings.ReplaceAll(out, "\n", " · ")
 		return m, nil
+	case retryMsg:
+		return m, m.resend(msg.id)
+	case pollMsg:
+		return m, m.poll(msg.id)
+	case deliveredMsg:
+		if msg.err == nil && msg.ok {
+			for i := range m.st.Messages {
+				if m.st.Messages[i].ID == msg.id && m.st.Messages[i].State == stateSent {
+					m.st.setState(msg.id, stateDelivered)
+					m.save()
+				}
+			}
+			delete(m.polls, msg.id)
+			return m, nil
+		}
+		// not yet, or the check failed (transient): poll again with the backoff, until the lifetime is used up
+		st := m.polls[msg.id]
+		if st.spent >= deliveryLifetime {
+			return m, nil
+		}
+		d := deliveryDelay(st.n)
+		st.n, st.spent = st.n+1, st.spent+d
+		m.polls[msg.id] = st
+		return m, pollAfter(msg.id, d)
 	case tea.KeyMsg:
 		return m.key(msg)
 	}
 	return m, nil
+}
+
+// poll asks the relay (delivery_check) whether the sent message id has reached the recipient; nil if not sent.
+func (m tuiModel) poll(id string) tea.Cmd {
+	check := m.check
+	if check == nil {
+		return nil
+	}
+	for _, s := range m.st.Messages {
+		if s.ID == id && s.Mine && s.State == stateSent {
+			return func() tea.Msg {
+				ok, err := check(id)
+				return deliveredMsg{id: id, ok: ok, err: err}
+			}
+		}
+	}
+	return nil
+}
+
+func pollAfter(id string, d time.Duration) tea.Cmd {
+	return tea.Tick(d, func(time.Time) tea.Msg { return pollMsg{id: id} })
+}
+
+// deliveryDelay: the n-th wait between checks: deliveryFirst doubling up to deliveryMax.
+func deliveryDelay(n int) time.Duration {
+	d := deliveryFirst
+	for i := 0; i < n && d < deliveryMax; i++ {
+		d *= 2
+	}
+	return min(d, deliveryMax)
+}
+
+// resend sends the pending message id once more (queued before connect, or after a transport error); nil if it cannot go now.
+func (m tuiModel) resend(id string) tea.Cmd {
+	for _, s := range m.st.Messages {
+		if s.ID == id && s.Mine && s.State == statePending && m.send != nil && !m.inflight[id] {
+			m.inflight[id] = true
+			send, peer, text := m.send, s.Peer, s.Text
+			return func() tea.Msg { return sentMsg{id: id, err: send(peer, text, id)} }
+		}
+	}
+	return nil
+}
+
+// retryDelay: 200 ms doubling to 3 s, plus up to a quarter of jitter, so queued sends do not come back in lockstep.
+func retryDelay(n int) time.Duration {
+	d := min(200*time.Millisecond<<min(n, 4), 3*time.Second)
+	return d + time.Duration(rand.Int63n(int64(d)/4+1))
 }
 
 // subscribe asks the relay for the presence of every contact (one list: a subscribe replaces the previous one).
@@ -310,6 +454,12 @@ func (m tuiModel) subscribe() tea.Cmd {
 
 // receive stores an incoming message and reports whether it opened a new chat.
 func (m *tuiModel) receive(in incomingMsg) bool {
+	if controlPrefix(in.text) != "" { // app control, not a chat line
+		if in.from != m.me && controlPrefix(in.text) == readUpTo {
+			m.markRead(in.from, in.text)
+		}
+		return false
+	}
 	cur := m.current()
 	added := m.st.addIncoming(in.from)
 	m.seq++
@@ -321,6 +471,23 @@ func (m *tuiModel) receive(in incomingMsg) bool {
 	m.sel = indexOf(m.rows(), cur)
 	m.save()
 	return added
+}
+
+// markRead: the peer's READ_UP_TO:<ms> marks my sent messages in that chat, sent at or before ms, as read.
+func (m *tuiModel) markRead(peer, text string) {
+	ms, err := strconv.ParseInt(strings.TrimPrefix(text, readUpTo), 10, 64)
+	if err != nil {
+		return
+	}
+	changed := false
+	for i := range m.st.Messages {
+		if msg := &m.st.Messages[i]; msg.Peer == peer && msg.Mine && (msg.State == stateSent || msg.State == stateDelivered) && msg.At*1000 <= ms {
+			msg.State, changed = stateRead, true
+		}
+	}
+	if changed {
+		m.save()
+	}
 }
 
 func indexOf(xs []string, x string) int {
@@ -338,6 +505,7 @@ func (m *tuiModel) openNaming() {
 	m.ov, m.newField, m.newErr = ovNewChat, 0, ""
 	m.newKey.SetValue("")
 	m.newName.SetValue("")
+	m.newPending, m.newFound, m.newFoundFor = false, "", ""
 	m.newKey.Focus()
 	m.newName.Blur()
 	if cur := m.current(); cur != m.me {
@@ -426,6 +594,10 @@ func (m tuiModel) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.focusTo(1 - m.focus)
 		return m, nil
 	}
+	if k.String() == "left" && m.focus == focusInput && m.input.Position() == 0 { // back to the chats, the same chat
+		m.focusTo(focusList)
+		return m, nil
+	}
 	if m.focus == focusList {
 		switch k.String() {
 		case "enter", "right":
@@ -465,19 +637,15 @@ func (m tuiModel) sendInput() (tea.Model, tea.Cmd) {
 	peer := m.current()
 	now := m.now()
 	m.seq++
-	id := fmt.Sprintf("out-%d-%d", now.UnixNano(), m.seq)
+	id := hex.EncodeToString(newChatMessageID(chatTail(m.st.Messages, peer))) // the wire id: sendChat and delivery_check use it
 	m.st.Messages = append(m.st.Messages, storedMsg{ID: id, Peer: peer, Mine: true, Text: text, At: now.Unix(), State: statePending})
 	m.scroll = 0
 	m.sel = indexOf(m.rows(), peer)
 	if m.send == nil {
-		m.st.setState(id, stateFailed)
-		m.flash = "not connected to the relay yet"
-		m.save()
-		return m, nil
+		m.flash = "not connected to the relay yet: the message waits"
 	}
 	m.save()
-	send := m.send
-	return m, func() tea.Msg { return sentMsg{id: id, err: send(peer, text)} }
+	return m, m.resend(id)
 }
 
 func (m tuiModel) newChatKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -489,24 +657,31 @@ func (m tuiModel) newChatKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.switchNewField(1 - m.newField)
 		return m, nil
 	case "enter":
+		raw := strings.TrimSpace(m.newKey.Value())
+		if _, uname, _ := parsePeerRef(raw); uname != "" { // @name: look it up; a second Enter starts the chat
+			if m.newPending {
+				return m, nil
+			}
+			if m.newFoundFor != raw {
+				return m.lookupNew(raw)
+			}
+			name := strings.TrimSpace(m.newName.Value())
+			if name == "" {
+				name = uname
+			}
+			return m.startNewChat(m.newFound, name)
+		}
 		if m.newField == 0 {
 			m.switchNewField(1)
 			return m, nil
 		}
-		key := strings.ToLower(strings.TrimSpace(m.newKey.Value()))
+		key := strings.ToLower(raw)
 		if err := validPeerKey(key); err != nil {
 			m.newErr = err.Error()
 			m.switchNewField(0)
 			return m, nil
 		}
-		if key != m.me {
-			m.st.addContact(key, strings.TrimSpace(m.newName.Value()))
-			m.save()
-		}
-		m.ov = ovNone
-		m.selectRow(indexOf(m.rows(), key))
-		m.focusTo(focusInput)
-		return m, m.subscribe()
+		return m.startNewChat(key, strings.TrimSpace(m.newName.Value()))
 	}
 	var cmd tea.Cmd
 	if m.newField == 0 {
@@ -515,6 +690,33 @@ func (m tuiModel) newChatKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.newName, cmd = m.newName.Update(k)
 	}
 	return m, cmd
+}
+
+// startNewChat adds the contact (unless it is me) and opens the chat with key.
+func (m tuiModel) startNewChat(key, name string) (tea.Model, tea.Cmd) {
+	if key != m.me {
+		m.st.addContact(key, name)
+		m.save()
+	}
+	m.ov = ovNone
+	m.selectRow(indexOf(m.rows(), key))
+	m.focusTo(focusInput)
+	return m, m.subscribe()
+}
+
+// lookupNew asks the relay for a @name in the background; the answer comes back as lookupMsg.
+func (m tuiModel) lookupNew(ref string) (tea.Model, tea.Cmd) {
+	m.newErr = ""
+	if m.lookup == nil {
+		m.newErr = "not connected to the relay yet"
+		return m, nil
+	}
+	m.newPending = true
+	lookup := m.lookup
+	return m, func() tea.Msg {
+		k, err := lookup(ref)
+		return lookupMsg{ref: ref, key: k, err: err}
+	}
 }
 
 func (m *tuiModel) switchNewField(f int) {
@@ -532,7 +734,7 @@ func (m *tuiModel) switchNewField(f int) {
 func validPeerKey(key string) error {
 	pk, err := hexToPublicKey(key)
 	if err != nil || len(pk) != 32 {
-		return fmt.Errorf("a public key is 64 hex characters")
+		return fmt.Errorf("a public key is 64 hex characters, or a @username")
 	}
 	if _, err := ed25519PublicKeyToX25519(pk); err != nil {
 		return fmt.Errorf("this is not a valid public key")
@@ -543,17 +745,15 @@ func validPeerKey(key string) error {
 // ---- view ----
 
 var (
-	accent    = lipgloss.Color("#3ED9A4") // the app's dark-mode mint
-	accentBg  = lipgloss.Color("#1AAA7E")
-	dim       = lipgloss.NewStyle().Foreground(lipgloss.Color("244"))
-	bold      = lipgloss.NewStyle().Bold(true)
-	green     = lipgloss.NewStyle().Foreground(lipgloss.Color("#3ED9A4"))
-	warn      = lipgloss.NewStyle().Foreground(lipgloss.Color("214"))
-	red       = lipgloss.NewStyle().Foreground(lipgloss.Color("203"))
-	mineStyle = lipgloss.NewStyle().Background(accentBg).Foreground(lipgloss.Color("#FFFFFF")).Padding(0, 1)
-	theirs    = lipgloss.NewStyle().Background(lipgloss.Color("237")).Foreground(lipgloss.Color("255")).Padding(0, 1)
-	selStyle  = lipgloss.NewStyle().Background(lipgloss.Color("236")).Foreground(lipgloss.Color("255"))
-	badge     = lipgloss.NewStyle().Background(accentBg).Foreground(lipgloss.Color("#FFFFFF")).Bold(true).Padding(0, 1)
+	accent   = lipgloss.Color("#3ED9A4") // the app's dark-mode mint
+	accentBg = lipgloss.Color("#1AAA7E")
+	dim      = lipgloss.NewStyle().Foreground(lipgloss.Color("244"))
+	bold     = lipgloss.NewStyle().Bold(true)
+	green    = lipgloss.NewStyle().Foreground(lipgloss.Color("#3ED9A4"))
+	warn     = lipgloss.NewStyle().Foreground(lipgloss.Color("214"))
+	red      = lipgloss.NewStyle().Foreground(lipgloss.Color("203"))
+	selStyle = lipgloss.NewStyle().Background(lipgloss.Color("236")).Foreground(lipgloss.Color("255"))
+	badge    = lipgloss.NewStyle().Background(accentBg).Foreground(lipgloss.Color("#FFFFFF")).Bold(true).Padding(0, 1)
 )
 
 // pane draws content in a w×h rounded box; lines are cut, never wrapped, so the screen keeps its height.
@@ -629,7 +829,7 @@ func (m tuiModel) View() string {
 		body = placeAt(body, pv, lw+2, bodyH-4-lipgloss.Height(pv), w)
 	}
 
-	foot := dim.Render(" ↑↓ chats · Enter open/send · Tab focus · Ctrl+N new chat · Ctrl+P profile · Ctrl+W wallet · / commands · ? help · Ctrl+C quit")
+	foot := dim.Render(" ↑↓ chats · ← chats · Enter open/send · Tab focus · Ctrl+N new chat · Ctrl+P profile · Ctrl+W wallet · / commands · ? help · Ctrl+C quit")
 	if m.rmPeer != "" {
 		foot = " " + warn.Render("Remove "+m.name(m.rmPeer)+" from contacts? Messages stay. y confirms, any other key cancels")
 	} else if m.flash != "" {
@@ -699,7 +899,11 @@ func stateMark(s string) string {
 	case statePending:
 		return " ◷"
 	case stateSent:
+		return " ◷" // accepted by the relay, not yet delivered
+	case stateDelivered:
 		return " ✓"
+	case stateRead:
+		return " ✓✓"
 	case stateFailed:
 		return red.Render(" ! not sent")
 	}
@@ -726,26 +930,8 @@ func (m tuiModel) chatView(w, h int) string {
 		dim.Render(strings.Repeat("─", iw)),
 	}
 
-	maxB := max(20, iw*3/4)
-	var lines []string
 	msgs := m.st.chat(peer)
-	for _, msg := range msgs {
-		meta := m.clock(msg.At)
-		st, pos := theirs, lipgloss.Left
-		if msg.Mine {
-			meta += stateMark(msg.State)
-			st, pos = mineStyle, lipgloss.Right
-		}
-		text := msg.Text
-		if lipgloss.Width(text)+2 > maxB {
-			st = st.Width(maxB)
-		}
-		b := st.Render(text) + "\n" + lipgloss.PlaceHorizontal(lipgloss.Width(st.Render(text)), pos, dim.Render(meta))
-		for _, l := range strings.Split(lipgloss.PlaceHorizontal(iw-2, pos, b), "\n") {
-			lines = append(lines, " "+l)
-		}
-		lines = append(lines, "")
-	}
+	lines := m.chatLines(msgs, iw)
 	if len(msgs) == 0 {
 		hint := "No messages here yet. Type below and press Enter."
 		if peer == m.me {
@@ -794,10 +980,18 @@ func (m tuiModel) newChatView() string {
 	if m.newErr != "" {
 		errLine = red.Render(m.newErr)
 	}
+	status := ""
+	switch {
+	case m.newPending:
+		status = dim.Render("looking up…")
+	case m.newFound != "" && m.newFoundFor == strings.TrimSpace(m.newKey.Value()):
+		status = green.Render("found " + shortKey(m.newFound) + " · Enter starts the chat")
+	}
 	return card("New Chat",
-		field(0, "Public key", m.newKey),
+		field(0, "Public key or @username", m.newKey),
 		field(1, "Contact name", m.newName),
 		errLine,
+		status,
 		dim.Render("Enter next / start chat · Tab switch field · Esc cancel"))
 }
 
@@ -828,9 +1022,10 @@ func helpView() string {
 		{"↑ / ↓", "previous / next chat"},
 		{"Enter", "open the chat · send the message"},
 		{"Tab", "switch between the chat list and the input"},
+		{"← / →", "from the input: ← to the chat list; from the list: → to the input"},
 		{"Esc", "back to the list · close a window"},
 		{"PgUp / PgDn", "scroll the chat"},
-		{"Ctrl+N", "new chat: paste a public key; in a chat: name this person (save as contact)"},
+		{"Ctrl+N", "new chat: paste a public key or @username; in a chat: name this person (save as contact)"},
 		{"Ctrl+P", "my profile: show and copy my key"},
 		{"Ctrl+W", "wallet: balance, activate, send (asks y to confirm)"},
 		{"/", "in a chat: commands list; Tab/Enter completes"},
@@ -901,7 +1096,10 @@ func runTUI(serverKey, addr string, temp bool, net string, cfg walletConfig, p2p
 	}
 	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithOutput(tty))
 	client.onMessage = func(from, text string) { p.Send(incomingMsg{from: from, text: text, at: time.Now()}) }
+	client.onControl = func(from, text string) { p.Send(incomingMsg{from: from, text: text, at: time.Now()}) }
 	client.onPresence = func(key string, online bool) { p.Send(presenceMsg{key: key, online: online}) }
+	online := relayMsg{status: "online", send: client.sendChat, check: client.checkDelivered, ping: client.Ping, watch: client.Presence, lookup: client.LookupUsername}
+	client.onConnected = func() { p.Send(online) } // after a reconnect: presence re-subscribes, queued sends go
 	go func() {
 		client.fixedAddr = addr != ""
 		if err := client.Connect(resolveRelayAddr(addr, serverKey, findServerAddress)); err != nil {
@@ -911,17 +1109,10 @@ func runTUI(serverKey, addr string, temp bool, net string, cfg walletConfig, p2p
 		if !temp {
 			client.SaveKeys()
 		}
-		send := func(peer, text string) error {
-			msg, err := client.sealedMessage(peer, text)
-			if err != nil {
-				return err
-			}
-			return client.deliver(msg)
-		}
-		p.Send(relayMsg{status: "online", send: send, ping: client.Ping, watch: client.Presence})
+		p.Send(online)
 	}()
 	_, err = p.Run()
-	if client.peer != nil {
+	if client.getPeer() != nil {
 		client.Disconnect()
 	}
 	os.Stdout = tty
