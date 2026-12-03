@@ -12,22 +12,18 @@ Root cause of F1–F3 (v1, still what a contact on an old app build gets): `SHA-
 
 ## Status (2026-12-03, `main`)
 
-The CLI now has the app's record layer (`record.go`, ported from `viper-private/macos/mobile/tonwhisper.go` at 05c2888):
-it reads v1, v2 and v3 and sends v1 (default) or v3 for chat bodies (`-enc v3`, or `VIPER_MSG_V2=1` as in the app).
-Compatibility with the app is proven offline against a verbatim copy of the app's functions (`internal/appref`):
-golden vectors and both directions for v1/v2/v3 (`record_test.go`). No wire change: the envelope is still
-`ENC|nonce|ciphertext`; the format is a marker byte inside the ciphertext.
-
-**Since 2026-12-03 the send format is chosen per contact (`-enc auto`, the default), with no relay change** (`vcap.go`):
-- Before the first ordinary message to a contact, the client sends ONE ordinary v1 message, the announce:
-  `🔒 Viper: this chat can use stronger encryption (v3). Update Viper to turn it on. v3:<first 16 hex of the sender's key>`.
-  An old app build shows it once as text; a new client hides it everywhere (live, P2P, `/history`).
-- A contact is pinned as "reads v3" when its announce opens with the hex of **its own** key, or when a v3 record from it
-  opens. A reflected copy of my own announce carries my hex and pins nothing; the relay cannot forge one (it is inside
-  the v1 AEAD). Pins never go back (no downgrade) and live in the encrypted chats store.
-- Pinned contacts get v3; everyone else gets v1 exactly as before. `-enc v1` never announces; `-enc v3` forces v3.
-- The app does the same (viper-private `enc-vcap` 71f4b0b; TestFlight build 375, 2026-12-03). The announce text is
-  byte-identical in both codebases.
+| Area | Status |
+|---|---|
+| Formats read | v1, v2 and v3, always (`record.go`, the app's record layer ported from `viper-private/macos/mobile/tonwhisper.go` at 05c2888). No format is ever dropped from the reader. |
+| Format sent | **`-enc auto` (default): v3 to every contact that reads it, v1 to the rest**, chosen per contact (`vcap.go`). `-enc v1` = v1 to everyone, no announce; `-enc v3` = v3 to everyone. Notes to self and own reactions/contact names keep their old schedule. |
+| How a contact is upgraded | ONE ordinary v1 message, the announce, before the first ordinary message to a contact: `🔒 Viper: this chat can use stronger encryption (v3). Update Viper to turn it on. v3:<first 16 hex of the sender's key>`. A new client hides it everywhere (live, P2P, `/history`); an old app build shows it once as text. A v3 record that opens also upgrades. |
+| Relay cannot forge or reflect it | The announce is inside the v1 AEAD; a contact is pinned only if the hex is **its own** key, so a reflected copy of my announce (my hex) pins nothing. A reflected v3 record does not open (HKDF info is sender\|recipient\|ephemeral). |
+| Downgrade | None: a pin never goes back (a later v1 message does not unpin). Pins and the announced set live in the encrypted chats store (F6). |
+| Wire and relay | Unchanged: envelope `ENC\|nonce\|ciphertext`, the format is a marker byte inside the ciphertext. No relay change, nothing deployed. |
+| App | Same scheme in the app: viper-private `enc-vcap` 71f4b0b, TestFlight build 375 (2026-12-03). The announce text is byte-identical in both codebases. |
+| Compatibility proof | Offline against a verbatim copy of the app's functions (`internal/appref`): golden vectors and both directions for v1/v2/v3 (`record_test.go`); the old app code opens the announce as plain text. |
+| Key and chats at rest | Encrypted with a password since 2026-12-03 (F6, `vault.go`). |
+| Still open | F3 (time and id outside the AEAD), F4 recipient side (needs a ratchet, v4), F7 (`-plain`), and F1/F5 for contacts on old app builds (they get v1). |
 
 | # | Finding | Severity | Status | Lean | Go test |
 |---|---|---|---|---|---|
