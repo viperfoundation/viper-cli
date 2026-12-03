@@ -212,7 +212,7 @@ func (m tuiModel) walletKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch k.String() {
 	case "esc", "q":
 		m.tab = tabChats
-	case "c", "enter":
+	case "c":
 		if err := m.copy(m.walletAddr()); err != nil {
 			m.flash = "copy failed; select the address with the mouse"
 		} else {
@@ -228,11 +228,15 @@ func (m tuiModel) walletKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	case "r":
 		return m, m.refreshWallet()
-	case "v": // V3R2 -> V4R2 -> V5R1
+	case "v", "down", "up": // V3R2 -> V4R2 -> V5R1 (up goes back)
+		step := 1
+		if k.String() == "up" {
+			step = len(walletVersions) - 1
+		}
 		next := walletVersions[0]
 		for i, v := range walletVersions {
 			if v == m.wallet.ver {
-				next = walletVersions[(i+1)%len(walletVersions)]
+				next = walletVersions[(i+step)%len(walletVersions)]
 			}
 		}
 		if err := m.wallet.setVersion(next); err != nil {
@@ -243,7 +247,7 @@ func (m tuiModel) walletKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.refreshWallet()
 	case "a":
 		m.askActivate()
-	case "s":
+	case "s", "enter":
 		w.state, w.msg, w.msgErr = wsForm, "", false
 		w.amt.SetValue("")
 		w.to.SetValue("")
@@ -313,10 +317,10 @@ func (m tuiModel) walletView(tw, th int) string {
 		}
 		info = append(info, mark+dim.Render(fmt.Sprintf("%-5s", strings.ToUpper(r.Ver)))+bold.Render(middle(r.Addr, 8, 6))+" "+st+" "+r.Info.Balance.String())
 	}
-	actions := "v version · a activate · s send · r refresh · c copy · Esc"
+	actions := "↑↓ version · Enter send · a activate · r refresh · c copy · Esc"
 	if t := m.theirAddr(); t != "" {
 		info = append(info, dim.Render(fmt.Sprintf("%-15s", "Their wallet"))+bold.Render(middle(t, 8, 6)))
-		actions = "v ver · a activate · s send · t theirs · r refresh · c copy"
+		actions = "↑↓ ver · Enter send · a activate · t theirs · r refresh · c copy"
 	}
 	lines = append(lines, block(info...))
 	field := func(i int, label string, in textinput.Model) string {

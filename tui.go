@@ -592,6 +592,9 @@ func (m *tuiModel) openNaming() {
 
 func (m tuiModel) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	m.flash = ""
+	if m.noTyping() || m.rmPeer != "" {
+		k = latinKey(k) // command letters work in the Russian layout too
+	}
 	if m.rmPeer != "" && k.String() != "ctrl+c" { // /contact remove: only a plain y confirms
 		peer := m.rmPeer
 		m.rmPeer = ""
@@ -1270,4 +1273,21 @@ func runTUI(serverKey, addr string, temp bool, net string, cfg walletConfig, p2p
 		fmt.Println(tag("error") + " " + err.Error())
 		os.Exit(1)
 	}
+}
+
+// ruToLat maps a Russian ЙЦУКЕН key to the Latin key in the same place, so single-letter commands
+// (v, s, a, r, c, t, u, y, n, q...) work without switching the keyboard layout.
+var ruToLat = map[rune]rune{
+	'й': 'q', 'ц': 'w', 'у': 'e', 'к': 'r', 'е': 't', 'н': 'y', 'г': 'u', 'ш': 'i', 'щ': 'o', 'з': 'p',
+	'ф': 'a', 'ы': 's', 'в': 'd', 'а': 'f', 'п': 'g', 'р': 'h', 'о': 'j', 'л': 'k', 'д': 'l',
+	'я': 'z', 'ч': 'x', 'с': 'c', 'м': 'v', 'и': 'b', 'т': 'n', 'ь': 'm',
+}
+
+func latinKey(k tea.KeyMsg) tea.KeyMsg {
+	if k.Type == tea.KeyRunes && len(k.Runes) == 1 && !k.Alt {
+		if r, ok := ruToLat[k.Runes[0]]; ok {
+			k.Runes = []rune{r}
+		}
+	}
+	return k
 }

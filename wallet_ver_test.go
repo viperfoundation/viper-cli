@@ -158,7 +158,7 @@ func TestWalletTabShowsVersionAndStatus(t *testing.T) {
 				t.Errorf("%dx%d: no %q", size[0], size[1], want)
 			}
 		}
-		if !strings.Contains(v, "v ver") && !strings.Contains(v, "v version") {
+		if !strings.Contains(v, "↑↓ ver") && !strings.Contains(v, "↑↓ version") {
 			t.Errorf("%dx%d: key hints cut off", size[0], size[1])
 		}
 		if size[0] == 80 && !strings.Contains(v, "first send activates it") {
