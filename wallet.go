@@ -126,7 +126,7 @@ type walletArgs struct {
 	to     string // peer public key hex; "" = last peer
 }
 
-const walletUsage = "/wallet [create | send <amount> [to <public_key>] | activate]"
+const walletUsage = "/wallet [create | send <amount> [to <public_key | address>] | activate]"
 
 func parseWalletArgs(line string) (walletArgs, error) {
 	f := strings.Fields(line)[1:] // f[0] is "/wallet"
@@ -141,7 +141,7 @@ func parseWalletArgs(line string) (walletArgs, error) {
 		}
 	case "send":
 		if len(f) != 2 && !(len(f) == 4 && f[2] == "to") {
-			return a, errors.New("Usage: /wallet send <amount> [to <public_key>]")
+			return a, errors.New("Usage: /wallet send <amount> [to <public_key | address>]")
 		}
 		c, err := parseAmount(f[1])
 		if err != nil {
@@ -202,17 +202,39 @@ func runWallet(s *session, line string) {
 	}
 }
 
-// sendTarget validates a peer key and returns its wallet address (not bounceable: the recipient's wallet may not be deployed yet).
+func isPeerKey(s string) bool {
+	raw, err := hex.DecodeString(strings.TrimSpace(s))
+	return err == nil && len(raw) == ed25519.PublicKeySize
+}
+
+// sendTarget turns a recipient into the address to pay: a peer public key (64 hex) -> its V3R2 wallet, not bounceable
+// (the wallet may not be deployed yet); otherwise a TON address (friendly EQ…/UQ…/kQ…/0Q… with checksum, or raw
+// 0:<hex>), sent as written. A friendly address made for the other network is refused, so testnet coins never
+// target a mainnet address by mistake (and the other way round).
 func (w *walletCtl) sendTarget(peer string) (*address.Address, error) {
-	raw, err := hex.DecodeString(peer)
-	if err != nil || len(raw) != ed25519.PublicKeySize {
-		return nil, fmt.Errorf("not a public key: %s", peer)
+	peer = strings.TrimSpace(peer)
+	if raw, err := hex.DecodeString(peer); err == nil && len(raw) == ed25519.PublicKeySize {
+		to, err := walletAddress(ed25519.PublicKey(raw), w.net)
+		if err != nil {
+			return nil, err
+		}
+		return to.Bounce(false), nil
 	}
-	to, err := walletAddress(ed25519.PublicKey(raw), w.net)
+	if strings.Contains(peer, ":") {
+		a, err := address.ParseRawAddr(peer)
+		if err != nil {
+			return nil, fmt.Errorf("not a public key or TON address: %s", peer)
+		}
+		return a.Testnet(w.net == "testnet").Bounce(false), nil
+	}
+	a, err := address.ParseAddr(peer)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("not a public key or TON address: %s", peer)
 	}
-	return to.Bounce(false), nil
+	if a.IsTestnetOnly() != (w.net == "testnet") {
+		return nil, fmt.Errorf("%s is a %s address, but the wallet is on %s", peer, map[bool]string{true: "testnet", false: "mainnet"}[a.IsTestnetOnly()], w.net)
+	}
+	return a, nil
 }
 
 // activateTarget is the first configured bouncer and the amount sent to it.
@@ -282,7 +304,7 @@ func (w *walletCtl) send(ctx context.Context, s *session, a walletArgs) {
 		peer = s.c.lastPeerKey()
 	}
 	if peer == "" {
-		fmt.Fprintf(out, "%s no chat partner yet: use /wallet send <amount> to <public_key>\n", tag("warn"))
+		fmt.Fprintf(out, "%s no chat partner yet: use /wallet send <amount> to <public_key | address>\n", tag("warn"))
 		return
 	}
 	to, err := w.sendTarget(peer)
@@ -290,7 +312,10 @@ func (w *walletCtl) send(ctx context.Context, s *session, a walletArgs) {
 		fmt.Fprintf(out, "%s %v\n", tag("warn"), err)
 		return
 	}
-	prompt := fmt.Sprintf("Send %s TON to %s (peer %s) on %s? [y/N] ", a.amount.String(), to, peer, w.net)
+	prompt := fmt.Sprintf("Send %s TON to %s on %s? [y/N] ", a.amount.String(), to, w.net)
+	if isPeerKey(peer) {
+		prompt = fmt.Sprintf("Send %s TON to %s (peer %s) on %s? [y/N] ", a.amount.String(), to, peer, w.net)
+	}
 	if !s.confirm(prompt) {
 		fmt.Fprintf(out, "%s cancelled, nothing sent\n", tag("info"))
 		return

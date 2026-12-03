@@ -59,9 +59,9 @@ func newWalletWin() walletWin {
 	a.Prompt = ""
 	a.CharLimit = 24
 	t := textinput.New()
-	t.Placeholder = "recipient public key (64 hex)"
+	t.Placeholder = "recipient: public key (64 hex) or TON address"
 	t.Prompt = ""
-	t.CharLimit = 64
+	t.CharLimit = 80
 	return walletWin{amt: a, to: t, bal: "…", active: "…"}
 }
 
@@ -127,7 +127,10 @@ func (m *tuiModel) askSend(peer string, amt tlb.Coins) {
 	}
 	w := m.wallet
 	m.wal.state, m.wal.msg, m.wal.msgErr = wsConfirm, "", false
-	m.wal.prompt = fmt.Sprintf("Send %s TON to %s · V3R2 · %s (%s)?", amt.String(), m.name(peer), to, w.net)
+	m.wal.prompt = fmt.Sprintf("Send %s TON to %s (%s)?", amt.String(), to, w.net)
+	if isPeerKey(peer) { // a person: name the wallet the key gives
+		m.wal.prompt = fmt.Sprintf("Send %s TON to %s · V3R2 · %s (%s)?", amt.String(), m.name(peer), to, w.net)
+	}
 	m.wal.do = m.transferCmd("Sent "+amt.String()+" TON", to, amt, false)
 }
 
@@ -400,13 +403,13 @@ func (m tuiModel) command(line string) (tea.Model, tea.Cmd) {
 		cmd := m.openWallet()
 		switch args.sub {
 		case "send":
+			if args.to != "" { // an explicit key or address wins over the open chat
+				peer = args.to
+			}
 			if peer == m.me {
-				m.walletErr(fmt.Errorf("open a chat with a person first: /wallet send %s pays the person of the open chat", args.amount.String()))
+				m.walletErr(fmt.Errorf("open a chat with a person first, or: /wallet send %s to <public_key | address>", args.amount.String()))
 			} else if m.ov == ovWallet {
 				m.askSend(peer, args.amount)
-				if args.to != "" {
-					m.flash = "key ignored: the chat's person is used"
-				}
 			}
 		case "activate":
 			if m.ov == ovWallet {
