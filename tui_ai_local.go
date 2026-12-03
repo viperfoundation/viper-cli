@@ -30,12 +30,14 @@ const (
 
 // localModel owns at most one mlx_lm.server it started itself.
 type localModel struct {
-	model string // a repo id, or a local directory (starts with "/"); guarded by mm, never by mu (ensure holds mu for minutes)
-	mm    sync.Mutex
-	mu    sync.Mutex
-	url   string      // "" until up
-	cmd   *osexec.Cmd // nil when reusing someone else's server
-	pack  packHost    // Qwen Pack Light's in-process engine (tui_ai_pack.go)
+	model  string // a repo id, or a local directory (starts with "/"); guarded by mm, never by mu (ensure holds mu for minutes)
+	mm     sync.Mutex
+	mu     sync.Mutex
+	url    string      // "" until up
+	cmd    *osexec.Cmd // nil when reusing someone else's server
+	nat    *nativeGen  // in-process engine (viperllm build), lazy; closed by stop()
+	natDir string
+	pack   packHost // Qwen Pack Light's in-process engine (tui_ai_pack.go)
 }
 
 func (l *localModel) get() string {
@@ -167,6 +169,7 @@ func (l *localModel) stop() {
 	}
 	l.cmd, l.url = nil, ""
 	l.pack.close()
+	l.closeNative()
 }
 
 // newLocalAIChat is AI Chat backed by localModel: the first question starts the server.
@@ -175,6 +178,13 @@ func newLocalAIChat(model string) (aiChat, *localModel) {
 	client := &http.Client{Timeout: 10 * time.Minute}
 	a := aiChat{url: "local (started on first question)", model: lm.model}
 	a.call = func(msgs []chatTurn) (string, error) {
+		if dir := nativeModelDir(lm.get()); nativeBuilt && dir != "" { // downloaded model: in process, no server
+			g, err := lm.native(dir)
+			if err != nil {
+				return "", err
+			}
+			return g.ChatTurns(msgs, 800)
+		}
 		u, err := lm.ensure()
 		if err != nil {
 			return "", err
