@@ -909,7 +909,7 @@ func (m tuiModel) listView(w, h int) string {
 		var lastText, when string
 		for i := len(m.st.Messages) - 1; i >= 0; i-- {
 			if msg := m.st.Messages[i]; msg.Peer == key {
-				lastText, when = msg.Text, m.clock(msg.At)
+				lastText, when = previewText(msg.Text), m.clock(msg.At) // forward.go: no marker characters in the list
 				if msg.Mine && key != m.me {
 					lastText = "You: " + lastText
 				}

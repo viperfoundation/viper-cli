@@ -77,3 +77,12 @@ func TestForwardAIAnswerToAPerson(t *testing.T) {
 		t.Fatalf("sent to %q: %q", to, text)
 	}
 }
+
+func TestListPreviewHasNoEnvelopeCharacters(t *testing.T) {
+	m, peer := selTUI(t)
+	m.st.Messages = append(m.st.Messages, storedMsg{ID: "f", Peer: peer, Mine: true, Text: forwardEnvelope("hello", aiAuthor), At: 2000})
+	v := m.View()
+	if strings.ContainsRune(v, 0x2063) || strings.Contains(v, "⤳") || !strings.Contains(v, "You: Forwarded: hello") {
+		t.Fatalf("list preview must show the forward without marker characters:\n%s", v)
+	}
+}

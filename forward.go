@@ -35,6 +35,25 @@ func parseForward(text string) (from, body string, ok bool) {
 	return from, body, true
 }
 
+// stripInvisible drops the app's envelope characters (U+2063 and the tag block): the terminal and the width
+// measurement disagree on them, which shifts the panes.
+func stripInvisible(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r == 0x2063 || (r >= 0xE0000 && r <= 0xE007F) {
+			return -1
+		}
+		return r
+	}, s)
+}
+
+// previewText: a message as the chat list shows it ("Forwarded: <body>" for a forward).
+func previewText(text string) string {
+	if _, body, ok := parseForward(text); ok {
+		return "Forwarded: " + stripInvisible(body)
+	}
+	return stripInvisible(text)
+}
+
 func oneLine(s string) string {
 	return strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(s, "\n", " "), envMarker, ""))
 }
