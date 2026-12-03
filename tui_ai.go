@@ -36,7 +36,11 @@ func newAIChat(url, model string) aiChat {
 }
 
 func (a aiChat) hint() string {
-	return fmt.Sprintf("Local model at %s (%s). Nothing leaves this computer.", a.url, a.model)
+	h := fmt.Sprintf("Local model at %s (%s). Nothing leaves this computer.", a.url, a.model)
+	if strings.HasPrefix(a.url, "local") { // our own server: /model picks what it runs
+		h += " /model picks the model."
+	}
+	return h
 }
 
 // addAI stores one AI Chat message; a received answer is not unread and not pending, so nothing sends it.

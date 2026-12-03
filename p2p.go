@@ -38,7 +38,7 @@ type p2pState struct {
 	peers map[string]*punchedPeer // live punched links by peer key (p2p_link.go)
 	// attempts: the one running punch per peer (p2p_punch.go)
 	attempts map[string]*pqAttempt
-	closed   bool // Disconnect ended the session: no socket is reopened (review, small)
+	closed   bool            // Disconnect ended the session: no socket is reopened (review, small)
 	hold     map[string]bool // manually disconnected peers: their links are refused until the next connect
 	direct   map[string]bool // stored message ids delivered over a link (p2p_send.go)
 	reflex   string          // our last reflexive endpoint (candidates for the reverse rendezvous)

@@ -107,6 +107,10 @@ func testTUI(t *testing.T) tuiModel {
 	st, _ := loadStore(filepath.Join(t.TempDir(), chatsFile))
 	m := newTUI(st, peerKey(t), defaultRelayKey)
 	m.w, m.h = 120, 36
+	models, hf, was := t.TempDir(), t.TempDir(), [2]func() string{aiModelsDir, hfCacheDir} // no real disks, a 16 GB Mac
+	aiModelsDir, hfCacheDir = func() string { return models }, func() string { return hf }
+	t.Cleanup(func() { aiModelsDir, hfCacheDir = was[0], was[1] })
+	m.am.ramGB = 16
 	m.now = func() time.Time { return time.Date(2026, 11, 29, 15, 4, 0, 0, time.Local) }
 	return m
 }

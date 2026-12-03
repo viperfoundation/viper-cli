@@ -28,10 +28,24 @@ const (
 
 // localModel owns at most one mlx_lm.server it started itself.
 type localModel struct {
-	model string
+	model string // a repo id, or a local directory (starts with "/"); guarded by mm, never by mu (ensure holds mu for minutes)
+	mm    sync.Mutex
 	mu    sync.Mutex
 	url   string      // "" until up
 	cmd   *osexec.Cmd // nil when reusing someone else's server
+}
+
+func (l *localModel) get() string {
+	l.mm.Lock()
+	defer l.mm.Unlock()
+	return l.model
+}
+
+// setModel changes what the next server runs (the caller stops the old one).
+func (l *localModel) setModel(model string) {
+	l.mm.Lock()
+	l.model = model
+	l.mm.Unlock()
 }
 
 func aiModelName(s string) string {
@@ -44,7 +58,7 @@ func aiModelName(s string) string {
 	return s
 }
 
-// serves reports whether url is an OpenAI-compatible server that lists model.
+// serves reports whether url is an OpenAI-compatible server that lists model ("" = any list will do).
 func serves(url, model string) bool {
 	c := &http.Client{Timeout: 2 * time.Second}
 	resp, err := c.Get(url + "/v1/models")
@@ -61,7 +75,7 @@ func serves(url, model string) bool {
 		return false
 	}
 	for _, d := range out.Data {
-		if d.ID == model {
+		if model == "" || d.ID == model {
 			return true
 		}
 	}
@@ -96,7 +110,13 @@ func (l *localModel) ensure() (string, error) {
 	if l.url != "" && (l.cmd == nil || l.cmd.ProcessState == nil) {
 		return l.url, nil
 	}
-	if u := fmt.Sprintf("http://127.0.0.1:%d", aiReusePort); serves(u, l.model) {
+	model := l.get()
+	isPath := strings.HasPrefix(model, "/")
+	want := model // a local dir is only ever served by our own server: never reuse, and any model list means ready
+	if isPath {
+		want = ""
+	}
+	if u := fmt.Sprintf("http://127.0.0.1:%d", aiReusePort); !isPath && serves(u, want) {
 		l.url = u
 		return u, nil
 	}
@@ -108,7 +128,7 @@ func (l *localModel) ensure() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	cmd := osexec.Command(bin, "--model", l.model, "--host", "127.0.0.1", "--port", fmt.Sprint(port))
+	cmd := osexec.Command(bin, "--model", model, "--host", "127.0.0.1", "--port", fmt.Sprint(port))
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // stop() ends its whole group
 	if f, err := os.OpenFile("viper-ai-server.log", os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
 		cmd.Stdout, cmd.Stderr = f, f
@@ -126,7 +146,7 @@ func (l *localModel) ensure() (string, error) {
 			return "", fmt.Errorf("mlx_lm.server exited (%v): see viper-ai-server.log", err)
 		case <-time.After(500 * time.Millisecond):
 		}
-		if serves(u, l.model) {
+		if serves(u, want) {
 			l.url, l.cmd = u, cmd
 			return u, nil
 		}
@@ -155,7 +175,7 @@ func newLocalAIChat(model string) (aiChat, *localModel) {
 		if err != nil {
 			return "", err
 		}
-		return chatCompletion(client, u, lm.model, msgs)
+		return chatCompletion(client, u, lm.get(), msgs)
 	}
 	return a, lm
 }

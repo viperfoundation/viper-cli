@@ -139,7 +139,9 @@ func TestSimultaneousDialsConverge(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	loop := func(p *probeConn) net.Addr { return &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: p.LocalAddr().(*net.UDPAddr).Port} }
+	loop := func(p *probeConn) net.Addr {
+		return &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: p.LocalAddr().(*net.UDPAddr).Port}
+	}
 	// both dials in flight at once: each side's listener also gets the other's handshake
 	type dialed struct {
 		c    *ClientRelay

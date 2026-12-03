@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
+	quicgo "github.com/xssnick/quic-go-ton"
 	tonquic "github.com/xssnick/tonutils-go/adnl/quic"
 	"github.com/xssnick/tonutils-go/tl"
-	quicgo "github.com/xssnick/quic-go-ton"
 )
 
 // Step 2: the framing is byte-identical to tonutils' own quic.query / quic.answer / quic.message objects.

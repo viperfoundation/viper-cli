@@ -45,7 +45,8 @@ const (
 	ovProfile
 	ovHelp
 	ovWallet
-	ovReact // reactions picker (tui_react.go)
+	ovReact  // reactions picker (tui_react.go)
+	ovModels // AI Chat model picker (tui_ai_picker.go)
 )
 
 // Messages into the model.
@@ -140,6 +141,8 @@ type tuiModel struct {
 	msel            msgSel                                       // message selection, its menu, reply and edit (tui_select.go)
 	react           func(peer, id, emoji string) error           // sends a reaction (main.go SendReaction, in a Cmd)
 	rx              reactPicker                                  // the reactions picker (tui_react.go)
+	am              *aiModels                                    // AI Chat model catalogue and downloads (tui_ai_models.go)
+	mp              modelPicker                                  // the model picker (tui_ai_picker.go)
 }
 
 // p2pDone is the result of a /p2p connect run in the background.
@@ -163,7 +166,7 @@ func newTUI(st *chatStore, me, relayKey string) tuiModel {
 	n.Prompt = ""
 	n.CharLimit = 64
 	return tuiModel{st: st, me: me, relayKey: relayKey, relay: "connecting", w: 100, h: 30, input: in, newKey: k,
-		newName: n, online: map[string]bool{}, polls: map[string]pollState{}, inflight: map[string]bool{}, tries: map[string]int{}, copy: clipboard.WriteAll, now: time.Now, wal: newWalletWin()}
+		newName: n, online: map[string]bool{}, polls: map[string]pollState{}, inflight: map[string]bool{}, tries: map[string]int{}, copy: clipboard.WriteAll, now: time.Now, wal: newWalletWin(), am: newAIModels()}
 }
 
 func (m tuiModel) Init() tea.Cmd { return nil }
@@ -246,6 +249,9 @@ func (m *tuiModel) focusTo(f focusArea) {
 }
 
 func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if nm, cmd, ok := m.modelMsg(msg); ok { // model downloads (tui_ai_picker.go)
+		return nm, cmd
+	}
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.w, m.h = msg.Width, msg.Height
@@ -602,6 +608,8 @@ func (m tuiModel) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.newChatKey(k)
 	case ovReact:
 		return m.reactKey(k)
+	case ovModels:
+		return m.modelsKey(k)
 	}
 
 	if nm, cmd, ok := m.selKey(k); ok { // message selection (tui_select.go)
@@ -667,6 +675,9 @@ func (m tuiModel) sendInput() (tea.Model, tea.Cmd) {
 	}
 	m.input.SetValue("")
 	if m.current() == aiPeer { // AI Chat never reaches m.send, the relay or commands
+		if text == "/model" {
+			return m.openModels()
+		}
 		return m.askAI(text)
 	}
 	if nm, cmd, ok := m.selSend(text); ok { // reply quote, edit (tui_select.go)
@@ -867,6 +878,8 @@ func (m tuiModel) View() string {
 		body = place(body, m.walletView(), w)
 	case ovReact:
 		body = place(body, m.reactView(), w)
+	case ovModels:
+		body = place(body, m.modelsView(), w)
 	}
 	body = m.selOverlay(body, lw, bodyH, w) // tui_select.go
 	if items := m.palette(); len(items) > 0 {
@@ -977,6 +990,9 @@ func (m tuiModel) chatView(w, h int) string {
 	}
 	if peer == aiPeer {
 		head[1] = " " + dim.Render("local model · nothing leaves this computer")
+		if l := m.dlLine(); l != "" {
+			head[1] = " " + warn.Render(l)
+		}
 	}
 
 	msgs := m.st.chat(peer)
@@ -1150,7 +1166,11 @@ func runTUI(serverKey, addr string, temp bool, net string, cfg walletConfig, p2p
 	m := newTUI(st, publicKeyToHex(client.publicKey), serverKey)
 	var lm *localModel
 	if llmURL == "" { // no -llm: the TUI starts (or reuses) a local mlx_lm.server on the first question
+		if model == "" { // no -ai-model: the choice saved by /model
+			model = m.am.target(m.activeChoice())
+		}
 		m.ai, lm = newLocalAIChat(model)
+		m.am.lm = lm
 	} else {
 		m.ai = newAIChat(llmURL, model)
 	}

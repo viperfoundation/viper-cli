@@ -1486,8 +1486,11 @@ func main() {
 
 	// A person at a terminal gets the full-screen UI (tui.go); -plain, -bot and pipes keep the line interface below.
 	if useTUI(*plain, *botFile != "", isTerminal(os.Stdin), isTerminal(os.Stdout)) {
-		tuiLLM, tuiModel := "", *aiModel // no -llm: AI Chat runs its own local server
+		tuiLLM, tuiModel := "", "" // no -llm: AI Chat runs its own local server; "" = the saved /model choice
 		flag.Visit(func(f *flag.Flag) {
+			if f.Name == "ai-model" {
+				tuiModel = *aiModel
+			}
 			if f.Name == "llm" {
 				tuiLLM, tuiModel = *llmURL, *model
 			}
