@@ -1,4 +1,4 @@
-# viper-cli: protocol findings (2026-11-27, status 2026-12-01)
+# viper-cli: protocol findings (2026-11-27, status 2026-12-03)
 
 Found while modelling the client in Lean (`lean/ViperCli/Protocol.lean`) and checked against `main.go`. The wire protocol is
 **not changed** here: the iOS/macOS app and the relay must stay compatible. Each finding has a Go test
@@ -7,10 +7,10 @@ Found while modelling the client in Lean (`lean/ViperCli/Protocol.lean`) and che
 Threat model: the relay (or anyone on the path who can inject RLDP queries) is NOT trusted with content. E2E encryption is
 supposed to hold against it.
 
-Root cause of F1–F3 (v1, still the default send format): `SHA-256(X25519(mine, theirs))` is one static key per
+Root cause of F1–F3 (v1, still what a contact on an old app build gets): `SHA-256(X25519(mine, theirs))` is one static key per
 **unordered** pair, and `aesgcm.Seal(nil, nonce, plaintext, nil)` authenticates nothing but the plaintext.
 
-## Status (2026-12-01, branch `crypto-v3`)
+## Status (2026-12-03, `main`)
 
 The CLI now has the app's record layer (`record.go`, ported from `viper-private/macos/mobile/tonwhisper.go` at 05c2888):
 it reads v1, v2 and v3 and sends v1 (default) or v3 for chat bodies (`-enc v3`, or `VIPER_MSG_V2=1` as in the app).
@@ -18,25 +18,42 @@ Compatibility with the app is proven offline against a verbatim copy of the app'
 golden vectors and both directions for v1/v2/v3 (`record_test.go`). No wire change: the envelope is still
 `ENC|nonce|ciphertext`; the format is a marker byte inside the ciphertext.
 
+**Since 2026-12-03 the send format is chosen per contact (`-enc auto`, the default), with no relay change** (`vcap.go`):
+- Before the first ordinary message to a contact, the client sends ONE ordinary v1 message, the announce:
+  `🔒 Viper: this chat can use stronger encryption (v3). Update Viper to turn it on. v3:<first 16 hex of the sender's key>`.
+  An old app build shows it once as text; a new client hides it everywhere (live, P2P, `/history`).
+- A contact is pinned as "reads v3" when its announce opens with the hex of **its own** key, or when a v3 record from it
+  opens. A reflected copy of my own announce carries my hex and pins nothing; the relay cannot forge one (it is inside
+  the v1 AEAD). Pins never go back (no downgrade) and live in the encrypted chats store.
+- Pinned contacts get v3; everyone else gets v1 exactly as before. `-enc v1` never announces; `-enc v3` forces v3.
+- The app does the same (viper-private `enc-vcap` 71f4b0b; TestFlight build 375, 2026-12-03). The announce text is
+  byte-identical in both codebases.
+
 | # | Finding | Severity | Status | Lean | Go test |
 |---|---|---|---|---|---|
-| F1 | **Reflection.** The relay takes my message to B, swaps `From`/`To` and delivers it back to me. It decrypts and is shown as a message *from B*, in my own words. | Medium: needs a malicious relay. | **Fixed for messages I send with `-enc v3`**: the ephemeral key went to B and the HKDF info is ordered sender\|recipient, so my key cannot open it as from B. **Still open under v1** (the default), because every format is still read: anything I sent in v1 can be reflected. v2 reflects by the app's design (`decryptMessageV2` tries the send key so own reactions reopen); the CLI never sends v2. Closes completely once the fleet reads v3 and v3 becomes the default. | `reflection` (v1), `reflection_rejected_v3` | `TestReflection/v1_still_opens`, `TestReflection/v3_rejected`, `TestRecordCompat` |
+| F1 | **Reflection.** The relay takes my message to B, swaps `From`/`To` and delivers it back to me. It decrypts and is shown as a message *from B*, in my own words. | Medium: needs a malicious relay. | **Fixed for every contact that reads v3** (pinned by `-enc auto`, or `-enc v3`): the ephemeral key went to B and the HKDF info is ordered sender\|recipient, so my key cannot open it as from B. **Still open for contacts on old app builds** (they get v1) and for anything already sent in v1, because every format is still read. v2 reflects by the app's design (`decryptMessageV2` tries the send key so own reactions reopen); the CLI never sends v2. Closes completely once the fleet reads v3 and v3 becomes the default. | `reflection` (v1), `reflection_rejected_v3` | `TestReflection/v1_still_opens`, `TestReflection/v3_rejected`, `TestRecordCompat`, `TestVcapReflectedV3DoesNotOpenOrPin`, `TestVcapReflectedOrForeignAnnounceHiddenNotPinned`, `TestVcapV1AfterPinDoesNotUnpin` |
 | F2 | **Replay.** The same wire message can be delivered again at any later time; it opened and was shown again. | Medium: needs a malicious relay; repeats commands or confirmations. | **Fixed client-side, every format**: a persistent seen-set of (sender, message id), `seen_messages.json`, recorded only after the message opened (a forged copy under a real id cannot block it). A repeat is answered like the first delivery (as the app's `firstRelayDelivery` does, so an honest relay stops retrying), not shown, not passed to the bot, and logged. Bounds: 30 days by local receive time, 5000 entries. A replay older than the window, or after the file is deleted, opens again. `/history` labels a repeated id. | `replay_opens` (record layer), `replay_rejected`, `forged_copy_does_not_block` | `TestReplay`, `TestSeenSet` |
 | F3 | **Time and id not authenticated.** `Timestamp` and `MessageID` sit outside the AEAD. The relay can set any time, and `/history` prints it. | Low–Medium: misleading order and time in history; it also limits F2's fix to the window. | **Open in every format** (v2/v3 bind only a constant domain tag). Needs time and id in the AAD: a wire change the app has to make first, then the CLI ports it. Still an expected-vuln test. | `ts_not_authenticated` | `TestVulnTimestampNotAuthenticated` |
-| F4 | **No forward secrecy.** A leaked `client_private.key` decrypts every stored message of that identity. | High if a key leaks; the relay stores history. | **Half fixed under `-enc v3`**: the sender's key no longer opens what it sent. A leaked **recipient** key still opens everything sent to it (both DHs are computable from it); closing that needs recipient prekeys (X3DH-style), relay storage and app work. v1 (default): none. | `sender_cannot_reopen_v3` | `TestEncryptDecryptV3`, `TestRecordCompat` |
-| F5 | **Nonce reuse risk** under one static AES-GCM key per pair with random 96-bit nonces. | Low at chat volume. | **Gone for v2/v3** (one AES key per message from a 24-byte salt). Remains for v1, the default. | — (not modelled) | — |
+| F4 | **No forward secrecy.** A leaked `client_private.key` decrypts every stored message of that identity. | High if a key leaks; the relay stores history. | **Half fixed for v3 contacts** (`-enc auto` pins them): the sender's key no longer opens what it sent. A leaked **recipient** key still opens everything sent to it (both DHs are computable from it); closing that needs a ratchet (planned v4, Double Ratchet; post-quantum v5). v1 contacts: none. | `sender_cannot_reopen_v3` | `TestEncryptDecryptV3`, `TestRecordCompat` |
+| F5 | **Nonce reuse risk** under one static AES-GCM key per pair with random 96-bit nonces. | Low at chat volume. | **Gone for v2/v3** (one AES key per message from a 24-byte salt). Remains for v1 contacts. | — (not modelled) | — |
+| F6 | **Plaintext at rest.** `client_private.key` (the identity and its TON wallet) and `viper_chats.json` (every chat, AI Chat included) were plain files, 0600: any process of the same user, a backup or a synced folder could read them. | High: the key is the account and the wallet (mainnet by default since 2026-12-03). | **Fixed 2026-12-03** (`vault.go`): both are encrypted with a password: Argon2id (t=3, 64 MiB, p=4, stored in the header) → XChaCha20-Poly1305 with the header as AAD, atomic writes. Existing plaintext is migrated: encrypted, decrypted back and compared byte for byte, then overwritten with zeros and removed (best effort on SSD/APFS). Wrong password 3× → exit, nothing touched. `/password` re-encrypts both; `-password-file` for scripts (refused if group/world readable). An unreadable `.enc` is an error, never a new identity. **Still plaintext:** `seen_messages.json` (ids) and `viper-cli.log` (peer keys, IPs; no message text, no private key). Copies already in backups stay plaintext. | — | `TestVaultRoundtripAndTamper`, `TestMigrationEncryptsVerifiesAndRemovesPlaintext`, `TestMigrationFailureKeepsPlaintext`, `TestWrongPasswordThreeTimesChangesNothing`, `TestBothPlainAndEncExits`, `TestChangePassword`, `TestPasswordFileModeCheck` |
+| F7 | **Unencrypted text shown as a message in `-plain`.** A relay can deliver a plaintext body (no `ENC\|`) under any `From`; `-plain` prints it as `Message from <key>`. | Low–Medium: forged text from anyone, `-plain` only. The TUI drops it (only `ENC\|` bodies that open reach a chat), P2P rejects it, the bot ignores it. | **Open.** Fix: drop or clearly label non-`ENC` bodies in `-plain` too. | — | — |
 
 Outside the model (see the Lean header), still worth the founder's attention:
 - `/history` and the relay are trusted to return the right list. A relay can drop or reorder entries (Lean `history_is_relay_list`).
-- A corrupt `client_private.key` silently becomes a new identity (`TestKeysCorruptFileIsReplaced`).
+- A corrupt plaintext `client_private.key` (a key that was never migrated) silently becomes a new identity (`TestKeysCorruptFileIsReplaced`). With the encrypted key (F6) an unreadable file is an error and nothing is replaced.
 - `GetMessageHistory` printed `From[:8]`, so a relay-supplied `From` shorter than 8 characters panicked the client. Fixed: `TestHistoryShortSenderDoesNotPanic`.
 
 ## What is left (needs the app first: founder decision)
 
-1. **F3:** put `from_pub ‖ to_pub ‖ timestamp ‖ message_id` into the AAD of a new record version (v4), in the app; the CLI ports it
-   the same way v3 was ported (verbatim reference + golden vectors). That also makes the F2 window exact.
-2. **F1 for good:** make v3 the default send format once older app builds are gone (then v1 is read-only).
-3. **F4, recipient side:** short-lived prekeys published by the recipient (X3DH or a ratchet) — relay storage and an app change.
+1. **F1 for good:** stop sending v1 at all once older app builds are gone (v1 stays read-only). Per-contact v3 is done.
+2. **F4 and F3 together, v4:** a Double Ratchet (Signal-style) record: first message as v3, the ratchet after the first
+   reply; `from_pub ‖ to_pub ‖ timestamp ‖ message_id` in its AAD (closes F3 and makes the F2 window exact). Open
+   questions: one account on two devices at once (per-device sessions), session reset after a reinstall. Announced the
+   same way as v3. Post-quantum (ML-KEM-768, PQXDH-style) becomes **v5**; its public key is the one thing that wants
+   relay storage.
+3. **F6 rest:** encrypt `seen_messages.json` with the same vault; trim peer keys and IPs from `viper-cli.log`.
+4. **F7:** drop non-`ENC` bodies in `-plain`.
 
 The Lean model (`lean/ViperCli/Protocol.lean`) states v1 and v3 at the level of who can open a message, and the seen-set
 without its bounds; key schedules and byte formats are checked in Go only (`lean/PROOFMAP.md`).
