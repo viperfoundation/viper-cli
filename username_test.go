@@ -14,24 +14,6 @@ import (
 	"github.com/xssnick/tonutils-go/tl"
 )
 
-// Registering a username is test-only here (the client never sets one): the app's SetUsername call, tonwhisper.go:399-407.
-type SetUsernameRequest struct {
-	OwnerPubKey string `tl:"string"`
-	Username    string `tl:"string"`
-	MessageID   []byte `tl:"int256"`
-}
-
-type SetUsernameResponse struct {
-	Success   bool   `tl:"bool"`
-	Message   string `tl:"string"`
-	MessageID []byte `tl:"int256"`
-}
-
-func init() {
-	tl.Register(SetUsernameRequest{}, "chat.set_username_request owner_pub_key:string username:string message_id:int256 = chat.SetUsernameRequest")
-	tl.Register(SetUsernameResponse{}, "chat.set_username_response success:bool message:string message_id:int256 = chat.SetUsernameResponse")
-}
-
 func TestParsePeerRef(t *testing.T) {
 	key := strings.Repeat("ab", 32)
 	for _, tc := range []struct {

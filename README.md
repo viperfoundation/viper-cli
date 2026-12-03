@@ -29,7 +29,8 @@ A step-by-step run on the production relay with screenshots (Russian): [docs/rep
 | Esc | back to the list; close a window |
 | PgUp / PgDn | scroll the chat |
 | Ctrl+N | new chat: paste a public key (64 hex), optional local name. In someone's chat: their key is filled in and the cursor is on the name, so Enter saves them as a contact |
-| Ctrl+P | my profile: my public key and wallet address in full; Enter or `c` copies the key, `w` opens the wallet |
+| 1-5, Alt+1-5, Ctrl+←/→ | tabs: Contacts, Chats, AI Chat, Wallet, Profile. Plain digits switch where no text is typed (chat list, Contacts, Profile); Alt+digit and Ctrl+←/→ work anywhere. Chats shows the unread count. Contacts lists the people you named (Enter opens the chat); AI Chat is the local model alone; Wallet and Profile are the windows below |
+| Ctrl+P | my profile (tab 5): my public key, my @username and wallet address in full; Enter or `c` copies the key, `u` sets or changes the @username (4-32 of a-z 0-9 _ . -, no `.ton`; empty removes it; "taken" comes back from the relay), `w` opens the wallet |
 | Ctrl+W | Wallet window (below) |
 | `/` at the start of the input | command list (filtered as you type; ↑↓ choose, Tab or Enter completes) |
 | ? | help (from the list; in the input it is just a character) |

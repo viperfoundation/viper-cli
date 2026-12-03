@@ -149,6 +149,15 @@ type tuiModel struct {
 	rx              reactPicker                                  // the reactions picker (tui_react.go)
 	am              *aiModels                                    // AI Chat model catalogue and downloads (tui_ai_models.go)
 	mp              modelPicker                                  // the model picker (tui_ai_picker.go)
+	tab             tabID                                        // Contacts, Chats or AI Chat (tui_tabs.go); Wallet and Profile follow m.ov
+	csel            int                                          // selected row of the Contacts tab
+	username        string                                       // my @username on the relay ("" = none)
+	myName          func() (string, error)                       // reads it (username.go MyUsername)
+	setName         func(name string) error                      // sets it (username.go SetUsername); blocks: call in a Cmd
+	nameIn          textinput.Model                              // the Profile's username field
+	nameEdit        bool
+	namePending     bool
+	nameErr         string
 }
 
 // p2pDone is the result of a /p2p connect run in the background.
@@ -171,7 +180,11 @@ func newTUI(st *chatStore, me, relayKey string) tuiModel {
 	n.Placeholder = "optional, stays on this computer"
 	n.Prompt = ""
 	n.CharLimit = 64
-	return tuiModel{st: st, me: me, relayKey: relayKey, relay: "connecting", w: 100, h: 30, input: in, newKey: k,
+	nm := textinput.New()
+	nm.Placeholder = "4-32 letters, digits, _ . -; empty removes"
+	nm.Prompt = "@"
+	nm.CharLimit = 32
+	return tuiModel{tab: tabChats, nameIn: nm, st: st, me: me, relayKey: relayKey, relay: "connecting", w: 100, h: 30, input: in, newKey: k,
 		newName: n, online: map[string]bool{}, polls: map[string]pollState{}, inflight: map[string]bool{}, tries: map[string]int{}, copy: clipboard.WriteAll, now: time.Now, wal: newWalletWin(), am: newAIModels()}
 }
 
@@ -257,6 +270,9 @@ func (m *tuiModel) focusTo(f focusArea) {
 func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if nm, cmd, ok := m.modelMsg(msg); ok { // model downloads (tui_ai_picker.go)
 		return nm, cmd
+	}
+	if nm, ok := m.nameMsgs(msg); ok { // username answers (tui_tabs.go)
+		return nm, nil
 	}
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
@@ -597,13 +613,16 @@ func (m tuiModel) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.openNaming()
 		return m, nil
 	case "ctrl+p":
-		m.ov = ovProfile
-		return m, nil
+		cmd := m.openProfile()
+		return m, cmd
 	case "ctrl+w":
 		cmd := m.openWallet()
 		return m, cmd
 	case "ctrl+r": // react to the last message from them (tui_react.go)
 		return m.reactLast()
+	}
+	if nm, cmd, ok := m.tabKey(k); ok { // tab switching (tui_tabs.go)
+		return nm, cmd
 	}
 	switch m.ov {
 	case ovWallet:
@@ -614,20 +633,7 @@ func (m tuiModel) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case ovProfile:
-		switch k.String() {
-		case "esc", "q":
-			m.ov = ovNone
-		case "w":
-			cmd := m.openWallet()
-			return m, cmd
-		case "enter", "c":
-			if err := m.copy(m.me); err != nil {
-				m.flash = "copy failed; select the key with the mouse"
-			} else {
-				m.flash = "Your public key is copied"
-			}
-		}
-		return m, nil
+		return m.profileKey(k)
 	case ovNewChat:
 		return m.newChatKey(k)
 	case ovReact:
@@ -636,6 +642,9 @@ func (m tuiModel) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.modelsKey(k)
 	}
 
+	if m.tab == tabContacts {
+		return m.contactsKey(k)
+	}
 	if nm, cmd, ok := m.selKey(k); ok { // message selection (tui_select.go)
 		return nm, cmd
 	}
@@ -645,11 +654,10 @@ func (m tuiModel) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 	switch k.String() {
-	case "up":
-		m.selectRow(m.sel - 1)
-		return m, nil
-	case "down":
-		m.selectRow(m.sel + 1)
+	case "up", "down":
+		if m.tab == tabChats { // the AI Chat tab shows one chat
+			m.selectRow(m.sel + map[string]int{"up": -1, "down": 1}[k.String()])
+		}
 		return m, nil
 	case "pgup":
 		m.scroll += 5
@@ -879,7 +887,7 @@ func (m tuiModel) View() string {
 	w, h := max(m.w, 60), max(m.h, 16)
 	lw := min(36, w/3)
 	rw := w - lw
-	bodyH := h - 2
+	bodyH := h - 3 // header, tab bar, footer
 
 	relay := green.Render("● relay online")
 	switch {
@@ -890,7 +898,15 @@ func (m tuiModel) View() string {
 	}
 	header := spread(" "+lipgloss.NewStyle().Foreground(accent).Bold(true).Render("Viper")+dim.Render("  you ")+shortKey(m.me), relay+" ", w)
 
-	body := lipgloss.JoinHorizontal(lipgloss.Top, m.listView(lw, bodyH), m.chatView(rw, bodyH))
+	var body string
+	switch m.tab {
+	case tabContacts:
+		body = m.contactsView(w, bodyH)
+	case tabAI:
+		body = m.aiView(w, bodyH)
+	default:
+		body = lipgloss.JoinHorizontal(lipgloss.Top, m.listView(lw, bodyH), m.chatView(rw, bodyH))
+	}
 	switch m.ov {
 	case ovNewChat:
 		body = place(body, m.newChatView(), w)
@@ -911,14 +927,14 @@ func (m tuiModel) View() string {
 		body = placeAt(body, pv, lw+2, bodyH-4-lipgloss.Height(pv), w)
 	}
 
-	foot := dim.Render(" ↑↓ chats · ← chats · Enter open/send · Tab focus · Ctrl+N new chat · Ctrl+P profile · Ctrl+W wallet · / commands · ? help · Ctrl+C quit")
+	foot := dim.Render(" 1-5 tabs · ↑↓ chats · Enter open/send · Tab focus · Ctrl+N new chat · Ctrl+P profile · Ctrl+W wallet · / commands · ? help · Ctrl+C quit")
 	if m.rmPeer != "" {
 		foot = " " + warn.Render("Remove "+m.name(m.rmPeer)+" from contacts? Messages stay. y confirms, any other key cancels")
 	} else if m.flash != "" {
 		foot = " " + warn.Render(m.flash)
 	}
 	foot = m.selFoot(foot) // tui_select.go
-	return header + "\n" + body + "\n" + ansi.Truncate(foot, w, "…")
+	return header + "\n" + m.tabBar(w) + "\n" + body + "\n" + ansi.Truncate(foot, w, "…")
 }
 
 func (m tuiModel) listView(w, h int) string {
@@ -1096,13 +1112,30 @@ func (m tuiModel) profileView() string {
 	if m.flash != "" {
 		flash = green.Render(m.flash)
 	}
-	walletLine, hint := "", "Enter or c copy · Esc close"
+	walletLine, hint := "", "Enter or c copy · u username · Esc close"
 	if a := m.walletAddr(); a != "" {
 		walletLine = "\nWallet (" + m.wallet.net + "): " + bold.Render(a) + "\n"
-		hint = "Enter or c copy · w wallet · Esc close"
+		hint = "Enter or c copy · u username · w wallet · Esc close"
+	}
+	uname := dim.Render("none yet")
+	if m.username != "" {
+		uname = bold.Render("@" + m.username)
+	}
+	userLine := "Username: " + uname
+	if m.nameEdit {
+		userLine = "Username: " + m.nameIn.View()
+		hint = "Enter save (empty removes) · Esc cancel"
+		if m.namePending {
+			hint = "saving…"
+		}
+		if m.nameErr != "" {
+			userLine += "\n" + red.Render(m.nameErr)
+		}
 	}
 	return card("Your public key",
 		bold.Render(m.me),
+		"",
+		userLine,
 		"",
 		"Anyone with this key can write to you. No phone, no email:",
 		"your account is this key; the private half never leaves this computer.",
@@ -1122,7 +1155,8 @@ func helpView() string {
 		{"Esc", "back to the list · close a window"},
 		{"PgUp / PgDn", "scroll the chat"},
 		{"Ctrl+N", "new chat: paste a public key or @username; in a chat: name this person (save as contact)"},
-		{"Ctrl+P", "my profile: show and copy my key"},
+		{"1-5 / Alt+1-5", "tabs: Contacts, Chats, AI Chat, Wallet, Profile (digits where no text is typed; Alt+digit and Ctrl+←/→ anywhere)"},
+		{"Ctrl+P", "my profile: show and copy my key; u sets my @username"},
 		{"Ctrl+R", "react to their last message (empty input): pick an emoji; ←/→ and Enter"},
 		{"Ctrl+W", "wallet: balance, activate, send (asks y to confirm)"},
 		{"/", "in a chat: commands list; Tab/Enter completes"},
@@ -1197,7 +1231,8 @@ func runTUI(serverKey, addr string, temp bool, net string, cfg walletConfig, p2p
 	client.p2p.allowCSV(p2pAllow)
 	m.wallet = newWalletCtl(client.privateKey, net, cfg)
 	m.p2p, m.p2pConnect = &client.p2p, client.p2pConnect
-	m.react = client.SendReaction // tui_react.go
+	m.myName, m.setName = client.MyUsername, client.SetUsername // tui_tabs.go
+	m.react = client.SendReaction                               // tui_react.go
 	// Registry commands run here with their output captured; confirm always says no, so only the Wallet window's `y` can move money.
 	m.run = func(line string) string {
 		var out strings.Builder

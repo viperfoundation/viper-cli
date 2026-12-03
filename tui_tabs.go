@@ -1,0 +1,276 @@
+package main
+
+// Tabs: Contacts, Chats, AI Chat, Wallet, Profile. Chats is the original two-pane screen; AI Chat is its AI row full
+// width; Wallet and Profile are the existing windows (Ctrl+W, Ctrl+P), so the bar follows m.ov for those two.
+// Switching: alt+1..5 and Ctrl+←/→ everywhere; plain 1..5 where no text is typed (chat list, Contacts, Profile, Wallet menu).
+
+import (
+	"fmt"
+	"strings"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
+)
+
+type tabID int
+
+const (
+	tabContacts tabID = iota
+	tabChats
+	tabAI
+	tabWallet
+	tabProfile
+	tabCount
+)
+
+var tabNames = [tabCount]string{"Contacts", "Chats", "AI Chat", "Wallet", "Profile"}
+
+type myNameMsg struct {
+	name string
+	err  error
+}
+type setNameMsg struct {
+	name string
+	err  error
+}
+
+func (m tuiModel) activeTab() tabID {
+	switch m.ov {
+	case ovWallet:
+		return tabWallet
+	case ovProfile:
+		return tabProfile
+	}
+	return m.tab
+}
+
+// gotoTab leaves any window and opens tab t.
+func (m *tuiModel) gotoTab(t tabID) tea.Cmd {
+	if t == tabWallet && m.wallet == nil {
+		m.flash = "wallet is not available"
+		return nil
+	}
+	m.ov, m.nameEdit = ovNone, false
+	switch t {
+	case tabContacts, tabChats:
+		m.tab = t
+		m.focusTo(focusList)
+	case tabAI:
+		m.tab = tabAI
+		m.selectRow(indexOf(m.rows(), aiPeer))
+		m.focusTo(focusInput)
+	case tabWallet:
+		return m.openWallet()
+	case tabProfile:
+		return m.openProfile()
+	}
+	return nil
+}
+
+// openProfile shows the Profile window and asks the relay for my current username.
+func (m *tuiModel) openProfile() tea.Cmd {
+	m.ov, m.nameEdit = ovProfile, false
+	if m.myName == nil {
+		return nil
+	}
+	f := m.myName
+	return func() tea.Msg { n, err := f(); return myNameMsg{n, err} }
+}
+
+// tabKey handles the tab-switching keys; ok = consumed.
+func (m tuiModel) tabKey(k tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
+	s := k.String()
+	to := tabID(-1)
+	switch {
+	case strings.HasPrefix(s, "alt+") && len(s) == 5 && s[4] >= '1' && s[4] < '1'+byte(tabCount):
+		to = tabID(s[4] - '1')
+	case s == "ctrl+right":
+		to = (m.activeTab() + 1) % tabCount
+	case s == "ctrl+left":
+		to = (m.activeTab() + tabCount - 1) % tabCount
+	case len(s) == 1 && s[0] >= '1' && s[0] < '1'+byte(tabCount) && m.noTyping():
+		to = tabID(s[0] - '1')
+	}
+	if to < 0 {
+		return m, nil, false
+	}
+	cmd := m.gotoTab(to)
+	return m, cmd, true
+}
+
+// noTyping: no text field has the cursor, so a digit is a tab key.
+func (m tuiModel) noTyping() bool {
+	switch m.ov {
+	case ovNone:
+		return m.focus == focusList && m.rmPeer == ""
+	case ovProfile:
+		return !m.nameEdit
+	case ovWallet:
+		return m.wal.state == wsMain
+	}
+	return false
+}
+
+// profileKey: the Profile window. u edits my username.
+func (m tuiModel) profileKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if m.nameEdit {
+		switch k.String() {
+		case "esc":
+			m.nameEdit = false
+		case "enter":
+			name, err := checkOwnUsername(m.nameIn.Value())
+			if err != nil {
+				m.nameErr = err.Error()
+				return m, nil
+			}
+			if m.setName == nil {
+				m.nameErr = "not connected to the relay"
+				return m, nil
+			}
+			f := m.setName
+			m.nameErr, m.namePending = "", true
+			return m, func() tea.Msg { return setNameMsg{name, f(name)} }
+		default:
+			m.nameErr = ""
+			var cmd tea.Cmd
+			m.nameIn, cmd = m.nameIn.Update(k)
+			return m, cmd
+		}
+		return m, nil
+	}
+	switch k.String() {
+	case "esc", "q":
+		m.ov = ovNone
+	case "u":
+		m.nameEdit, m.nameErr = true, ""
+		m.nameIn.SetValue(m.username)
+		m.nameIn.CursorEnd()
+		m.nameIn.Focus()
+	case "w":
+		cmd := m.openWallet()
+		return m, cmd
+	case "enter", "c":
+		if err := m.copy(m.me); err != nil {
+			m.flash = "copy failed; select the key with the mouse"
+		} else {
+			m.flash = "Your public key is copied"
+		}
+	}
+	return m, nil
+}
+
+// nameMsgs applies the answers of the username calls.
+func (m tuiModel) nameMsgs(msg tea.Msg) (tea.Model, bool) {
+	switch msg := msg.(type) {
+	case myNameMsg:
+		if msg.err == nil {
+			m.username = msg.name
+		}
+	case setNameMsg:
+		m.namePending = false
+		if msg.err != nil {
+			m.nameErr = msg.err.Error()
+		} else {
+			m.username, m.nameEdit, m.nameErr = msg.name, false, ""
+			m.flash = "Username saved"
+			if msg.name == "" {
+				m.flash = "Username removed"
+			}
+		}
+	default:
+		return m, false
+	}
+	return m, true
+}
+
+func (m tuiModel) tabBar(w int) string {
+	unread := 0
+	for _, n := range m.st.Unread {
+		unread += n
+	}
+	cur := m.activeTab()
+	var parts []string
+	for i, n := range tabNames {
+		l := fmt.Sprintf(" %d %s", i+1, n)
+		if tabID(i) == tabChats && unread > 0 {
+			l += fmt.Sprintf(" (%d)", unread)
+		}
+		l += " "
+		if tabID(i) == cur {
+			parts = append(parts, lipgloss.NewStyle().Foreground(lipgloss.Color("#000000")).Background(accent).Bold(true).Render(l))
+		} else {
+			parts = append(parts, dim.Render(l))
+		}
+	}
+	return ansi.Truncate(" "+strings.Join(parts, " "), w, "")
+}
+
+// contactList: the people I named (not the ones who only wrote first).
+func (m tuiModel) contactList() []contact {
+	var cs []contact
+	for _, c := range m.st.Contacts {
+		if !c.Auto && c.Key != m.me {
+			cs = append(cs, c)
+		}
+	}
+	return cs
+}
+
+func (m tuiModel) contactsKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+	cs := m.contactList()
+	switch k.String() {
+	case "up":
+		m.csel = max(0, m.csel-1)
+	case "down":
+		m.csel = max(0, min(m.csel+1, len(cs)-1))
+	case "enter", "right":
+		if m.csel < len(cs) {
+			m.tab = tabChats
+			m.selectRow(indexOf(m.rows(), cs[m.csel].Key))
+			m.focusTo(focusInput)
+		}
+	case "?":
+		m.ov = ovHelp
+	}
+	return m, nil
+}
+
+func (m tuiModel) contactsView(w, h int) string {
+	cs := m.contactList()
+	var ls []string
+	for i, c := range cs {
+		dot := "  "
+		if m.online[c.Key] {
+			dot = green.Render("● ")
+		}
+		name := c.Name
+		if name == "" {
+			name = "(no name)"
+		}
+		l := spread(dot+bold.Render(name), dim.Render(c.Key), w-2)
+		if i == m.csel {
+			l = selStyle.Width(w - 2).Render(ansi.Strip(l))
+		}
+		ls = append(ls, l)
+	}
+	if len(cs) == 0 {
+		ls = append(ls, dim.Render(" No contacts yet. Ctrl+N: paste a public key or @username and name the person."))
+	}
+	for len(ls) < h-3 {
+		ls = append(ls, "")
+	}
+	ls = append(ls[:min(len(ls), h-3)], dim.Render(" ↑↓ select · Enter open the chat · Ctrl+N add a contact"))
+	box := strings.NewReplacer("┬", "╮", "┴", "╯").Replace(pane(w, h, true, false, strings.Join(ls, "\n"))) // pane's right tees are for the shared line
+	return box
+}
+
+// aiView: the AI Chat row alone, full width (the chat pane with its own left edge).
+func (m tuiModel) aiView(w, h int) string {
+	edge := make([]string, h)
+	for i := range edge {
+		edge[i] = "│"
+	}
+	edge[0], edge[h-1] = "╭", "╰"
+	return lipgloss.JoinHorizontal(lipgloss.Top, green.Render(strings.Join(edge, "\n")), m.chatView(w-1, h))
+}
