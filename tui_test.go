@@ -261,8 +261,8 @@ func TestTUISendStates(t *testing.T) {
 	if sentTo != friend || sentText != "hello there" || m.st.chat(friend)[0].State != stateSent {
 		t.Fatalf("send(%s, %q) state %s", sentTo, sentText, m.st.chat(friend)[0].State)
 	}
-	if !strings.Contains(m.View(), "15:04 ◷") { // accepted by the relay, not delivered yet: the clock until the check says so
-		t.Fatal("sent message lacks time and clock")
+	if !strings.Contains(m.View(), "15:04 ✓") { // accepted by the relay: one tick at once, as the app
+		t.Fatal("sent message lacks time and tick")
 	}
 	fail = true
 	m = typeText(m, "second")

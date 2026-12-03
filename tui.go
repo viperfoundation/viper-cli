@@ -944,10 +944,8 @@ func stateMark(s string) string {
 	switch s {
 	case statePending:
 		return " ◷"
-	case stateSent:
-		return " ◷" // accepted by the relay, not yet delivered
-	case stateDelivered:
-		return " ✓"
+	case stateSent, stateDelivered:
+		return " ✓" // the relay took it: one tick, as the app (no separate delivered mark there)
 	case stateRead:
 		return " ✓✓"
 	case stateFailed:
