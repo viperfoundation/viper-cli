@@ -41,6 +41,7 @@ type storedMsg struct {
 	At     int64  `json:"at"`
 	State  string `json:"state,omitempty"`
 	Edited bool   `json:"edited,omitempty"` // changed on this computer (tui_select.go)
+	Viper  bool   `json:"viper,omitempty"`  // an AI Chat answer that cited Viper sources (tui_ai_pack.go)
 	P2P    bool   `json:"p2p,omitempty"`    // went over a direct link, either way: green border (bubbles.go)
 	// Reactions: one emoji per person (key = their hex key; mine = my key). reaction.go, tui_react.go.
 	Reactions map[string]string `json:"reactions,omitempty"`

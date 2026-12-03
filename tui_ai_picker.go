@@ -91,10 +91,6 @@ func (m tuiModel) modelsKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.ov = ovNone
 			return m, nil
 		}
-		if isPack(s) { // nothing to download here: it runs from langchain-gpt
-			m.flash = "Qwen Pack Light needs langchain-gpt with serve06.py in " + packDir() + " (or set VIPER_PACK_DIR)"
-			return m, nil
-		}
 		m.ov = ovNone
 		return m.startDownload(s, choice)
 	}
@@ -114,10 +110,6 @@ func (m *tuiModel) applyChoice(choice string) {
 }
 
 func (m *tuiModel) deleteModel(s aiModelSpec) {
-	if isPack(s) {
-		m.flash = "Qwen Pack Light lives in langchain-gpt: not deleted"
-		return
-	}
 	if st, _ := m.am.state(s); st == downloaded && m.am.target(s.ID) != m.am.dir(s) {
 		m.flash = s.Name + " is in the Hugging Face cache: not deleted"
 		return
@@ -216,9 +208,6 @@ func (m tuiModel) modelsView() string {
 			state = "Partly downloaded (" + fmtBytes(part) + ")"
 		}
 		line := fmt.Sprintf("%s · %s download · needs %d GB RAM · %s · %s", name, size, s.RAM, s.License, fitWord(ram, s.RAM))
-		if isPack(s) {
-			line = fmt.Sprintf("%s · two Qwen 0.6B, answers from Viper's guides · needs %d GB RAM · %s · %s", name, s.RAM, s.License, fitWord(ram, s.RAM))
-		}
 		if state != "" {
 			line += " · " + state
 		}

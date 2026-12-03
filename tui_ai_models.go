@@ -28,60 +28,63 @@ type aiModelSpec struct {
 	ID, Name, Repo, Rev string
 	RAM                 int // GB the app asks for
 	License             string
+	Parts               []aiModelSpec // a pack of several repos (Qwen Pack Light); each part lives in <pack id>/<folder>
 }
 
 // aiCatalogue is smallest first, like the app.
 var aiCatalogue = []aiModelSpec{
-	{"qwen3-0.6b", "Qwen3 0.6B", "mlx-community/Qwen3-0.6B-4bit", "73e3e38d981303bc594367cd910ea6eb48349da8", 4, "Apache-2.0"},
-	{"qwen3.5-0.8b", "Qwen3.5 0.8B", "mlx-community/Qwen3.5-0.8B-4bit", "da28692b5f139cb0ec58a356b437486b7dac7462", 4, "Apache-2.0"},
-	{"qwen3-1.7b", "Qwen3 1.7B", "mlx-community/Qwen3-1.7B-4bit", "3b1b1768f8f8cf8351c712464f906e86c2b8269e", 4, "Apache-2.0"},
-	{"qwen-pack-light", "Qwen Pack Light", packRepo, "", 4, "Apache-2.0"},
-	{"smollm3-3b", "SmolLM3 3B", "mlx-community/SmolLM3-3B-4bit", "d3a7e0594d6642dbcfb7d149bed8b0bdf49f95ce", 6, "Apache-2.0"},
-	{"qwen3.5-2b", "Qwen3.5 2B", "mlx-community/Qwen3.5-2B-4bit", "674aaa7240b91e8012fcad5d791b7dfe5ba90207", 6, "Apache-2.0"},
-	{"granite-4.0-micro", "Granite 4.0 Micro", "mlx-community/granite-4.0-h-micro-4bit", "0a29e17503da7de371af61a0a532853810637627", 6, "Apache-2.0"},
-	{"phi-4-mini", "Phi-4 mini", "mlx-community/Phi-4-mini-instruct-4bit", "ac1c269cb4222a4e136a3d09edad301056c1f36a", 8, "MIT"},
-	{"qwen3-4b", "Qwen3 4B", "mlx-community/Qwen3-4B-Instruct-2507-4bit", "50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b", 8, "Apache-2.0"},
-	{"ministral-3-3b", "Ministral 3 3B", "mlx-community/Ministral-3-3B-Instruct-2512-4bit", "a962dcb09eee4169c890e544c9eb938f1113fdee", 8, "Apache-2.0"},
-	{"gpt-oss-20b", "GPT-OSS 20B", "mlx-community/gpt-oss-20b-MXFP4-Q8", "773a7da77e569019bb0fd17a554b263738d669a3", 24, "Apache-2.0"},
+	{"qwen3-0.6b", "Qwen3 0.6B", "mlx-community/Qwen3-0.6B-4bit", "73e3e38d981303bc594367cd910ea6eb48349da8", 4, "Apache-2.0", nil},
+	{"qwen3.5-0.8b", "Qwen3.5 0.8B", "mlx-community/Qwen3.5-0.8B-4bit", "da28692b5f139cb0ec58a356b437486b7dac7462", 4, "Apache-2.0", nil},
+	{"qwen3-1.7b", "Qwen3 1.7B", "mlx-community/Qwen3-1.7B-4bit", "3b1b1768f8f8cf8351c712464f906e86c2b8269e", 4, "Apache-2.0", nil},
+	{"qwen-pack-light", "Qwen Pack Light", "", "", 4, "Apache-2.0", packParts},
+	{"smollm3-3b", "SmolLM3 3B", "mlx-community/SmolLM3-3B-4bit", "d3a7e0594d6642dbcfb7d149bed8b0bdf49f95ce", 6, "Apache-2.0", nil},
+	{"qwen3.5-2b", "Qwen3.5 2B", "mlx-community/Qwen3.5-2B-4bit", "674aaa7240b91e8012fcad5d791b7dfe5ba90207", 6, "Apache-2.0", nil},
+	{"granite-4.0-micro", "Granite 4.0 Micro", "mlx-community/granite-4.0-h-micro-4bit", "0a29e17503da7de371af61a0a532853810637627", 6, "Apache-2.0", nil},
+	{"phi-4-mini", "Phi-4 mini", "mlx-community/Phi-4-mini-instruct-4bit", "ac1c269cb4222a4e136a3d09edad301056c1f36a", 8, "MIT", nil},
+	{"qwen3-4b", "Qwen3 4B", "mlx-community/Qwen3-4B-Instruct-2507-4bit", "50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b", 8, "Apache-2.0", nil},
+	{"ministral-3-3b", "Ministral 3 3B", "mlx-community/Ministral-3-3B-Instruct-2512-4bit", "a962dcb09eee4169c890e544c9eb938f1113fdee", 8, "Apache-2.0", nil},
+	{"gpt-oss-20b", "GPT-OSS 20B", "mlx-community/gpt-oss-20b-MXFP4-Q8", "773a7da77e569019bb0fd17a554b263738d669a3", 24, "Apache-2.0", nil},
 }
 
-const aiAuto = "auto"
-
-// Qwen Pack Light, as the app's: two Qwen 0.6B (Qwen3-Reranker picks one page of Viper's guides, Qwen3-0.6B retells
-// it, an honest refusal below the threshold). Here it is langchain-gpt's app06 chain behind its serve06.py.
 const (
-	packRepo   = "pack"
-	packPrefix = "pack:"
-	packModel  = "Qwen-Pack-Light" // the id serve06.py lists
+	aiAuto     = "auto"
+	packPrefix = "pack:" // AI Chat model string of the pack: packPrefix + the folder with generator/ and reranker/
 )
 
-func isPack(s aiModelSpec) bool { return s.Repo == packRepo }
-
-// packDir is the langchain-gpt checkout (VIPER_PACK_DIR, else ~/Desktop/langchain-gpt).
-func packDir() string {
-	if d := os.Getenv("VIPER_PACK_DIR"); d != "" {
-		return d
-	}
-	home, _ := os.UserHomeDir()
-	return filepath.Join(home, "Desktop", "langchain-gpt")
+// Qwen Pack Light, as the app's (AIModelSpec.qwenPackLight): two Qwen 0.6B in AIModels/qwen-pack-light/{generator,reranker}.
+// Qwen3-Reranker picks guide pages, Qwen3-0.6B retells them (internal/aipack); the models run in-process (tui_ai_pack.go).
+var packParts = []aiModelSpec{
+	{"qwen-pack-light/generator", "Qwen3 0.6B (generator)", "mlx-community/Qwen3-0.6B-4bit", "73e3e38d981303bc594367cd910ea6eb48349da8", 4, "Apache-2.0", nil},
+	{"qwen-pack-light/reranker", "Qwen3 Reranker 0.6B", "mlx-community/Qwen3-Reranker-0.6B-mxfp8", "a82f9f1c5dcb88c1156492f4dafb22366c1178da", 4, "Apache-2.0", nil},
 }
 
-// packReady: serve06.py, its venv, and both models in the Hugging Face cache.
-func packReady() bool {
-	d := packDir()
-	for _, p := range []string{filepath.Join(d, "serve06.py"), filepath.Join(d, ".venv", "bin", "python"),
-		filepath.Join(hfCacheDir(), "models--Qwen--Qwen3-0.6B"), filepath.Join(hfCacheDir(), "models--Qwen--Qwen3-Reranker-0.6B")} {
-		if _, err := os.Stat(p); err != nil {
-			return false
+func isPack(s aiModelSpec) bool { return len(s.Parts) > 0 }
+
+// packDirFor is the folder the engine opens (generator/ and reranker/ inside): ours, with a part that is only in the
+// Hugging Face cache linked in.
+func (am *aiModels) packDirFor(s aiModelSpec) string {
+	d := am.dir(s)
+	for _, p := range s.Parts {
+		if st, _ := am.state(p); st == downloaded && am.target(p.ID) == p.Repo { // in the HF cache only
+			l := am.dir(p)
+			if _, err := os.Lstat(l); err != nil {
+				os.MkdirAll(filepath.Dir(l), 0o755)
+				os.Symlink(am.hfSnapshot(p), l)
+			}
 		}
 	}
-	return true
+	return d
 }
 
 func specByID(id string) (aiModelSpec, bool) {
 	for _, s := range aiCatalogue {
 		if s.ID == id {
 			return s, true
+		}
+		for _, p := range s.Parts {
+			if p.ID == id {
+				return p, true
+			}
 		}
 	}
 	return aiModelSpec{}, false
@@ -213,9 +216,18 @@ const (
 
 // state: .verified with the pinned revision or a Hugging Face cache snapshot = downloaded; leftovers = partly (bytes on disk).
 func (am *aiModels) state(s aiModelSpec) (int, int64) {
-	if isPack(s) {
-		if packReady() {
+	if isPack(s) { // downloaded when every part is
+		var n int64
+		all, some := true, false
+		for _, p := range s.Parts {
+			st, b := am.state(p)
+			all, some, n = all && st == downloaded, some || st != notDownloaded, n+b
+		}
+		switch {
+		case all:
 			return downloaded, 0
+		case some:
+			return partlyDownloaded, n
 		}
 		return notDownloaded, 0
 	}
@@ -244,7 +256,7 @@ func (am *aiModels) state(s aiModelSpec) (int, int64) {
 func (am *aiModels) target(choice string) string {
 	s := am.resolve(choice)
 	if isPack(s) {
-		return packPrefix + packDir()
+		return packPrefix + am.packDirFor(s)
 	}
 	if b, err := os.ReadFile(filepath.Join(am.dir(s), verifiedMark)); err == nil && strings.TrimSpace(string(b)) == s.Rev {
 		return am.dir(s)
@@ -254,6 +266,14 @@ func (am *aiModels) target(choice string) string {
 
 // files is the file list of a pinned revision (cached after the first answer).
 func (am *aiModels) files(s aiModelSpec) ([]hfFile, error) {
+	if isPack(s) { // fills the parts' lists (sizes show in the picker)
+		for _, p := range s.Parts {
+			if _, err := am.files(p); err != nil {
+				return nil, err
+			}
+		}
+		return nil, nil
+	}
 	am.mu.Lock()
 	f, ok := am.trees[s.ID]
 	am.mu.Unlock()
@@ -303,6 +323,17 @@ func (am *aiModels) files(s aiModelSpec) ([]hfFile, error) {
 }
 
 func (am *aiModels) size(s aiModelSpec) (int64, bool) {
+	if isPack(s) {
+		var n int64
+		for _, p := range s.Parts {
+			k, ok := am.size(p)
+			if !ok {
+				return 0, false
+			}
+			n += k
+		}
+		return n, true
+	}
 	am.mu.Lock()
 	defer am.mu.Unlock()
 	f, ok := am.trees[s.ID]
@@ -315,6 +346,14 @@ func (am *aiModels) size(s aiModelSpec) (int64, bool) {
 
 // download fetches every file of s into its dir (resuming .part files), then writes .verified. Blocks: run in a Cmd.
 func (am *aiModels) download(ctx context.Context, s aiModelSpec) error {
+	if isPack(s) {
+		for _, p := range s.Parts {
+			if err := am.download(ctx, p); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	files, err := am.files(s)
 	if err != nil {
 		return err
