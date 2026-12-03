@@ -1,6 +1,6 @@
 package main
 
-// Chat bubbles: each message is a rounded box (mine right in the accent colour, theirs left, muted border). Consecutive
+// Chat bubbles: each message is a rounded box (mine right, theirs left); grey border over the relay, green over a P2P link. Consecutive
 // messages from one author within 2 minutes stack with no gap and share one footer (time and delivery mark).
 
 import (
@@ -11,6 +11,8 @@ import (
 )
 
 const bubbleGroupSecs = 120
+
+var p2pGreen = lipgloss.Color("42")
 
 // readUpTo: the app's read receipt, sent inside message text as READ_UP_TO:<ms>. The app's other controls (edit,
 // reaction, live location) are tagged with invisible markers, not NAME: prefixes, so they are not handled here.
@@ -44,9 +46,12 @@ func sameGroup(a, b storedMsg) bool {
 
 // bubble renders one message as a rounded box, with its footer (time, mark) under it when footer is set.
 func (m tuiModel) bubble(msg storedMsg, iw int, footer bool) []string {
-	c, pos := lipgloss.Color("240"), lipgloss.Left
+	c, pos := lipgloss.Color("240"), lipgloss.Left // relay: grey border, mine and theirs alike
+	if msg.P2P {
+		c = p2pGreen // over a direct link, either way
+	}
 	if msg.Mine {
-		c, pos = accent, lipgloss.Right
+		pos = lipgloss.Right
 	}
 	maxB := iw * 7 / 10
 	box := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(c).Padding(0, 1).

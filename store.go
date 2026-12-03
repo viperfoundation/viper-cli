@@ -41,6 +41,7 @@ type storedMsg struct {
 	At     int64  `json:"at"`
 	State  string `json:"state,omitempty"`
 	Edited bool   `json:"edited,omitempty"` // changed on this computer (tui_select.go)
+	P2P    bool   `json:"p2p,omitempty"`    // went over a direct link, either way: green border (bubbles.go)
 	// Reactions: one emoji per person (key = their hex key; mine = my key). reaction.go, tui_react.go.
 	Reactions map[string]string `json:"reactions,omitempty"`
 }
@@ -142,6 +143,15 @@ func (s *chatStore) addContact(key, name string) bool {
 	}
 	s.Contacts = append(s.Contacts, contact{Key: key, Name: name})
 	return true
+}
+
+// setP2P marks message id as carried over a direct link.
+func (s *chatStore) setP2P(id string) {
+	for i := range s.Messages {
+		if s.Messages[i].ID == id {
+			s.Messages[i].P2P = true
+		}
+	}
 }
 
 func (s *chatStore) setState(id, state string) {

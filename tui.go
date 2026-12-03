@@ -1,7 +1,7 @@
 package main
 
 // Full-screen terminal UI (the default for a person at a terminal), modelled on the Viper app: chat list on the left
-// with Saved Messages pinned on top, the open chat on the right with bubbles (mine right in the accent colour),
+// with Saved Messages pinned on top, the open chat on the right with bubbles (mine right, theirs left; green border = P2P),
 // delivery marks, an input bar, and overlays for a new chat, my profile and help. -plain / -bot / pipes keep the
 // line interface (main.go). Chats live in viper_chats.json (store.go), because the relay forgets delivered messages.
 
@@ -326,6 +326,9 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.flash = "not sent: " + msg.err.Error()
 		}
 		m.st.setState(msg.id, state)
+		if m.p2p != nil && m.p2p.isDirect(msg.id) {
+			m.st.setP2P(msg.id)
+		}
 		m.save()
 		if state == stateSent {
 			return m, pollAfter(msg.id, deliveryFirst)
@@ -487,7 +490,7 @@ func (m *tuiModel) receive(in incomingMsg) bool {
 	if id == "" {
 		id = fmt.Sprintf("in-%d-%d", in.at.UnixNano(), m.seq)
 	}
-	m.st.Messages = append(m.st.Messages, storedMsg{ID: id, Peer: in.from, Text: in.text, At: in.at.Unix()})
+	m.st.Messages = append(m.st.Messages, storedMsg{ID: id, Peer: in.from, Text: in.text, At: in.at.Unix(), P2P: m.p2p != nil && m.p2p.isDirect(id)})
 	if in.from != cur || m.ov != ovNone {
 		m.st.Unread[in.from]++
 	}

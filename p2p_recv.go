@@ -3,6 +3,7 @@ package main
 // Inbound P2P messages over a punched link (app: macos/mobile/p2p_quic.go:773-913, p2p_punched_quic.go:1397-1423).
 
 import (
+	"encoding/hex"
 	"fmt"
 	"strings"
 
@@ -84,6 +85,7 @@ func (c *ClientRelay) handleP2PChat(peerHex string, msg ChatMessage) ChatRespons
 		return ok
 	}
 	c.setLastPeer(peerHex)
+	c.p2p.markDirect(hex.EncodeToString(msg.MessageID)) // the TUI paints it as a P2P message
 	c.deliverChat(peerHex, msg.MessageID, msg.Content, decrypted)
 	return ok
 }

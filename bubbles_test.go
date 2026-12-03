@@ -10,6 +10,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/muesli/termenv"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -232,4 +233,28 @@ func swapStdout(t *testing.T, f func()) string {
 	f()
 	b, _ := os.ReadFile(file.Name())
 	return string(b)
+}
+
+func TestBubbleBorderP2PGreenRelayGrey(t *testing.T) {
+	prev := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.ANSI256) // tests run without a TTY: colours would be dropped and the check vacuous
+	defer lipgloss.SetColorProfile(prev)
+	m := tuiModel{}
+	if green0, grey0 := lipgloss.NewStyle().Foreground(p2pGreen).Render("╭"), lipgloss.NewStyle().Foreground(lipgloss.Color("240")).Render("╭"); green0 == grey0 {
+		t.Fatal("colour profile not applied")
+	}
+	green, grey := "38;5;42m╭", "38;5;240m╭" // the border's colour code right before its corner
+	for _, c := range []struct {
+		msg  storedMsg
+		want string
+	}{
+		{storedMsg{Mine: true, Text: "a", P2P: true}, green},
+		{storedMsg{Mine: false, Text: "b", P2P: true}, green},
+		{storedMsg{Mine: true, Text: "c"}, grey},
+		{storedMsg{Mine: false, Text: "d"}, grey},
+	} {
+		if got := m.bubble(c.msg, 60, false)[0]; !strings.Contains(got, c.want) {
+			t.Errorf("mine=%v p2p=%v: border %q lacks %q", c.msg.Mine, c.msg.P2P, got, c.want)
+		}
+	}
 }
