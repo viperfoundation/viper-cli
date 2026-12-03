@@ -1441,7 +1441,7 @@ func main() {
 	enc := flag.String("enc", map[bool]string{false: "v1", true: "v3"}[modernEncryption.Load()],
 		"record format for messages you send: v1 (every app build reads it) or v3 (ephemeral key per message; app builds with ton-whisper e0f6c87+ only). Default v3 when VIPER_MSG_V2=1. Reading: all formats")
 	p2pAllow := flag.String("p2p-allow", "", "comma-separated public keys whose P2P offers are accepted (keys used with /p2p are added too)")
-	netFlag := flag.String("net", "testnet", "TON network for /wallet: testnet (default) or mainnet")
+	netFlag := flag.String("net", "mainnet", "TON network for /wallet: mainnet (default) or testnet")
 	flag.CommandLine.SetOutput(os.Stdout)
 	flag.Usage = func() {
 		fmt.Println("Usage: viper-cli [flags] [relay_public_key_hex]")

@@ -173,12 +173,12 @@ TON wallet commands in raw mode (the line mode that scripts and AI agents use; a
 
 | Command | What it does | Output |
 |---|---|---|
-| `/wallet` | Your address and balance. | `[info] Wallet address (testnet): kQ…`, `[info] Balance: 1.25 TON`; `[warn] balance unavailable: …` if the network fails (the address is still shown). |
-| `/wallet create` | Derives the wallet from the identity key; no network, nothing is deployed. | `[ok] Wallet (V3R2, testnet) from your identity key: kQ…` |
-| `/wallet send <amount> [to <public_key>]` | Sends TON to the V3R2 address of that person's public key. Without `to`: the last peer you wrote to or received from in this session. Asks `[y/N]` first (only `y`/`yes` sends), then prints the transaction hash. Sent non-bounceable, so a wallet that is not deployed yet still receives it. | `Send 0.3 TON to <addr> (peer <key>) on testnet? [y/N]`, `[ok] Sent 0.3 TON. tx hash: …`; `[info] cancelled, nothing sent`; `[warn] no chat partner yet: …`; `[warn] not a public key: …`; `[warn] bad amount …`; `[warn] send failed: …` |
+| `/wallet` | Your address and balance. | `[info] Wallet address (mainnet): EQ…`, `[info] Balance: 1.25 TON`; `[warn] balance unavailable: …` if the network fails (the address is still shown). |
+| `/wallet create` | Derives the wallet from the identity key; no network, nothing is deployed. | `[ok] Wallet (V3R2, mainnet) from your identity key: EQ…` |
+| `/wallet send <amount> [to <public_key>]` | Sends TON to the V3R2 address of that person's public key. Without `to`: the last peer you wrote to or received from in this session. Asks `[y/N]` first (only `y`/`yes` sends), then prints the transaction hash. Sent non-bounceable, so a wallet that is not deployed yet still receives it. | `Send 0.3 TON to <addr> (peer <key>) on mainnet? [y/N]`, `[ok] Sent 0.3 TON. tx hash: …`; `[info] cancelled, nothing sent`; `[warn] no chat partner yet: …`; `[warn] not a public key: …`; `[warn] bad amount …`; `[warn] send failed: …` |
 | `/wallet activate` | Deploys the wallet: sends a small amount (default 0.05 TON) to the **first** address in `bouncers`; the first outgoing transaction carries the wallet's stateInit, and the bouncer contract returns the money. Asks `[y/N]` first. | `[ok] Sent … tx hash: …`; `[warn] no bouncer configured: add "bouncers": ["<address>"] to wallet.json` |
 
-Network: **testnet unless `-net mainnet`**. Liteservers come from the TON global config of that network (`https://ton.org/testnet-global.config.json` or `https://ton.org/global.config.json`). Addresses are shown bounceable, with the testnet flag on testnet, as in the app.
+Network: **mainnet unless `-net testnet`**. Liteservers come from the TON global config of that network (`https://ton.org/testnet-global.config.json` or `https://ton.org/global.config.json`). Addresses are shown bounceable, with the testnet flag on testnet, as in the app.
 
 `wallet.json` (optional, next to `config.json`, current directory): `{"bouncers": ["<address>", …], "activate_amount": "0.05"}`. A missing file is an empty config; a broken one stops the start with `[warn]`. The bouncer contract is built separately (`viper-smart-contracts/activate-wallet-bouncer`).
 
@@ -235,7 +235,7 @@ viper-cli [flags] [relay_public_key_hex]
 | `-plain` | Line interface with explicit commands, for AI agents and scripts ([Two modes](#two-modes)). Automatic when stdin or stdout is not a terminal, and with `-bot`. |
 | `-temp` | Fresh in-memory identity: nothing is read from or written to disk. Without it the identity in the current directory is loaded or created (see [Files](#files-and-identity)). |
 | `-enc v1\|v3` | Record format for the messages you **send** (reading always accepts v1, v2 and v3). `v1` (default, as in the app with forward secrecy off): every app build reads it. `v3`: a fresh ephemeral key per message — your own key can no longer open what you sent, and a relay cannot reflect it back to you. v3 is read only by app builds whose Go framework includes commit `e0f6c87` (2026-09-09) or later, including App Store 1.5.34 (358); **older app builds cannot open it**. Default `v3` when `VIPER_MSG_V2=1` is set (the app's own switch). Anything else: `[warn] -enc "x": want v1 or v3`, exit code 1. See [Protocol](#protocol). |
-| `-net testnet\|mainnet` | TON network for `/wallet`. Default `testnet`; mainnet only when you ask for it. Anything else: `[warn] -net "x": want testnet or mainnet`, exit code 1. |
+| `-net testnet\|mainnet` | TON network for `/wallet`. Default `mainnet`; testnet only with `-net testnet`. Anything else: `[warn] -net "x": want testnet or mainnet`, exit code 1. |
 | `-bot file`, `-llm`, `-model`, `-to`, `-first`, `-turns` | [Bot mode](#bot-mode-your-own-ai-on-viper). `-first` without `-bot` and `-to`: `[warn] -first needs -bot and -to`, exit code 1. |
 | `-h` | Usage, examples and all flags. |
 
