@@ -234,7 +234,7 @@ func (c *ClientRelay) probeSocket() (*probeConn, error) {
 		return nil, errors.New("P2P is closed: the client disconnected")
 	}
 	if c.p2p.conn == nil {
-		pc, err := net.ListenPacket("udp4", "0.0.0.0:0")
+		pc, err := listenPunched()
 		if err != nil {
 			return nil, err
 		}

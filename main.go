@@ -461,7 +461,7 @@ func NewClientRelay(serverKey string, useTemp bool) (*ClientRelay, error) {
 	}
 
 	// Create ADNL gateway
-	gateway := adnl.NewGateway(privKey)
+	gateway := newClientGateway(privKey)
 	if err := gateway.StartClient(); err != nil {
 		return nil, fmt.Errorf("failed to start client: %v", err)
 	}
@@ -586,7 +586,7 @@ func (c *ClientRelay) dialer() func(addr string) (adnl.Peer, relayTransport, err
 func (c *ClientRelay) dialRelay(addr string) (adnl.Peer, relayTransport, error) {
 	c.mu.Lock()
 	if c.gateway == nil {
-		gw := adnl.NewGateway(c.privateKey)
+		gw := newClientGateway(c.privateKey)
 		if err := gw.StartClient(); err != nil {
 			c.mu.Unlock()
 			return nil, nil, err
