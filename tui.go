@@ -321,14 +321,16 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		delete(m.tries, msg.id)
 		state := stateSent
+		direct := m.p2p != nil && m.p2p.isDirect(msg.id)
+		if direct { // the peer answered Success on the link: that answer is the delivery ack, nothing to poll
+			state = stateDelivered
+		}
 		if msg.err != nil {
 			state = stateFailed
 			m.flash = "not sent: " + msg.err.Error()
 		}
 		m.st.setState(msg.id, state)
-		if m.p2p != nil && m.p2p.isDirect(msg.id) {
-			m.st.setP2P(msg.id)
-		}
+		m.st.setP2P(msg.id, direct) // green was a guess while the link was up; a relay fallback turns it grey
 		m.save()
 		if state == stateSent {
 			return m, pollAfter(msg.id, deliveryFirst)
@@ -677,7 +679,8 @@ func (m tuiModel) sendInput() (tea.Model, tea.Cmd) {
 	now := m.now()
 	m.seq++
 	id := hex.EncodeToString(newChatMessageID(chatTail(m.st.Messages, peer))) // the wire id: sendChat and delivery_check use it
-	m.st.Messages = append(m.st.Messages, storedMsg{ID: id, Peer: peer, Mine: true, Text: text, At: now.Unix(), State: statePending})
+	m.st.Messages = append(m.st.Messages, storedMsg{ID: id, Peer: peer, Mine: true, Text: text, At: now.Unix(), State: statePending,
+		P2P: m.p2p != nil && m.p2p.status(peer) == "direct"}) // green at once while a link is up (sentMsg settles it)
 	m.scroll = 0
 	m.sel = indexOf(m.rows(), peer)
 	if m.send == nil {

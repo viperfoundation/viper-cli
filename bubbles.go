@@ -60,8 +60,8 @@ func (m tuiModel) bubble(msg storedMsg, iw int, footer bool) []string {
 	bw := lipgloss.Width(ls[0])
 	if footer {
 		meta := m.clock(msg.At) + msg.editedMark() // (edited) mark: tui_select.go
-		if msg.Mine {
-			meta += stateMark(msg.State)
+		if msg.Mine && !(msg.P2P && msg.State != stateRead && msg.State != stateFailed) {
+			meta += stateMark(msg.State) // a P2P message shows no clock or tick until it is read, as the app (ChatsView.swift:~838)
 		}
 		ls = append(ls, dim.Render(meta))
 		bw = max(bw, lipgloss.Width(meta))

@@ -258,3 +258,46 @@ func TestBubbleBorderP2PGreenRelayGrey(t *testing.T) {
 		}
 	}
 }
+
+func TestBubbleP2PNoMarkUntilRead(t *testing.T) {
+	m := chatWith(t)
+	for _, c := range []struct {
+		st   string
+		p2p  bool
+		mark string
+		want bool
+	}{
+		{statePending, true, "◷", false},
+		{stateDelivered, true, "✓", false},
+		{stateRead, true, "✓✓", true},
+		{statePending, false, "◷", true},
+		{stateDelivered, false, "✓", true},
+	} {
+		ls := m.bubble(storedMsg{Mine: true, Text: "x", State: c.st, P2P: c.p2p}, 60, true)
+		if got := strings.Contains(strings.Join(ls, "\n"), c.mark); got != c.want {
+			t.Errorf("state %s p2p %v: mark %q shown=%v, want %v", c.st, c.p2p, c.mark, got, c.want)
+		}
+	}
+}
+
+func TestSentDirectIsP2PAndFallbackIsGrey(t *testing.T) {
+	m := chatWith(t,
+		storedMsg{ID: "d", Mine: true, Text: "a", State: statePending, P2P: true},
+		storedMsg{ID: "r", Mine: true, Text: "b", State: statePending, P2P: true})
+	m.p2p = &p2pState{}
+	m.p2p.markDirect("d")
+	for _, id := range []string{"d", "r"} {
+		nm, _ := m.Update(sentMsg{id: id})
+		m = nm.(tuiModel)
+	}
+	got := map[string]storedMsg{}
+	for _, s := range m.st.Messages {
+		got[s.ID] = s
+	}
+	if d := got["d"]; !d.P2P || d.State != stateDelivered {
+		t.Fatalf("direct send: p2p=%v state=%s, want green and delivered at once", d.P2P, d.State)
+	}
+	if r := got["r"]; r.P2P || r.State != stateSent {
+		t.Fatalf("relay fallback: p2p=%v state=%s, want grey and sent", r.P2P, r.State)
+	}
+}

@@ -145,11 +145,11 @@ func (s *chatStore) addContact(key, name string) bool {
 	return true
 }
 
-// setP2P marks message id as carried over a direct link.
-func (s *chatStore) setP2P(id string) {
+// setP2P marks message id as carried over a direct link (or not).
+func (s *chatStore) setP2P(id string, on bool) {
 	for i := range s.Messages {
 		if s.Messages[i].ID == id {
-			s.Messages[i].P2P = true
+			s.Messages[i].P2P = on
 		}
 	}
 }
