@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/hex"
 	"fmt"
+	"log"
 	"strings"
 
 	quicgo "github.com/xssnick/quic-go-ton"
@@ -68,6 +69,7 @@ var attachRaceHook func()
 func (c *ClientRelay) attachPunchedPeer(conn *quicgo.Conn, inbound bool) {
 	pub := conn.ConnectionState().TLS.PeerRawPublicKey
 	if len(pub) != 32 {
+		log.Printf("%s link refused: no peer key", tag("p2p"))
 		_ = conn.CloseWithError(1, "no peer key")
 		return
 	}
@@ -77,7 +79,9 @@ func (c *ClientRelay) attachPunchedPeer(conn *quicgo.Conn, inbound bool) {
 	peer := &punchedPeer{conn: conn, peerHex: peerHex, inbound: inbound, preferred: (!inbound) == preferOutbound}
 	c.p2p.mu.Lock()
 	if !c.p2p.allow[peerHex] || c.p2p.hold[peerHex] {
+		allowed, held := c.p2p.allow[peerHex], c.p2p.hold[peerHex]
 		c.p2p.mu.Unlock()
+		log.Printf("%s link refused %s: allowed=%v held=%v inbound=%v", tag("p2p"), peerHex, allowed, held, inbound)
 		_ = conn.CloseWithError(1, "not allowed")
 		return
 	}
@@ -87,6 +91,7 @@ func (c *ClientRelay) attachPunchedPeer(conn *quicgo.Conn, inbound bool) {
 	existing := c.p2p.peers[peerHex]
 	if existing.alive() && existing.preferred && !peer.preferred {
 		c.p2p.mu.Unlock()
+		log.Printf("%s link dropped %s: already linked (preferred kept)", tag("p2p"), peerHex)
 		_ = conn.CloseWithError(0, "already linked")
 		return
 	}
@@ -103,8 +108,10 @@ func (c *ClientRelay) attachPunchedPeer(conn *quicgo.Conn, inbound bool) {
 		dir = "accepted"
 	}
 	fmt.Printf("%s direct link %s %s\n", tag("p2p"), dir, peerHex)
+	log.Printf("%s direct link %s %s remote %s", tag("p2p"), dir, peerHex, conn.RemoteAddr())
 	go func() {
 		c.serveAcceptedStreams(peerHex, conn) // returns when the link ends
+		log.Printf("%s direct link ended %s: %v", tag("p2p"), peerHex, context.Cause(conn.Context()))
 		c.p2p.mu.Lock()
 		if c.p2p.peers[peerHex] == peer {
 			delete(c.p2p.peers, peerHex)

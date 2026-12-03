@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"errors"
+	"log"
 	"net"
 	"strconv"
 	"strings"
@@ -372,8 +373,10 @@ func (c *ClientRelay) runPunch(ctx context.Context, pc *probeConn, peerPub ed255
 		}
 	}
 	if len(targets) == 0 {
+		log.Printf("%s punch %s: no usable targets in %v", tag("p2p"), peerHex, att.cands)
 		return
 	}
+	log.Printf("%s punch %s: dials=%v targets %v", tag("p2p"), peerHex, dials, targets)
 	var peerID [8]byte
 	copy(peerID[:], peerPub[:8])
 	spray := func() {
@@ -438,6 +441,7 @@ func (c *ClientRelay) runPunch(ctx context.Context, pc *probeConn, peerPub ed255
 		conn, err := tr.Dial(dctx, ua, punchedQUICClientTLS(c.privateKey, peerPub), punchedQUICConfigFor(att.tm.dial))
 		dcancel()
 		close(stop)
+		log.Printf("%s punch %s: dial %s (learned %v) -> err %v", tag("p2p"), peerHex, ua, confirmed != nil, err)
 		if err == nil {
 			c.attachPunchedPeer(conn, false)
 			return

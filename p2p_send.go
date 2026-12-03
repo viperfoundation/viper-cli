@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"log"
 	"time"
 
 	"github.com/xssnick/tonutils-go/tl"
@@ -24,6 +25,7 @@ const p2pMaxAnswer = 4096
 func (c *ClientRelay) trySendDirect(peer, text, storeID string) bool {
 	pp := c.punchedPeer(peer)
 	if pp == nil {
+		log.Printf("%s send %s: no live link, relay", tag("p2p"), storeID)
 		return false
 	}
 	peerPub, err := hexToPublicKey(peer)
@@ -54,15 +56,18 @@ func (c *ClientRelay) trySendDirect(peer, text, storeID string) bool {
 	defer cancel()
 	st, err := pp.conn.OpenStreamSync(ctx)
 	if err != nil {
+		log.Printf("%s send %s: open stream: %v, relay", tag("p2p"), storeID, err)
 		return false // not sent
 	}
 	_ = st.SetDeadline(time.Now().Add(p2pAnswerLimit))
 	if err := writePunchedBoxed(st, idQuicQuery, payload); err != nil {
 		st.CancelWrite(1)
+		log.Printf("%s send %s: write: %v, relay", tag("p2p"), storeID, err)
 		return false // not sent
 	}
 	id, body, err := readPunchedBoxed(st, p2pMaxAnswer)
 	if err != nil || id != idQuicAnswer {
+		log.Printf("%s send %s: no answer (err %v), relay same id", tag("p2p"), storeID, err)
 		return false // sent, no answer: the relay gets it under the same id
 	}
 	var data any
@@ -70,5 +75,6 @@ func (c *ClientRelay) trySendDirect(peer, text, storeID string) bool {
 		return false
 	}
 	resp, ok := data.(ChatResponse)
+	log.Printf("%s send %s: direct answer success=%v", tag("p2p"), storeID, ok && resp.Success)
 	return ok && resp.Success
 }
