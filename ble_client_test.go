@@ -96,3 +96,15 @@ func TestBLESendChatFallsBackWithoutLink(t *testing.T) {
 		t.Fatal("sent with no link")
 	}
 }
+
+func TestBLEMarkAndStore(t *testing.T) {
+	if bleMark(storedMsg{}) != "" || !strings.Contains(bleMark(storedMsg{BLE: true}), "via Bluetooth") {
+		t.Fatal("mark")
+	}
+	var s chatStore
+	s.Messages = []storedMsg{{ID: "a"}, {ID: "b"}}
+	s.setBLE("b", true)
+	if s.Messages[0].BLE || !s.Messages[1].BLE {
+		t.Fatal("setBLE")
+	}
+}

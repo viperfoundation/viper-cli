@@ -43,6 +43,7 @@ type storedMsg struct {
 	Edited bool   `json:"edited,omitempty"` // changed on this computer (tui_select.go)
 	Viper  bool   `json:"viper,omitempty"`  // an AI Chat answer that cited Viper sources (tui_ai_pack.go)
 	P2P    bool   `json:"p2p,omitempty"`    // went over a direct link, either way: green border (bubbles.go)
+	BLE    bool   `json:"ble,omitempty"`    // went over Bluetooth, either way: "via Bluetooth" under the bubble (ble_client.go)
 	// Reactions: one emoji per person (key = their hex key; mine = my key). reaction.go, tui_react.go.
 	Reactions map[string]string `json:"reactions,omitempty"`
 }
@@ -160,6 +161,14 @@ func (s *chatStore) setP2P(id string, on bool) {
 	for i := range s.Messages {
 		if s.Messages[i].ID == id {
 			s.Messages[i].P2P = on
+		}
+	}
+}
+
+func (s *chatStore) setBLE(id string, on bool) {
+	for i := range s.Messages {
+		if s.Messages[i].ID == id {
+			s.Messages[i].BLE = on
 		}
 	}
 }

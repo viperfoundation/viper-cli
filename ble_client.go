@@ -151,3 +151,11 @@ func runBLE(s *session, line string) {
 	s.c.ble.Request(key)
 	fmt.Fprintln(s.w(), tag("ble")+" asked "+key+" for a link; they have to tap Allow (up to 60 s)")
 }
+
+// bleMark is the footer note of a message that went over Bluetooth.
+func bleMark(m storedMsg) string {
+	if m.BLE {
+		return " · via Bluetooth"
+	}
+	return ""
+}
