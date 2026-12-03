@@ -54,8 +54,11 @@ func (m tuiModel) bubble(msg storedMsg, iw int, footer bool) []string {
 		pos = lipgloss.Right
 	}
 	maxB := iw * 7 / 10
-	box := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(c).Padding(0, 1).
-		Render(ansi.Wrap(msg.Text, max(1, maxB-4), ""))
+	text := ansi.Wrap(msg.Text, max(1, maxB-4), "")
+	if from, body, ok := parseForward(msg.Text); ok { // forward.go: the app shows "Forwarded from <name>" above the text
+		text = dim.Render(ansi.Truncate("Forwarded from "+from, max(1, maxB-4), "…")) + "\n" + ansi.Wrap(body, max(1, maxB-4), "")
+	}
+	box := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(c).Padding(0, 1).Render(text)
 	ls := strings.Split(box, "\n")
 	bw := lipgloss.Width(ls[0])
 	if footer {

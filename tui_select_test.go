@@ -107,7 +107,7 @@ func TestSelForwardSends(t *testing.T) {
 	var to, text string
 	m.send = func(peer, txt, id string) error { to, text = peer, txt; return nil }
 	m, _ = press(m, kUp, kEnter, kRune('f'))
-	for i := 0; m.rows()[m.msel.pickSel] != peerB && i < 10; i++ {
+	for i := 0; m.forwardTargets()[m.msel.pickSel] != peerB && i < 10; i++ {
 		m, _ = press(m, kDown)
 	}
 	m, cmd := press(m, kEnter)
@@ -115,7 +115,7 @@ func TestSelForwardSends(t *testing.T) {
 		t.Fatal("Forward must send")
 	}
 	cmd()
-	if to != peerB || text != "hi" || m.flash != "Forwarded" {
+	if to != peerB || text != forwardEnvelope("hi", myForwardName) || m.flash != "Forwarded" {
 		t.Fatalf("Forward sent to %q %q, flash %q", to, text, m.flash)
 	}
 }
@@ -210,7 +210,7 @@ func TestSelMultiForwardSendsAllPicked(t *testing.T) {
 		t.Fatal("multi-select must show the count and the forward key")
 	}
 	m, _ = press(m, kRune('f'))
-	for i := 0; m.rows()[m.msel.pickSel] != peerB && i < 10; i++ {
+	for i := 0; m.forwardTargets()[m.msel.pickSel] != peerB && i < 10; i++ {
 		m, _ = press(m, kDown)
 	}
 	m, cmd := press(m, kEnter)
@@ -219,7 +219,8 @@ func TestSelMultiForwardSendsAllPicked(t *testing.T) {
 	}
 	var got []string
 	for _, s := range m.st.chat(peerB) {
-		got = append(got, s.Text)
+		_, body, _ := parseForward(s.Text)
+		got = append(got, body)
 	}
 	if strings.Join(got, ",") != "b,c" || m.flash != "Forwarded 2 messages" {
 		t.Fatalf("forwarded %v, flash %q; want b,c in chat order", got, m.flash)

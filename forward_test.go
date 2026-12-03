@@ -1,0 +1,79 @@
+package main
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestForwardEnvelopeAsTheApp(t *testing.T) {
+	got := forwardEnvelope("hello", "Anna")
+	if got != "⁣⤳ Forwarded from Anna\nhello" {
+		t.Fatalf("envelope %q", got)
+	}
+	if again := forwardEnvelope(got, "Ben"); again != got { // a forward of a forward keeps the original author
+		t.Fatalf("re-forward %q", again)
+	}
+}
+
+func TestForwardFromAIChat(t *testing.T) {
+	ans := storedMsg{Text: "<think>hmm</think>The answer ⁣is 4"}
+	q := storedMsg{Mine: true, Text: "2+2?"}
+	one := forwardTexts(aiPeer, "AI Chat", []storedMsg{ans})
+	if len(one) != 1 || one[0] != forwardEnvelope("The answer is 4", aiAuthor) {
+		t.Fatalf("one AI answer: %q", one)
+	}
+	mine := forwardTexts(aiPeer, "AI Chat", []storedMsg{q})
+	if from, _, _ := parseForward(mine[0]); from != myForwardName {
+		t.Fatalf("my own AI Chat question is forwarded from me, got %q", from)
+	}
+	both := forwardTexts(aiPeer, "AI Chat", []storedMsg{q, ans})
+	from, body, _ := parseForward(both[0])
+	if len(both) != 1 || from != aiAuthor || body != myForwardName+": 2+2?\n\n"+aiAuthor+": The answer is 4" {
+		t.Fatalf("several AI Chat messages: one forward with who: lines, got %q", both)
+	}
+	if forwardTexts(aiPeer, "AI Chat", []storedMsg{{Text: "<think>only thinking"}}) != nil {
+		t.Fatal("an answer that is only reasoning is not forwarded")
+	}
+}
+
+func TestForwardTargetsExcludeAIChat(t *testing.T) {
+	m, _ := selTUI(t, "hi")
+	for _, k := range m.forwardTargets() {
+		if k == aiPeer {
+			t.Fatal("AI Chat must not be a forward target")
+		}
+	}
+	if !strings.Contains(strings.Join(m.rows(), ","), aiPeer) {
+		t.Fatal("AI Chat still a chat row")
+	}
+}
+
+func TestForwardedBubbleShowsHeader(t *testing.T) {
+	m := chatWith(t)
+	v := strings.Join(m.bubble(storedMsg{Text: forwardEnvelope("body text", "Anna")}, 60, false), "\n")
+	if !strings.Contains(v, "Forwarded from Anna") || !strings.Contains(v, "body text") || strings.Contains(v, "⤳") {
+		t.Fatalf("bubble:\n%s", v)
+	}
+}
+
+func TestForwardAIAnswerToAPerson(t *testing.T) {
+	m, peer := selTUI(t)
+	m.addAI("2+2?", true)
+	m.addAI("<think>x</think>4", false)
+	var to, text string
+	m.send = func(p, txt, id string) error { to, text = p, txt; return nil }
+	m.sel = indexOf(m.rows(), aiPeer)
+	m.focusTo(focusInput)
+	m, _ = press(m, kUp, kEnter, kRune('f'))
+	for i := 0; m.forwardTargets()[m.msel.pickSel] != peer && i < 10; i++ {
+		m, _ = press(m, kDown)
+	}
+	m, cmd := press(m, kEnter)
+	if cmd == nil {
+		t.Fatal("forward from AI Chat must send")
+	}
+	feed(m, cmd())
+	if to != peer || text != forwardEnvelope("4", aiAuthor) {
+		t.Fatalf("sent to %q: %q", to, text)
+	}
+}

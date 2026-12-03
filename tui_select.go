@@ -201,7 +201,7 @@ func (m tuiModel) act(key string) (tuiModel, tea.Cmd) {
 
 // forwardKey: the chat picker; Enter sends the text to the chosen chat and leaves the open chat as it was.
 func (m tuiModel) forwardKey(s string) (tuiModel, tea.Cmd, bool) {
-	rows := m.rows()
+	rows := m.forwardTargets()
 	switch s {
 	case "esc":
 		m.msel.forward = false
@@ -210,12 +210,15 @@ func (m tuiModel) forwardKey(s string) (tuiModel, tea.Cmd, bool) {
 	case "down":
 		m.msel.pickSel = min(len(rows)-1, m.msel.pickSel+1)
 	case "enter":
-		texts := []string{m.st.chat(m.current())[m.msel.idx].Text}
+		src := m.current()
+		msgs := []storedMsg{m.st.chat(src)[m.msel.idx]}
 		if m.msel.multi { // every picked message, in chat order
-			texts = texts[:0]
-			for _, msg := range m.pickedMsgs() {
-				texts = append(texts, msg.Text)
-			}
+			msgs = m.pickedMsgs()
+		}
+		texts := forwardTexts(src, m.name(src), msgs) // forward.go: the app's "Forwarded from" header
+		if len(texts) == 0 {
+			m.flash = "Nothing to forward"
+			return m, nil, true
 		}
 		var cmds []tea.Cmd
 		for _, t := range texts {
@@ -471,7 +474,7 @@ func (m tuiModel) selOverlay(body string, lw, bodyH, w int) string {
 
 func (m tuiModel) pickView() string {
 	var ls []string
-	for i, key := range m.rows() {
+	for i, key := range m.forwardTargets() {
 		l := " " + m.name(key)
 		if i == m.msel.pickSel {
 			l = lipgloss.NewStyle().Background(lipgloss.Color("23")).Width(36).Render(ansi.Strip(l))
@@ -480,6 +483,17 @@ func (m tuiModel) pickView() string {
 	}
 	ls = append(ls, dim.Render("Enter forward · Esc cancel"))
 	return lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(accent).Padding(0, 1).Render(strings.Join(ls, "\n"))
+}
+
+// forwardTargets: the chats Forward can send to; AI Chat is not one (as the app's ForwardPickerView).
+func (m tuiModel) forwardTargets() []string {
+	var out []string
+	for _, k := range m.rows() {
+		if k != aiPeer {
+			out = append(out, k)
+		}
+	}
+	return out
 }
 
 // editedMark: the footer mark of a message changed on this computer.
