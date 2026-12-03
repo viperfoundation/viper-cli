@@ -1,7 +1,7 @@
 package main
 
 // Local chat store for the TUI: the relay deletes a message once it is delivered, so contacts and the chat log
-// live in one JSON file next to the identity (owner-only, 0600). Plaintext on disk, as the app keeps chats on the phone.
+// live in one JSON file next to the identity (owner-only, 0600), encrypted with the user's password (vault.go).
 
 import (
 	"encoding/json"
@@ -61,7 +61,13 @@ func loadStore(path string) (*chatStore, error) {
 	if path == "" {
 		return s, nil
 	}
-	b, err := os.ReadFile(path)
+	var b []byte
+	var err error
+	if vlt != nil {
+		b, err = vlt.readFile(path)
+	} else {
+		b, err = os.ReadFile(path)
+	}
 	if os.IsNotExist(err) {
 		return s, nil
 	}
@@ -69,6 +75,9 @@ func loadStore(path string) (*chatStore, error) {
 		err = json.Unmarshal(b, s)
 	}
 	if err != nil {
+		if vlt != nil { // never move an encrypted file aside as "broken": the password is right (startVault checked it)
+			return &chatStore{path: path, Unread: map[string]int{}}, fmt.Errorf("chat file unreadable (%v); left untouched", err)
+		}
 		aside := fmt.Sprintf("%s.broken-%d", path, time.Now().Unix())
 		os.Rename(path, aside)
 		s = &chatStore{path: path, Unread: map[string]int{}}
@@ -90,14 +99,10 @@ func (s *chatStore) save() error {
 	if err != nil {
 		return err
 	}
-	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0600); err != nil {
-		return err
+	if vlt != nil { // encrypted at rest (vault.go)
+		return vlt.writeFile(s.path, b)
 	}
-	if err := os.Chmod(tmp, 0600); err != nil { // WriteFile keeps the mode of an existing file
-		return err
-	}
-	return os.Rename(tmp, s.path)
+	return writeAtomic(s.path, b)
 }
 
 func (s *chatStore) contact(key string) *contact {

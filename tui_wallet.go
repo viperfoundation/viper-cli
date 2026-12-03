@@ -9,6 +9,7 @@ import (
 	"crypto/ed25519"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"sort"
 	"strings"
 	"time"
@@ -299,7 +300,8 @@ func (m tuiModel) tuiCmds() []cmdSpec {
 	if m.current() == aiPeer { // AI Chat: local only, no wallet, P2P or contact
 		return []cmdSpec{{Name: "/model", Usage: "/model", Help: "choose the model (and download it from Hugging Face)"}}
 	}
-	cs := []cmdSpec{{Name: "/wallet", Usage: "/wallet", Help: "open the Wallet window (Ctrl+W); /wallet send <amount> pays this chat's person"}}
+	cs := []cmdSpec{{Name: "/wallet", Usage: "/wallet", Help: "open the Wallet window (Ctrl+W); /wallet send <amount> pays this chat's person"},
+		{Name: "/password", Usage: "/password", Help: "change the password of the encrypted key and chats"}}
 	if m.current() != m.me {
 		cs = append(cs,
 			cmdSpec{Name: "/p2p", Usage: "/p2p", Help: "toggle the direct P2P link with this person (green bubbles while it is up)"},
@@ -412,6 +414,12 @@ func (m tuiModel) command(line string) (tea.Model, tea.Cmd) {
 			}
 		}
 		return m, cmd
+	case "/password":
+		if vlt == nil {
+			m.flash = "no encrypted identity in -temp mode"
+			return m, nil
+		}
+		return m, tea.Exec(&passwordExec{}, func(err error) tea.Msg { return passwordDoneMsg{err} })
 	case "/p2p":
 		if rest != "" {
 			m.flash = "/p2p takes no key: it uses this chat's person"
@@ -448,4 +456,25 @@ func (m tuiModel) command(line string) (tea.Model, tea.Cmd) {
 		return m, m.subscribe()
 	}
 	return m, nil
+}
+
+// passwordExec hands the terminal to the password prompts (tea.Exec pauses the UI), then gives it back.
+type passwordExec struct {
+	out io.Writer
+	err error
+}
+
+type passwordDoneMsg struct{ err error }
+
+func (p *passwordExec) SetStdin(io.Reader)    {}
+func (p *passwordExec) SetStderr(io.Writer)   {}
+func (p *passwordExec) SetStdout(w io.Writer) { p.out = w }
+func (p *passwordExec) Run() error {
+	err := askChangePassword(termAsker(p.out))
+	if err == nil {
+		fmt.Fprintln(p.out, tag("ok")+" password changed; key and chats re-encrypted. Back to chats...")
+	} else {
+		fmt.Fprintln(p.out, tag("warn")+" "+err.Error())
+	}
+	return err
 }

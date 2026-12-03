@@ -392,6 +392,19 @@ func loadOrGenerateClientKeys(useTemp bool) (ed25519.PublicKey, ed25519.PrivateK
 		return pubKey, privKey, nil
 	}
 
+	if vlt != nil { // startVault made sure the key exists; an unreadable one is an error, never a new identity
+		b, err := vlt.readFile(clientPrivKeyFile)
+		if err != nil {
+			return nil, nil, fmt.Errorf("cannot read %s: %v", clientPrivKeyFile+encExt, err)
+		}
+		pk, err := hex.DecodeString(strings.TrimSpace(string(b)))
+		if err != nil || len(pk) != ed25519.PrivateKeySize {
+			return nil, nil, fmt.Errorf("%s does not hold a private key", clientPrivKeyFile+encExt)
+		}
+		privKey := ed25519.PrivateKey(pk)
+		return privKey.Public().(ed25519.PublicKey), privKey, nil
+	}
+
 	// Try to load existing private key
 	if privKeyData, err := os.ReadFile(clientPrivKeyFile); err == nil {
 		// Parse hex-encoded private key
@@ -437,6 +450,12 @@ func saveClientKeys(pubKey ed25519.PublicKey, privKey ed25519.PrivateKey) error 
 
 	// Save private key (hex format, secure permissions)
 	privKeyHex := fmt.Sprintf("%x", privKey)
+	if vlt != nil {
+		if err := vlt.writeFile(clientPrivKeyFile, []byte(privKeyHex)); err != nil {
+			return fmt.Errorf("failed to save client private key: %v", err)
+		}
+		return nil
+	}
 	if err := os.WriteFile(clientPrivKeyFile, []byte(privKeyHex), 0600); err != nil { // 0600 = read/write for owner only
 		return fmt.Errorf("failed to save client private key: %v", err)
 	}
@@ -1442,6 +1461,7 @@ func main() {
 		"record format for messages you send: v1 (every app build reads it) or v3 (ephemeral key per message; app builds with ton-whisper e0f6c87+ only). Default v3 when VIPER_MSG_V2=1. Reading: all formats")
 	p2pAllow := flag.String("p2p-allow", "", "comma-separated public keys whose P2P offers are accepted (keys used with /p2p are added too)")
 	netFlag := flag.String("net", "mainnet", "TON network for /wallet: mainnet (default) or testnet")
+	pwFile := flag.String("password-file", "", "file holding the password of the encrypted key and chats (for -bot and scripts; must not be group/world readable)")
 	flag.CommandLine.SetOutput(os.Stdout)
 	flag.Usage = func() {
 		fmt.Println("Usage: viper-cli [flags] [relay_public_key_hex]")
@@ -1482,6 +1502,21 @@ func main() {
 	if err != nil {
 		fmt.Println(tag("warn") + " " + err.Error())
 		os.Exit(1)
+	}
+
+	// Password before anything else: the key and chats are encrypted on disk (vault.go).
+	var ask asker = termAsker(os.Stdout)
+	if *pwFile != "" {
+		if ask, err = fileAsker(*pwFile); err != nil {
+			fmt.Println(tag("warn") + " " + err.Error())
+			os.Exit(1)
+		}
+	}
+	if !*tempMode { // -temp reads and writes nothing
+		if err := startVault(ask, os.Stdout); err != nil {
+			fmt.Println(tag("warn") + " " + err.Error())
+			os.Exit(1)
+		}
 	}
 
 	// A person at a terminal gets the full-screen UI (tui.go); -plain, -bot and pipes keep the line interface below.

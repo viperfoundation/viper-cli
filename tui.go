@@ -256,6 +256,13 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.w, m.h = msg.Width, msg.Height
 		return m, nil
+	case passwordDoneMsg:
+		if msg.err != nil {
+			m.flash = "password not changed: " + msg.err.Error()
+		} else {
+			m.flash = "password changed"
+		}
+		return m, nil
 	case relayMsg:
 		was := m.relay
 		m.relay = msg.status
@@ -1113,7 +1120,7 @@ func helpView() string {
 	for _, r := range rows {
 		ls = append(ls, lipgloss.NewStyle().Foreground(accent).Width(17).Render(r[0])+r[1])
 	}
-	ls = append(ls, "", dim.Render("For scripts and AI agents: viper-cli -plain (/msg, /history, /online, /wallet, /p2p, exit)."))
+	ls = append(ls, "", dim.Render("For scripts and AI agents: viper-cli -plain (/msg, /history, /online, /wallet, /p2p, /password, exit)."))
 	return card("Keys", ls...)
 }
 

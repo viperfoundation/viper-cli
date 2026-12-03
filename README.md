@@ -281,16 +281,28 @@ All files are read from and written to the **current directory**.
 
 | File | Content | Mode |
 |---|---|---|
-| `client_private.key` | Ed25519 private key, 128 hex chars. This is the identity. | 0600 |
+| `client_private.key.enc` | Ed25519 private key (128 hex chars inside), encrypted. This is the identity and the TON wallet. See [Encryption at rest](#encryption-at-rest). | 0600 |
 | `client_key.txt` | Ed25519 public key, 64 hex chars (what `Your public key:` prints). | 0644 |
-| `viper_chats.json` | TUI only: contacts, chat log and unread counts, JSON, **plaintext** ([Two modes](#two-modes)). Not with `-temp`. | 0600 |
+| `viper_chats.json` | TUI only: contacts, chat log and unread counts, JSON, stored as `viper_chats.json.enc`, encrypted. Not with `-temp`. | 0600 |
 | `seen_messages.json` | Replay protection: `<sender key>\|<message id hex>` → when it was first shown (unix time), for every message shown. Entries older than 30 days are dropped, and at most 5000 are kept (oldest out); a replay older than that would be shown again. Not a secret; safe to delete (replays of older messages then show again). | 0600 |
 | `config.json` | Public TON global network config; only its DHT static nodes are used, to find the relay. In the repo. | — |
 
 - First start without `-temp`: a new identity is created and saved. Later starts load the same identity.
-- If `client_private.key` exists but is not 128 hex chars, it is **silently replaced** by a new identity (old one lost). Keep a copy.
+- An encrypted key that cannot be read is an error, never replaced. (Old plaintext layout: a `client_private.key` that is not 128 hex chars was silently replaced; that only applies to unit tests now.)
 - `-temp` never touches these files (its seen-set lives in memory).
 - `.gitignore` excludes `*.key`, `*_key.txt` and `.env`, so running the CLI inside the repo does not stage keys. Never commit them.
+
+## Encryption at rest
+
+`client_private.key` and `viper_chats.json` are stored only as `client_private.key.enc` and `viper_chats.json.enc` (0600, written via temp file + rename). The TON wallet derives from the private key, so it is covered. `client_key.txt` is public and stays plain. Not covered: `seen_messages.json`, `viper-cli.log` (public keys and message ids only, no text or key bytes), and anything the OS swaps to disk.
+
+- Format: `VIPERENC1\n`, argon2id parameters (t=3, m=64 MiB, p=4, stored in the file), 16-byte salt, 24-byte nonce, then XChaCha20-Poly1305. Everything before the ciphertext is authenticated. The key is derived once per file per run; every chats save uses a fresh nonce.
+- **A forgotten password cannot be recovered: the account and its wallet are lost.**
+- Start with `.enc` files: asks `Password:`; 3 wrong tries exit with status 1 and change nothing.
+- Start with the old plaintext files (and no `.enc`): migration. It explains the risk, asks the new password twice (min 8 characters), writes the `.enc` files, decrypts them again and compares byte for byte, and only then overwrites the plaintext with zeros and removes it (best effort on SSD/APFS). Any failure keeps the plaintext and removes the partial `.enc`. If both a plaintext and its `.enc` exist, it exits and names both.
+- New identity: asks a new password twice and writes only `.enc`.
+- `-password-file <path>`: for `-bot` and pipes (no terminal). The file's content, trimmed, is the password; it is refused if group or others can read it (unix). There is no environment variable. `-temp` reads and writes nothing, so it asks nothing.
+- `/password` (TUI palette and `-plain`, needs a terminal): asks the current password, then the new one twice, and re-encrypts both files (both written to temp files, then renamed).
 
 ## Protocol
 

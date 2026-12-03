@@ -76,12 +76,12 @@ func TestParseWalletArgs(t *testing.T) {
 }
 
 func TestRegistryListsEveryCommand(t *testing.T) {
-	want := []string{"/history", "/msg", "/online", "/p2p", "/wallet", "exit"}
+	want := []string{"/history", "/msg", "/online", "/p2p", "/password", "/wallet", "exit"}
 	got := commandsMatching("")
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Errorf("commands %v, want %v", got, want)
 	}
-	if g := commandsMatching("/"); len(g) != 5 {
+	if g := commandsMatching("/"); len(g) != 6 {
 		t.Errorf(`"/" lists %v`, g)
 	}
 	for _, c := range registry {

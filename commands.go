@@ -96,3 +96,16 @@ func init() {
 	register(cmdSpec{"exit", "exit", "disconnect and exit", runLegacy})
 	register(cmdSpec{"/wallet", "/wallet [create | send <amount> [to <public_key>] | activate]", "TON wallet: address and balance, send, activate", runWallet})
 }
+
+// runPassword: /password in the line interface; needs a terminal (old + new twice, hidden).
+func runPassword(s *session, line string) {
+	if err := askChangePassword(termAsker(s.w())); err != nil {
+		fmt.Fprintln(s.w(), tag("warn")+" "+err.Error())
+		return
+	}
+	fmt.Fprintln(s.w(), tag("ok")+" password changed; key and chats re-encrypted")
+}
+
+func init() {
+	register(cmdSpec{"/password", "/password", "change the password of the encrypted key and chats (asks on the terminal)", runPassword})
+}
