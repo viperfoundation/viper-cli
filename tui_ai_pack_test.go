@@ -156,14 +156,14 @@ func TestAIChatWithThePackShowsTheEngineError(t *testing.T) {
 		}
 		return askPack(eng, q, h)
 	}
-	m, _ = press(m, kDown, kEnter)
+	m, _ = press(m, rn('3'))
 	m = typeText(m, "hi")
 	m, cmd := press(m, kEnter)
 	m = feed(m, cmd())
 	if m.ai.busy || !strings.Contains(m.flash, "native engine not built") {
 		t.Fatalf("flash %q", m.flash)
 	}
-	for _, x := range m.st.chat(aiPeer) {
+	for _, x := range m.st.chat(m.current()) {
 		if !x.Mine {
 			t.Fatal("an error was stored as an answer")
 		}
@@ -185,11 +185,11 @@ func TestAIChatWithThePackStoresTheViperFlag(t *testing.T) {
 		}
 		return askPack(eng, q, h)
 	}
-	m, _ = press(m, kDown, kEnter)
+	m, _ = press(m, rn('3'))
 	m = typeText(m, "how do I turn on P2P?")
 	m, cmd := press(m, kEnter)
 	m = feed(m, cmd())
-	msgs := m.st.chat(aiPeer)
+	msgs := m.st.chat(m.current())
 	if len(msgs) != 2 || !msgs[1].Viper || strings.Contains(msgs[1].Text, "Источник") {
 		t.Fatalf("%+v", msgs)
 	}

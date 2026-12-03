@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/ed25519"
+	"crypto/rand"
 	"errors"
 	"strings"
 	"testing"
@@ -8,23 +10,25 @@ import (
 
 // AI Chat (tui_ai.go): the row, the local model call, and the rule that no AI text reaches the relay.
 
-func TestAIChatRowAfterSavedMessages(t *testing.T) {
+func TestAIChatTabHasItsOwnList(t *testing.T) {
 	m := testTUI(t)
-	if r := m.rows(); len(r) != 2 || r[0] != m.me || r[1] != aiPeer {
-		t.Fatalf("rows = %v, want saved messages then AI Chat with no messages", r)
-	}
 	friend := peerKey(t)
 	m.st.addContact(friend, "Anna")
-	if r := m.rows(); len(r) != 3 || r[0] != m.me || r[1] != aiPeer || r[2] != friend {
-		t.Fatalf("rows = %v, want saved, AI Chat, contact", r)
+	if r := m.rows(); len(r) != 2 || r[0] != m.me || r[1] != friend {
+		t.Fatalf("Chats rows = %v, want saved and the contact only", r)
 	}
-	if v := m.View(); !strings.Contains(v, "AI Chat") {
-		t.Error("view lacks the AI Chat row")
+	m, _ = press(m, rn('3'))
+	if r := m.rows(); len(r) != 1 || !strings.HasPrefix(r[0], aiPrefix) {
+		t.Fatalf("AI rows = %v, want one empty conversation", r)
+	}
+	if v := m.View(); !strings.Contains(v, "New chat") {
+		t.Error("view lacks the conversation row")
 	}
 }
 
 func TestAIChatSendUsesModelNotRelay(t *testing.T) {
 	m := testTUI(t)
+	m.st.openAI(testIdentity)
 	var prompts [][]chatTurn
 	m.ai.call = func(msgs []chatTurn) (string, error) {
 		prompts = append(prompts, msgs)
@@ -35,7 +39,7 @@ func TestAIChatSendUsesModelNotRelay(t *testing.T) {
 		relaySends++
 		return nil
 	}, ping: func() error { return nil }})
-	m, _ = press(m, kDown, kEnter)
+	m, _ = press(m, rn('3'))
 	m = typeText(m, "hi")
 	m, cmd := press(m, kEnter)
 	if !strings.Contains(m.View(), "thinking…") {
@@ -43,7 +47,7 @@ func TestAIChatSendUsesModelNotRelay(t *testing.T) {
 	}
 	m = feed(m, cmd())
 
-	msgs := m.st.chat(aiPeer)
+	msgs := m.st.chat(m.current())
 	if len(msgs) != 2 || !msgs[0].Mine || msgs[0].Text != "hi" || msgs[1].Mine || msgs[1].Text != "fake answer" {
 		t.Fatalf("AI chat = %+v, want my turn then the model's", msgs)
 	}
@@ -59,8 +63,10 @@ func TestAIChatSendUsesModelNotRelay(t *testing.T) {
 	if last := prompts[0][len(prompts[0])-1]; last.Role != "user" || last.Content != "hi" {
 		t.Fatalf("last prompt turn = %+v, want the user's message", last)
 	}
+	peer := m.current()
 	reloaded, _ := loadStore(m.st.path)
-	if got := reloaded.chat(aiPeer); len(got) != 2 {
+	reloaded.openAI(testIdentity)
+	if got := reloaded.chat(peer); len(got) != 2 {
 		t.Fatalf("AI messages not persisted: %+v", got)
 	}
 }
@@ -68,11 +74,11 @@ func TestAIChatSendUsesModelNotRelay(t *testing.T) {
 func TestAIChatModelErrorIsNotAnAnswer(t *testing.T) {
 	m := testTUI(t)
 	m.ai.call = func([]chatTurn) (string, error) { return "", errors.New("model server down") }
-	m, _ = press(m, kDown, kEnter)
+	m, _ = press(m, rn('3'))
 	m = typeText(m, "hi")
 	m, cmd := press(m, kEnter)
 	m = feed(m, cmd())
-	if msgs := m.st.chat(aiPeer); len(msgs) != 1 || !msgs[0].Mine {
+	if msgs := m.st.chat(m.current()); len(msgs) != 1 || !msgs[0].Mine {
 		t.Fatalf("AI chat = %+v, want only my message", msgs)
 	}
 	if !strings.Contains(m.flash, "model server down") {
@@ -83,7 +89,7 @@ func TestAIChatModelErrorIsNotAnAnswer(t *testing.T) {
 func TestAIChatHintNamesModel(t *testing.T) {
 	m := testTUI(t)
 	m.ai.url, m.ai.model = "this computer", "qwen3"
-	m, _ = press(m, kDown)
+	m, _ = press(m, rn('3'))
 	want := "Local model on this computer (qwen3). Nothing leaves this computer."
 	if !strings.Contains(m.View(), want) {
 		t.Fatalf("empty AI chat lacks the hint %q", want)
@@ -103,9 +109,14 @@ func TestAIChatForwardNeverSends(t *testing.T) {
 // Reactions in AI Chat would be addressed to the relay: refused.
 func TestAIChatNoReactions(t *testing.T) {
 	m := newTUI(&chatStore{}, strings.Repeat("a", 64), "")
-	m.addAI("answer", false)
-	m.openReactions(m.st.chat(aiPeer)[0].ID)
+	m.addAI(aiPrefix+"x", "answer", false)
+	m.openReactions(m.st.chat(aiPrefix + "x")[0].ID)
 	if m.ov == ovReact {
 		t.Fatal("reaction picker opened in AI Chat")
 	}
 }
+
+var testIdentity = func() ed25519.PrivateKey {
+	_, k, _ := ed25519.GenerateKey(rand.Reader)
+	return k
+}()

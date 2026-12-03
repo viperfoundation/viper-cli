@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -57,6 +58,11 @@ type chatStore struct {
 	V3Peers   map[string]bool `json:"v3_peers,omitempty"`
 	Announced map[string]bool `json:"announced,omitempty"` // peers that got our v3 announce (vcap.go)
 	AIModel   string          `json:"ai_model,omitempty"`  // AI Chat model: "auto" or a catalogue id (tui_ai_models.go)
+
+	// AI conversations live in ai_chats.enc (aistore.go), never in the chats file: their messages are in Messages
+	// (Peer "ai:<id>") while running and filtered out of the chats file on save.
+	AIConvs []aiConv `json:"-"`
+	ai      aiFile
 }
 
 // loadStore reads path; a missing file is an empty store. An unreadable file is moved aside, never deleted.
@@ -99,14 +105,26 @@ func (s *chatStore) save() error {
 	if s.path == "" {
 		return nil
 	}
-	b, err := json.MarshalIndent(s, "", " ")
+	cp := *s
+	cp.Messages = nil
+	for _, x := range s.Messages {
+		if !strings.HasPrefix(x.Peer, aiPrefix) { // a legacy "ai" chat stays here until aistore.go migrated it
+			cp.Messages = append(cp.Messages, x)
+		}
+	}
+	b, err := json.MarshalIndent(&cp, "", " ")
 	if err != nil {
 		return err
 	}
 	if vlt != nil { // encrypted at rest (vault.go)
-		return vlt.writeFile(s.path, b)
+		err = vlt.writeFile(s.path, b)
+	} else {
+		err = writeAtomic(s.path, b)
 	}
-	return writeAtomic(s.path, b)
+	if err != nil {
+		return err
+	}
+	return s.saveAI()
 }
 
 func (s *chatStore) contact(key string) *contact {

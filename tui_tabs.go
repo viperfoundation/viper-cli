@@ -1,7 +1,7 @@
 package main
 
-// Tabs: Contacts, Chats, AI Chat, Wallet, Profile. Chats is the original two-pane screen; AI Chat is its AI row full
-// width; Wallet and Profile are the existing windows (Ctrl+W, Ctrl+P), so the bar follows m.ov for those two.
+// Tabs: Contacts, Chats, AI Chat, Wallet, Profile. Chats is the original two-pane screen; AI Chat is a conversation list and the open
+// conversation, the same two panes; Wallet and Profile are the existing windows (Ctrl+W, Ctrl+P), so the bar follows m.ov for those two.
 // Switching: alt+1..5 and Ctrl+←/→ everywhere; plain 1..5 where no text is typed (chat list, Contacts, Profile, Wallet menu).
 
 import (
@@ -48,7 +48,10 @@ func (m *tuiModel) gotoTab(t tabID) tea.Cmd {
 		m.focusTo(focusList)
 	case tabAI:
 		m.tab = tabAI
-		m.selectRow(indexOf(m.rows(), aiPeer))
+		if len(m.st.AIConvs) == 0 {
+			m.newAIConv()
+		}
+		m.selectRow(m.aiSel)
 		m.focusTo(focusInput)
 	case tabWallet:
 		m.focusTo(focusList)
@@ -334,14 +337,4 @@ func bigBalance(bal string, maxW, maxH int) []string {
 // fullTab is a full-screen tab body: a title, then the lines.
 func fullTab(w, h int, title string, lines ...string) string {
 	return fullPane(w, h, " "+lipgloss.NewStyle().Foreground(accent).Bold(true).Render(title)+"\n\n "+strings.Join(lines, "\n "))
-}
-
-// aiView: the AI Chat row alone, full width (the chat pane with its own left edge).
-func (m tuiModel) aiView(w, h int) string {
-	edge := make([]string, h)
-	for i := range edge {
-		edge[i] = "│"
-	}
-	edge[0], edge[h-1] = "╭", "╰"
-	return lipgloss.JoinHorizontal(lipgloss.Top, green.Render(strings.Join(edge, "\n")), m.chatView(w-1, h))
 }

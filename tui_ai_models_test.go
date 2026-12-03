@@ -168,7 +168,7 @@ func TestHFCacheCountsAsDownloaded(t *testing.T) {
 
 func openPicker(t *testing.T) tuiModel {
 	m := testTUI(t)
-	m, _ = press(m, kDown) // AI Chat
+	m, _ = press(m, rn('3')) // AI Chat
 	m = typeText(m, "/model")
 	m, _ = press(m, kEnter)
 	if m.ov != ovModels {
@@ -182,7 +182,7 @@ func TestPickerEnterOnDownloadedSetsAndPersists(t *testing.T) {
 	s, _ := specByID("qwen3-1.7b")
 	os.MkdirAll(m.am.dir(s), 0o755)
 	os.WriteFile(filepath.Join(m.am.dir(s), verifiedMark), []byte(s.Rev), 0o644)
-	m, _ = press(m, kDown)
+	m, _ = press(m, rn('3'))
 	m = typeText(m, "/model")
 	m, _ = press(m, kEnter)
 	if v := m.View(); !strings.Contains(v, "Automatic (→ Qwen3 4B)") || !strings.Contains(v, "Downloaded") || !strings.Contains(v, "Fits") {
@@ -207,7 +207,7 @@ func TestPickerDeleteAsksThenDeletes(t *testing.T) {
 	s, _ := specByID("qwen3-0.6b")
 	os.MkdirAll(m.am.dir(s), 0o755)
 	os.WriteFile(filepath.Join(m.am.dir(s), verifiedMark), []byte(s.Rev), 0o644)
-	m, _ = press(m, kDown)
+	m, _ = press(m, rn('3'))
 	m = typeText(m, "/model")
 	m, _ = press(m, kEnter)
 	m, _ = press(m, kDown) // Automatic -> 0.6B is row 1
@@ -234,7 +234,7 @@ func TestPickerEscCloses(t *testing.T) {
 
 func TestProgressLineWhileDownloading(t *testing.T) {
 	m := testTUI(t)
-	m, _ = press(m, kDown)
+	m, _ = press(m, rn('3'))
 	if strings.Contains(m.View(), "Downloading") {
 		t.Fatal("progress without a download")
 	}

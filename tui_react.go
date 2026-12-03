@@ -49,7 +49,7 @@ func (m *tuiModel) openReactions(id string) {
 		m.flash = "message not found"
 		return
 	}
-	if m.st.Messages[i].Peer == aiPeer { // AI Chat is local: a reaction would go to the relay
+	if isAIPeer(m.st.Messages[i].Peer) { // AI Chat is local: a reaction would go to the relay
 		m.flash = "no reactions in AI Chat"
 		return
 	}

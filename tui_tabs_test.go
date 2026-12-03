@@ -114,12 +114,12 @@ func TestContactsOpenChat(t *testing.T) {
 func TestAITabShowsOneChat(t *testing.T) {
 	m := testTUI(t)
 	m, _ = press(m, rn('3'))
-	if m.current() != aiPeer || m.focus != focusInput {
+	if !isAIPeer(m.current()) || m.focus != focusInput {
 		t.Fatalf("AI tab opens the AI chat: %s focus %d", m.current(), m.focus)
 	}
 	m, _ = press(m, tea.KeyMsg{Type: tea.KeyEsc}, tea.KeyMsg{Type: tea.KeyDown})
-	if m.current() != aiPeer {
-		t.Fatal("arrows must not leave the AI chat on its tab")
+	if !isAIPeer(m.current()) {
+		t.Fatal("arrows must not leave the AI chats on their tab")
 	}
 }
 

@@ -112,7 +112,8 @@ type tuiModel struct {
 	me, relayKey    string
 	relay           string
 	w, h            int
-	sel, scroll     int
+	sel, aiSel      int // selected row of the Chats list and of the AI Chat list
+	scroll          int
 	focus           focusArea
 	ov              overlayKind
 	input           textinput.Model
@@ -140,6 +141,7 @@ type tuiModel struct {
 	palSel          int
 	p2p             *p2pState                                    // nil = no client
 	p2pConnect      func(peer string) (*P2PConnectAnswer, error) // blocks: call in a Cmd
+	delAI, renAI    string                                       // AI Chat: a conversation waiting for the y of a delete, or being renamed (tui_ai.go)
 	rmPeer          string                                       // /contact asked to remove this contact; waits for y
 	ai              aiChat                                       // AI Chat: the local model (tui_ai.go)
 	msel            msgSel                                       // message selection, its menu, reply and edit (tui_select.go)
@@ -190,6 +192,13 @@ func (m tuiModel) Init() tea.Cmd { return nil }
 
 // rows: Saved Messages first (like the app), then chats by their last message, newest first.
 func (m tuiModel) rows() []string {
+	if m.tab == tabAI {
+		return m.aiRows() // tui_ai.go: the conversations
+	}
+	return m.chatRows()
+}
+
+func (m tuiModel) chatRows() []string {
 	last := map[string]int64{}
 	for _, msg := range m.st.Messages {
 		last[msg.Peer] = msg.At
@@ -203,21 +212,35 @@ func (m tuiModel) rows() []string {
 		}
 	}
 	for _, msg := range m.st.Messages { // a chat with messages stays listed even when it is not a contact
-		if !seen[msg.Peer] {
+		if !seen[msg.Peer] && !isAIPeer(msg.Peer) {
 			seen[msg.Peer] = true
 			keys = append(keys, msg.Peer)
 		}
 	}
 	sort.SliceStable(keys, func(i, j int) bool { return last[keys[i]] > last[keys[j]] })
-	return append([]string{m.me, aiPeer}, keys...) // AI Chat pinned under Saved Messages
+	return append([]string{m.me}, keys...)
 }
 
 func (m tuiModel) current() string {
 	r := m.rows()
-	if m.sel >= len(r) {
-		return r[len(r)-1]
+	if len(r) == 0 {
+		return ""
 	}
-	return r[m.sel]
+	return r[min(*m.sp(), len(r)-1)]
+}
+
+// sp: the selected row of the open list (Chats and AI Chat each keep their own).
+func (m *tuiModel) sp() *int {
+	if m.tab == tabAI {
+		return &m.aiSel
+	}
+	return &m.sel
+}
+
+// chatCur: the open chat of the Chats list, whatever tab is showing.
+func (m tuiModel) chatCur() string {
+	r := m.chatRows()
+	return r[min(m.sel, len(r)-1)]
 }
 
 func shortKey(k string) string {
@@ -231,8 +254,8 @@ func (m tuiModel) name(key string) string {
 	if key == m.me {
 		return "Saved Messages"
 	}
-	if key == aiPeer {
-		return "AI Chat"
+	if isAIPeer(key) {
+		return m.aiTitle(key)
 	}
 	if c := m.st.contact(key); c != nil && c.Name != "" {
 		return c.Name
@@ -242,7 +265,7 @@ func (m tuiModel) name(key string) string {
 
 func (m *tuiModel) selectRow(i int) {
 	n := len(m.rows())
-	m.sel = max(0, min(i, n-1))
+	*m.sp() = max(0, min(i, n-1))
 	m.scroll = 0
 	if m.st.Unread[m.current()] > 0 {
 		delete(m.st.Unread, m.current())
@@ -530,7 +553,7 @@ func (m *tuiModel) receive(in incomingMsg) bool {
 			}
 		}
 	}
-	cur := m.current()
+	cur := m.chatCur()
 	added := m.st.addIncoming(in.from)
 	m.seq++
 	id := in.id // the wire id, so reactions can name it; in-<ns>-<seq> only when the wire gave none
@@ -538,10 +561,10 @@ func (m *tuiModel) receive(in incomingMsg) bool {
 		id = fmt.Sprintf("in-%d-%d", in.at.UnixNano(), m.seq)
 	}
 	m.st.Messages = append(m.st.Messages, storedMsg{ID: id, Peer: in.from, Text: in.text, At: in.at.Unix(), P2P: m.p2p != nil && m.p2p.isDirect(id), BLE: bleCarried(id)})
-	if in.from != cur || m.ov != ovNone {
+	if in.from != cur || m.ov != ovNone || m.tab == tabAI {
 		m.st.Unread[in.from]++
 	}
-	m.sel = indexOf(m.rows(), cur)
+	m.sel = indexOf(m.chatRows(), cur)
 	m.save()
 	return added
 }
@@ -592,8 +615,11 @@ func (m *tuiModel) openNaming() {
 
 func (m tuiModel) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	m.flash = ""
-	if m.noTyping() || m.rmPeer != "" {
+	if m.noTyping() && m.delAI == "" { // a confirm (delete, remove, send) still needs a plain Latin y
 		k = latinKey(k) // command letters work in the Russian layout too
+	}
+	if nm, cmd, ok := m.aiKey(k); ok { // AI Chat conversations: n, d, r (tui_ai.go)
+		return nm, cmd
 	}
 	if m.rmPeer != "" && k.String() != "ctrl+c" { // /contact remove: only a plain y confirms
 		peer := m.rmPeer
@@ -601,7 +627,7 @@ func (m tuiModel) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if k.String() == "y" {
 			m.st.removeContact(peer)
 			m.save()
-			m.sel = indexOf(m.rows(), peer) // the chat stays listed if it has messages, else the list shifts
+			m.sel = indexOf(m.chatRows(), peer) // the chat stays listed if it has messages, else the list shifts
 			m.flash = "Removed " + m.name(peer) + " from contacts (chat kept)"
 			return m, m.subscribe()
 		}
@@ -612,6 +638,10 @@ func (m tuiModel) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "ctrl+c":
 		return m, tea.Quit
 	case "ctrl+n":
+		if m.tab == tabAI {
+			m.newAIConv()
+			return m, nil
+		}
 		m.openNaming()
 		return m, nil
 	case "ctrl+p":
@@ -656,8 +686,8 @@ func (m tuiModel) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	switch k.String() {
 	case "up", "down":
-		if m.tab == tabChats { // the other tabs show one thing
-			m.selectRow(m.sel + map[string]int{"up": -1, "down": 1}[k.String()])
+		if m.tab == tabChats || m.tab == tabAI { // the other tabs show one thing
+			m.selectRow(*m.sp() + map[string]int{"up": -1, "down": 1}[k.String()])
 		}
 		return m, nil
 	case "pgup":
@@ -707,7 +737,14 @@ func (m tuiModel) sendInput() (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	m.input.SetValue("")
-	if m.current() == aiPeer { // AI Chat never reaches m.send, the relay or commands
+	if m.renAI != "" { // r on a conversation: the input held its new title
+		m.st.renameAI(m.renAI, text)
+		m.renAI = ""
+		m.save()
+		m.focusTo(focusList)
+		return m, nil
+	}
+	if isAIPeer(m.current()) { // AI Chat never reaches m.send, the relay or commands
 		if text == "/model" {
 			return m.openModels()
 		}
@@ -726,7 +763,7 @@ func (m tuiModel) sendInput() (tea.Model, tea.Cmd) {
 	m.st.Messages = append(m.st.Messages, storedMsg{ID: id, Peer: peer, Mine: true, Text: text, At: now.Unix(), State: statePending,
 		P2P: m.p2p != nil && m.p2p.status(peer) == "direct"}) // green at once while a link is up (sentMsg settles it)
 	m.scroll = 0
-	m.sel = indexOf(m.rows(), peer)
+	m.sel = indexOf(m.chatRows(), peer)
 	if m.send == nil {
 		m.flash = "not connected to the relay yet: the message waits"
 	}
@@ -903,8 +940,6 @@ func (m tuiModel) View() string {
 	switch m.tab {
 	case tabContacts:
 		body = m.contactsView(w, bodyH)
-	case tabAI:
-		body = m.aiView(w, bodyH)
 	case tabWallet:
 		body = m.walletView(w, bodyH)
 	case tabProfile:
@@ -928,8 +963,14 @@ func (m tuiModel) View() string {
 		body = placeAt(body, pv, lw+2, bodyH-4-lipgloss.Height(pv), w)
 	}
 
-	foot := dim.Render(" 1-5 tabs · ↑↓ chats · Enter open/send · Tab focus · Ctrl+N new chat · Ctrl+P profile · Ctrl+W wallet · / commands · ? help · Ctrl+C quit")
-	if m.rmPeer != "" {
+	tabHint := "↑↓ chats"
+	if m.tab == tabAI {
+		tabHint = "↑↓ conversations"
+	}
+	foot := dim.Render(" 1-5 tabs · " + tabHint + " · Enter open/send · Tab focus · Ctrl+N new chat · Ctrl+P profile · Ctrl+W wallet · / commands · ? help · Ctrl+C quit")
+	if m.delAI != "" {
+		foot = " " + warn.Render("Delete \""+snip(m.name(m.delAI), 30)+"\" and its messages? y confirms, any other key cancels")
+	} else if m.rmPeer != "" {
 		foot = " " + warn.Render("Remove "+m.name(m.rmPeer)+" from contacts? Messages stay. y confirms, any other key cancels")
 	} else if m.flash != "" {
 		foot = " " + warn.Render(m.flash)
@@ -960,6 +1001,9 @@ func (m tuiModel) listView(w, h int) string {
 		if lastText == "" && key == m.me {
 			lastText = "notes to yourself"
 		}
+		if c := m.st.aiConv(key); c != nil && when == "" {
+			when = m.clock(c.Created)
+		}
 		unread := ""
 		if n := m.st.Unread[key]; n > 0 {
 			unread = badge.Render(fmt.Sprint(n))
@@ -980,7 +1024,7 @@ func (m tuiModel) listView(w, h int) string {
 	inner := h - 2
 	// keep the selected row on screen
 	start := 0
-	if selLine := m.sel*3 + 2; selLine >= inner-1 {
+	if selLine := *m.sp()*3 + 2; selLine >= inner-1 {
 		start = selLine - inner + 2
 	}
 	lines = lines[min(start, len(lines)):]
@@ -990,7 +1034,11 @@ func (m tuiModel) listView(w, h int) string {
 	for len(lines) < inner-1 {
 		lines = append(lines, "")
 	}
-	lines = append(lines, dim.Render(" + Ctrl+N  new chat"))
+	add := " + Ctrl+N  new chat"
+	if m.tab == tabAI {
+		add = " n new  d del  r rename"
+	}
+	lines = append(lines, dim.Render(add))
 	return pane(w, h, m.focus == focusList && m.ov == ovNone, false, strings.Join(lines, "\n"))
 }
 
@@ -1014,7 +1062,7 @@ func (m tuiModel) chatView(w, h int) string {
 	sub := dim.Render(shortKey(peer))
 	if peer == m.me {
 		sub = dim.Render("your notes, encrypted to your own key")
-	} else if peer == aiPeer {
+	} else if isAIPeer(peer) {
 		sub = dim.Render("local model")
 	} else if m.online[peer] {
 		sub = green.Render("online")
@@ -1029,7 +1077,7 @@ func (m tuiModel) chatView(w, h int) string {
 		" " + dim.Render("[e2e] encrypted end to end · the relay only carries ciphertext"),
 		dim.Render(strings.Repeat("─", iw)),
 	}
-	if peer == aiPeer {
+	if isAIPeer(peer) {
 		head[1] = " " + dim.Render("local model · nothing leaves this computer")
 		if l := m.dlLine(); l != "" {
 			head[1] = " " + warn.Render(l)
@@ -1038,7 +1086,7 @@ func (m tuiModel) chatView(w, h int) string {
 
 	msgs := m.st.chat(peer)
 	lines := m.chatLines(msgs, iw)
-	if peer == aiPeer && m.ai.busy {
+	if isAIPeer(peer) && m.ai.busy {
 		lines = append(lines, dim.Render("thinking…"))
 	}
 	if len(msgs) == 0 {
@@ -1046,7 +1094,7 @@ func (m tuiModel) chatView(w, h int) string {
 		if peer == m.me {
 			hint = "Saved Messages: notes to yourself, encrypted to your own key."
 		}
-		if peer == aiPeer {
+		if isAIPeer(peer) {
 			hint = m.ai.hint()
 		}
 		lines = append(lines, "", lipgloss.PlaceHorizontal(iw, lipgloss.Center, dim.Render(hint)))
@@ -1218,6 +1266,9 @@ func runTUI(serverKey, addr string, temp bool, net string, cfg walletConfig, p2p
 		path = ""
 	}
 	st, loadErr := loadStore(path)
+	if err := st.openAI(client.privateKey); err != nil { // aistore.go; -temp has no path
+		loadErr = errors.Join(loadErr, err)
+	}
 	m := newTUI(st, publicKeyToHex(client.publicKey), serverKey)
 	if model == "" { // no -ai-model: the choice saved by /model
 		model = m.am.target(m.activeChoice())

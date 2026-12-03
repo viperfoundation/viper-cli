@@ -261,7 +261,7 @@ func (m tuiModel) selSend(text string) (tuiModel, tea.Cmd, bool) {
 
 // queue stores text as my pending message to peer and sends it: the send path of sendInput, without the command check.
 func (m *tuiModel) queue(peer, text string) tea.Cmd {
-	if peer == aiPeer { // AI Chat is local: nothing addressed to it may reach the relay
+	if isAIPeer(peer) { // AI Chat is local: nothing addressed to it may reach the relay
 		m.flash = "AI Chat is local; open it and type to ask the model"
 		return nil
 	}
@@ -487,13 +487,7 @@ func (m tuiModel) pickView() string {
 
 // forwardTargets: the chats Forward can send to; AI Chat is not one (as the app's ForwardPickerView).
 func (m tuiModel) forwardTargets() []string {
-	var out []string
-	for _, k := range m.rows() {
-		if k != aiPeer {
-			out = append(out, k)
-		}
-	}
-	return out
+	return m.chatRows()
 }
 
 // editedMark: the footer mark of a message changed on this computer.
