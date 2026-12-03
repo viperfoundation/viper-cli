@@ -306,3 +306,26 @@ func TestVcapEncFlag(t *testing.T) {
 		t.Fatalf("v3: v3=%v %q", v3, pt)
 	}
 }
+
+// /history shows no announce (mine or theirs), and decrypting a theirs one pins its sender by the same hex rule.
+func TestVcapHistoryHidesAnnounceAndPins(t *testing.T) {
+	useEnc(t, "auto")
+	a, b, c3 := newParty(t), newParty(t), newParty(t)
+	theirs := sealed(t, b, a, announceText(b.hex()))
+	mine := sealed(t, a, b, announceText(a.hex()))
+	foreign := sealed(t, b, a, announceText(c3.hex()))
+	plain := sealed(t, b, a, "real text")
+	ca := a.client()
+	if got, ok := ca.historyContent(StoredMessage{From: b.hex(), To: a.hex(), Content: foreign.Content}); ok || got != "" || ca.isV3Peer(b.hex()) {
+		t.Fatalf("foreign announce: %q %v pinned=%v", got, ok, ca.isV3Peer(b.hex()))
+	}
+	if _, ok := ca.historyContent(StoredMessage{From: a.hex(), To: b.hex(), Content: mine.Content}); ok || ca.isV3Peer(b.hex()) {
+		t.Fatal("my announce shown or pinned")
+	}
+	if got, ok := ca.historyContent(StoredMessage{From: b.hex(), To: a.hex(), Content: plain.Content}); !ok || got != "real text" {
+		t.Fatalf("%q %v", got, ok)
+	}
+	if _, ok := ca.historyContent(StoredMessage{From: b.hex(), To: a.hex(), Content: theirs.Content}); ok || !ca.isV3Peer(b.hex()) {
+		t.Fatal("their announce shown or not pinned")
+	}
+}

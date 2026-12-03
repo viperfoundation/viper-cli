@@ -1360,6 +1360,14 @@ const (
 // historyContent returns what /history shows for one stored message (decrypted when it can be).
 // ok=false: the message is skipped (sender key not convertible to X25519), as before the refactor.
 func (c *ClientRelay) historyContent(m StoredMessage) (content string, ok bool) {
+	content, ok = c.historyContentRaw(m)
+	if _, announce := parseAnnounce(content); announce { // vcap announce (decrypting it already pinned): never shown
+		return "", false
+	}
+	return content, ok
+}
+
+func (c *ClientRelay) historyContentRaw(m StoredMessage) (content string, ok bool) {
 	m.Content = stripAppPrefix(m.Content)
 	messageContent := m.Content
 	if strings.HasPrefix(m.Content, "ENC|") {
