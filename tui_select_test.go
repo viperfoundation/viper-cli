@@ -199,3 +199,29 @@ func TestSelHelpListsKeys(t *testing.T) {
 		t.Fatal("the help overlay must list the selection keys")
 	}
 }
+
+func TestSelMultiForwardSendsAllPicked(t *testing.T) {
+	m, _ := selTUI(t, "a", "b", "c")
+	peerB := peerKey(t)
+	m.st.addContact(peerB, "Ben")
+	m.send = func(peer, txt, id string) error { return nil }
+	m, _ = press(m, kUp, kEnter, kRune('s'), kUp, kRune(' ')) // select "c", then pick "b" too
+	if !strings.Contains(m.View(), "2 selected") || !strings.Contains(m.View(), "f forward") {
+		t.Fatal("multi-select must show the count and the forward key")
+	}
+	m, _ = press(m, kRune('f'))
+	for i := 0; m.rows()[m.msel.pickSel] != peerB && i < 10; i++ {
+		m, _ = press(m, kDown)
+	}
+	m, cmd := press(m, kEnter)
+	if cmd == nil {
+		t.Fatal("Forward must send")
+	}
+	var got []string
+	for _, s := range m.st.chat(peerB) {
+		got = append(got, s.Text)
+	}
+	if strings.Join(got, ",") != "b,c" || m.flash != "Forwarded 2 messages" {
+		t.Fatalf("forwarded %v, flash %q; want b,c in chat order", got, m.flash)
+	}
+}

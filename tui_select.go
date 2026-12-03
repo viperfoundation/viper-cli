@@ -128,6 +128,14 @@ func (m tuiModel) selectKey(s string) (tuiModel, tea.Cmd, bool) {
 		if m.msel.multi {
 			m.askDelete(idsOf(m.pickedMsgs()))
 		}
+	case "f":
+		if m.msel.multi {
+			if len(m.pickedMsgs()) == 0 {
+				m.flash = "Select messages first: Space"
+			} else {
+				m.msel.forward, m.msel.pickSel = true, 0
+			}
+		}
 	}
 	return m, nil, true
 }
@@ -202,12 +210,24 @@ func (m tuiModel) forwardKey(s string) (tuiModel, tea.Cmd, bool) {
 	case "down":
 		m.msel.pickSel = min(len(rows)-1, m.msel.pickSel+1)
 	case "enter":
-		text := m.st.chat(m.current())[m.msel.idx].Text
-		cmd := m.queue(rows[m.msel.pickSel], text)
+		texts := []string{m.st.chat(m.current())[m.msel.idx].Text}
+		if m.msel.multi { // every picked message, in chat order
+			texts = texts[:0]
+			for _, msg := range m.pickedMsgs() {
+				texts = append(texts, msg.Text)
+			}
+		}
+		var cmds []tea.Cmd
+		for _, t := range texts {
+			cmds = append(cmds, m.queue(rows[m.msel.pickSel], t))
+		}
 		m.msel.exit()
 		m.focusTo(focusInput)
 		m.flash = "Forwarded"
-		return m, cmd, true
+		if len(texts) > 1 {
+			m.flash = fmt.Sprintf("Forwarded %d messages", len(texts))
+		}
+		return m, tea.Sequence(cmds...), true
 	}
 	return m, nil, true
 }
@@ -406,7 +426,7 @@ func (m tuiModel) selEnd(msgs []storedMsg, iw, n, areaH int) int {
 func selHelpRows() [][2]string {
 	return [][2]string{
 		{"↑ (empty input)", "or Ctrl+↑: select a message; ↑ / ↓ move, Enter opens its actions, Esc back"},
-		{"Space", "multi-select: toggle the message · c copy all · d delete for me · Esc exit"},
+		{"Space", "multi-select: toggle the message · f forward · c copy all · d delete for me · Esc exit"},
 	}
 }
 
@@ -414,6 +434,13 @@ func selHelpRows() [][2]string {
 func (m tuiModel) selFoot(foot string) string {
 	if m.msel.confirm {
 		return " " + warn.Render(fmt.Sprintf("Delete %d message(s) for me? Only on this computer. y confirms, any other key cancels", len(m.msel.delIDs)))
+	}
+	switch { // what the keys do right now, so nobody has to guess
+	case !m.selOn() || m.msel.menu || m.msel.forward:
+	case m.msel.multi:
+		return " " + dim.Render(fmt.Sprintf("%d selected · Space pick · f forward · c copy · d delete · Esc exit", len(m.pickedMsgs())))
+	default:
+		return " " + dim.Render("↑ ↓ move · Enter actions (Reply, Forward, Copy…) · Esc back")
 	}
 	return foot
 }
