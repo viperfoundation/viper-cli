@@ -6,23 +6,49 @@ package main
 
 import "strings"
 
-// vcapMarker = "{vcap:v3}" with every ASCII byte b as U+E0000+b (UTF-8 f3a081bb ... f3a081bd).
-var vcapMarker = func() string {
+// tagEncode writes ASCII as Unicode tag characters (each byte b as U+E0000+b), the app's MessageEnvelope.tags().
+func tagEncode(ascii string) string {
 	var b strings.Builder
-	for _, r := range "{vcap:v3}" {
+	for _, r := range ascii {
 		b.WriteRune(0xE0000 + r)
 	}
 	return b.String()
-}()
+}
 
-func addVcap(text string) string { return text + vcapMarker }
+const vcapOpen = "{vcap:"
 
-// stripVcap removes the exact marker sequence wherever it is; found = it was there.
-func stripVcap(text string) (string, bool) {
-	if !strings.Contains(text, vcapMarker) {
-		return text, false
+// vcapMarkerFor is the marker a sender with Ed25519 key senderHex puts at the end of a text: "{vcap:v3:" + the first
+// 16 lowercase hex chars of the sender's key + "}", as tag characters. The key prefix binds the claim to its author, so
+// a relay that reflects my own text back as "from P" cannot make me pin P.
+func vcapMarkerFor(senderHex string) string {
+	return tagEncode("{vcap:v3:" + strings.ToLower(senderHex)[:16] + "}")
+}
+
+func addVcap(text, senderHex string) string { return text + vcapMarkerFor(senderHex) }
+
+// stripVcap removes every tag-encoded {vcap:...} sequence ("{vcap:" to the next "}", old form and new) and returns
+// the claims: the text between "{vcap:" and "}" decoded to ASCII, e.g. "v3:0123456789abcdef" or "v3".
+func stripVcap(text string) (clean string, claims []string) {
+	open, end := tagEncode(vcapOpen), tagEncode("}")
+	for {
+		i := strings.Index(text, open)
+		if i < 0 {
+			return text, claims
+		}
+		rest := text[i+len(open):]
+		j := strings.Index(rest, end)
+		if j < 0 {
+			return text, claims // unterminated: not a marker
+		}
+		var c strings.Builder
+		for _, r := range rest[:j] {
+			if r >= 0xE0020 && r <= 0xE007E {
+				c.WriteRune(r - 0xE0000)
+			}
+		}
+		claims = append(claims, c.String())
+		text = text[:i] + rest[j+len(end):]
 	}
-	return strings.ReplaceAll(text, vcapMarker, ""), true
 }
 
 // isControlText: texts that keep today's format and never carry the marker (read receipts, the app's edit, reaction
@@ -83,10 +109,17 @@ func (c *ClientRelay) v3PeersSnapshot() map[string]bool {
 	return out
 }
 
-// openPlain turns a decrypted record into display text: strips the marker and pins the sender (not ourselves).
+// openPlain turns a decrypted record into display text: strips the marker, and pins the sender when the record opened
+// as v3 or the marker names the sender's own key prefix (never ourselves).
 func (c *ClientRelay) openPlain(peer string, plaintext []byte, v3 bool) string {
-	text, marked := stripVcap(string(plaintext))
-	if (marked || v3) && peer != publicKeyToHex(c.publicKey) {
+	text, claims := stripVcap(string(plaintext))
+	pin := v3
+	for _, cl := range claims {
+		if len(peer) >= 16 && cl == "v3:"+strings.ToLower(peer)[:16] {
+			pin = true
+		}
+	}
+	if pin && peer != publicKeyToHex(c.publicKey) {
 		c.pinV3(peer)
 	}
 	return text

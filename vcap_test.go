@@ -18,7 +18,8 @@ import (
 )
 
 // The vector shared with the app: UTF-8 of the tag-character string for "{vcap:v3}".
-const vcapVector = "f3a081bbf3a081b6f3a081a3f3a081a1f3a081b0f3a080baf3a081b6f3a080b3f3a081bd"
+// Shared vector: tag characters of "{vcap:v3:0123456789abcdef}".
+var vcapVector = hex.EncodeToString([]byte(tagEncode("{vcap:v3:0123456789abcdef}")))
 
 func useEnc(t *testing.T, mode string) {
 	t.Helper()
@@ -54,21 +55,27 @@ func splitENC(t *testing.T, content string) (string, []byte, []byte) {
 func mustX(t *testing.T, p party) [32]byte { t.Helper(); return p.xPub }
 
 func TestVcapMarkerBytes(t *testing.T) {
-	if hex.EncodeToString([]byte(vcapMarker)) != vcapVector {
-		t.Fatalf("marker %x", []byte(vcapMarker))
+	const want = "f3a081bbf3a081b6f3a081a3f3a081a1f3a081b0f3a080baf3a081b6f3a080b3f3a080baf3a080b0f3a080b1f3a080b2f3a080b3f3a080b4f3a080b5f3a080b6f3a080b7f3a080b8f3a080b9f3a081a1f3a081a2f3a081a3f3a081a4f3a081a5f3a081a6f3a081bd"
+	if vcapVector != want {
+		t.Fatalf("vector %s", vcapVector)
 	}
 	t.Logf("vcap vector: %s", vcapVector)
-	if got := addVcap("hi"); got != "hi"+vcapMarker {
-		t.Fatal("append")
+	key := "0123456789abcdef" + strings.Repeat("0", 48)
+	if hex.EncodeToString([]byte(vcapMarkerFor(strings.ToUpper(key)))) != want {
+		t.Fatal("marker for key")
 	}
-	if s, ok := stripVcap("hi" + vcapMarker); s != "hi" || !ok {
-		t.Fatal(s, ok)
+	m := vcapMarkerFor(key)
+	if s, c := stripVcap("hi" + m); s != "hi" || len(c) != 1 || c[0] != "v3:0123456789abcdef" {
+		t.Fatal(s, c)
 	}
-	if s, ok := stripVcap("a" + vcapMarker + "b"); s != "ab" || !ok { // defensive: anywhere
-		t.Fatal(s, ok)
+	if s, c := stripVcap("a" + m + "b" + tagEncode("{vcap:v3}")); s != "ab" || len(c) != 2 || c[1] != "v3" { // anywhere, old form too
+		t.Fatal(s, c)
 	}
-	if s, ok := stripVcap("hi"); s != "hi" || ok {
-		t.Fatal(s, ok)
+	if s, c := stripVcap("hi" + tagEncode("{vcap:x")); s != "hi"+tagEncode("{vcap:x") || len(c) != 0 { // unterminated
+		t.Fatal(s, c)
+	}
+	if s, c := stripVcap("hi"); s != "hi" || len(c) != 0 {
+		t.Fatal(s, c)
 	}
 }
 
@@ -77,7 +84,7 @@ func TestVcapUnknownPeerGetsV1PlusMarker(t *testing.T) {
 	a, b := newParty(t), newParty(t)
 	m := sealed(t, a, b, "hello")
 	pt, v3 := plainOf(t, m, b, a)
-	if v3 || string(pt) != "hello"+vcapMarker {
+	if v3 || string(pt) != "hello"+vcapMarkerFor(a.hex()) {
 		t.Fatalf("v3=%v %q", v3, pt)
 	}
 }
@@ -121,7 +128,7 @@ func TestVcapNextSendIsV3WithoutMarker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if pt, v3 := plainOf(t, first, b, a); v3 || !bytes.HasSuffix(pt, []byte(vcapMarker)) {
+	if pt, v3 := plainOf(t, first, b, a); v3 || !bytes.HasSuffix(pt, []byte(vcapMarkerFor(a.hex()))) {
 		t.Fatal("first")
 	}
 	pt, v3 := plainOf(t, second, b, a)
@@ -138,6 +145,46 @@ func TestVcapReceiveV3Pins(t *testing.T) {
 	cb := b.client()
 	if got := cb.tryDecryptMessage(m.Content, a.hex()); got != "hey (decrypted)" || !cb.isV3Peer(a.hex()) {
 		t.Fatal(got)
+	}
+}
+
+// The relay reflects my own v1 + marker back as "from P": my prefix is not P's, so nothing is pinned. P's own text pins.
+func TestVcapReflectedMarkerDoesNotPin(t *testing.T) {
+	useEnc(t, "auto")
+	a, b := newParty(t), newParty(t)
+	m := sealed(t, a, b, "mine")
+	m.From, m.To = m.To, m.From // header only: a sees its own record as sent by b
+	ca := a.client()
+	if got := ca.tryDecryptMessage(m.Content, b.hex()); got != "mine (decrypted)" {
+		t.Fatal(got)
+	}
+	if ca.isV3Peer(b.hex()) {
+		t.Fatal("reflected marker pinned")
+	}
+	if got := ca.tryDecryptMessage(sealed(t, b, a, "real").Content, b.hex()); got != "real (decrypted)" || !ca.isV3Peer(b.hex()) {
+		t.Fatal("P's own marker did not pin", got)
+	}
+	// the old marker form (no key) and a marker naming a third key strip without pinning
+	c := a.client()
+	for _, mk := range []string{tagEncode("{vcap:v3}"), vcapMarkerFor(newParty(t).hex())} {
+		n, ct, _ := encryptMessageV1(b.xPriv, a.xPub, []byte("x"+mk))
+		wire := "ENC|" + base64.StdEncoding.EncodeToString(n) + "|" + base64.StdEncoding.EncodeToString(ct)
+		if got := c.tryDecryptMessage(wire, b.hex()); got != "x (decrypted)" || c.isV3Peer(b.hex()) {
+			t.Fatalf("%q pinned=%v", got, c.isV3Peer(b.hex()))
+		}
+	}
+}
+
+// A v3 record binds sender and recipient (deriveMessageKeyV3 info): my own v3 reflected back does not open, so no pin.
+func TestVcapReflectedV3DoesNotOpenOrPin(t *testing.T) {
+	useEnc(t, "v3")
+	a, b := newParty(t), newParty(t)
+	m := sealed(t, a, b, "mine v3")
+	useEnc(t, "auto")
+	m.From, m.To = m.To, m.From
+	ca := a.client()
+	if got := ca.tryDecryptMessage(m.Content, b.hex()); strings.HasSuffix(got, "(decrypted)") || ca.isV3Peer(b.hex()) {
+		t.Fatalf("opened or pinned: %q", got)
 	}
 }
 
@@ -232,7 +279,7 @@ func TestVcapOldAppOpensV1WithMarker(t *testing.T) {
 	m := sealed(t, a, b, "old build")
 	_, n, ct := splitENC(t, m.Content)
 	pt, err := appref.Open(b.xPriv, a.xPub, n, ct)
-	if err != nil || string(pt) != "old build"+vcapMarker {
+	if err != nil || string(pt) != "old build"+vcapMarkerFor(a.hex()) {
 		t.Fatal(err, string(pt))
 	}
 }

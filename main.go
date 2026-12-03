@@ -1151,7 +1151,7 @@ func (c *ClientRelay) sealedMessage(targetPubKey, message string) (ChatMessage, 
 		nonce, ciphertext, err = encryptMessageV3(c.x25519PrivateKey, targetX25519PubKey, []byte(message))
 	default: // auto, peer unknown: v1, and ordinary text announces that we read v3 (vcap.go)
 		if !isControlText(message) {
-			message = addVcap(message)
+			message = addVcap(message, publicKeyToHex(c.publicKey))
 		}
 		nonce, ciphertext, err = encryptMessageV1(c.x25519PrivateKey, targetX25519PubKey, []byte(message))
 	}
