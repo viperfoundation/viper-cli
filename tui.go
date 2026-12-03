@@ -42,9 +42,7 @@ type overlayKind int
 const (
 	ovNone overlayKind = iota
 	ovNewChat
-	ovProfile
 	ovHelp
-	ovWallet
 	ovReact  // reactions picker (tui_react.go)
 	ovModels // AI Chat model picker (tui_ai_picker.go)
 )
@@ -613,11 +611,9 @@ func (m tuiModel) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.openNaming()
 		return m, nil
 	case "ctrl+p":
-		cmd := m.openProfile()
-		return m, cmd
+		return m, m.gotoTab(tabProfile)
 	case "ctrl+w":
-		cmd := m.openWallet()
-		return m, cmd
+		return m, m.gotoTab(tabWallet)
 	case "ctrl+r": // react to the last message from them (tui_react.go)
 		return m.reactLast()
 	}
@@ -625,15 +621,11 @@ func (m tuiModel) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return nm, cmd
 	}
 	switch m.ov {
-	case ovWallet:
-		return m.walletKey(k)
 	case ovHelp:
 		if k.String() == "esc" || k.String() == "?" || k.String() == "q" {
 			m.ov = ovNone
 		}
 		return m, nil
-	case ovProfile:
-		return m.profileKey(k)
 	case ovNewChat:
 		return m.newChatKey(k)
 	case ovReact:
@@ -642,8 +634,13 @@ func (m tuiModel) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.modelsKey(k)
 	}
 
-	if m.tab == tabContacts {
+	switch m.tab {
+	case tabContacts:
 		return m.contactsKey(k)
+	case tabWallet:
+		return m.walletKey(k)
+	case tabProfile:
+		return m.profileKey(k)
 	}
 	if nm, cmd, ok := m.selKey(k); ok { // message selection (tui_select.go)
 		return nm, cmd
@@ -655,7 +652,7 @@ func (m tuiModel) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	switch k.String() {
 	case "up", "down":
-		if m.tab == tabChats { // the AI Chat tab shows one chat
+		if m.tab == tabChats { // the other tabs show one thing
 			m.selectRow(m.sel + map[string]int{"up": -1, "down": 1}[k.String()])
 		}
 		return m, nil
@@ -904,18 +901,18 @@ func (m tuiModel) View() string {
 		body = m.contactsView(w, bodyH)
 	case tabAI:
 		body = m.aiView(w, bodyH)
+	case tabWallet:
+		body = m.walletView(w, bodyH)
+	case tabProfile:
+		body = m.profileView(w, bodyH)
 	default:
 		body = lipgloss.JoinHorizontal(lipgloss.Top, m.listView(lw, bodyH), m.chatView(rw, bodyH))
 	}
 	switch m.ov {
 	case ovNewChat:
 		body = place(body, m.newChatView(), w)
-	case ovProfile:
-		body = place(body, m.profileView(), w)
 	case ovHelp:
 		body = place(body, helpView(), w)
-	case ovWallet:
-		body = place(body, m.walletView(), w)
 	case ovReact:
 		body = place(body, m.reactView(), w)
 	case ovModels:
@@ -1107,7 +1104,7 @@ func (m tuiModel) newChatView() string {
 		dim.Render("Enter next / start chat · Tab switch field · Esc cancel"))
 }
 
-func (m tuiModel) profileView() string {
+func (m tuiModel) profileView(w, h int) string {
 	flash := ""
 	if m.flash != "" {
 		flash = green.Render(m.flash)
@@ -1132,7 +1129,8 @@ func (m tuiModel) profileView() string {
 			userLine += "\n" + red.Render(m.nameErr)
 		}
 	}
-	return card("Your public key",
+	return fullTab(w, h, "Profile",
+		dim.Render("Your public key"),
 		bold.Render(m.me),
 		"",
 		userLine,

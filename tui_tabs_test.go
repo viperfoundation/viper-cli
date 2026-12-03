@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/xssnick/tonutils-go/tl"
 )
@@ -41,10 +42,48 @@ func TestTabsSwitchAndRender(t *testing.T) {
 		}
 		t.Logf("tab %s:\n%s", tabNames[c.want], m.View())
 	}
-	// Wallet tab: no wallet in this model, so it stays put with a message.
+	// Wallet tab with no wallet: a full-screen reason, Esc goes back to Chats.
 	m, _ = press(m, rn('4'))
-	if m.activeTab() != tabContacts || m.flash == "" {
-		t.Fatalf("no wallet: tab %d flash %q", m.activeTab(), m.flash)
+	if m.activeTab() != tabWallet || !strings.Contains(m.View(), "wallet is not available") {
+		t.Fatalf("no wallet: tab %d\n%s", m.activeTab(), m.View())
+	}
+	m, _ = press(m, tea.KeyMsg{Type: tea.KeyEsc})
+	if m.activeTab() != tabChats {
+		t.Fatal("Esc on the Wallet tab goes back to Chats")
+	}
+}
+
+// Wallet and Profile fill the body like Chats, at every size the terminal test uses, with a wallet and without.
+func TestWalletProfileTabsFitTerminal(t *testing.T) {
+	m, _, _, _, _ := walletTUI(t)
+	for _, size := range [][2]int{{60, 16}, {80, 24}, {120, 36}} {
+		m.w, m.h = size[0], size[1]
+		for _, k := range []tea.KeyMsg{{Type: tea.KeyCtrlW}, {Type: tea.KeyCtrlP}} {
+			m, _ = press(m, k)
+			lines := strings.Split(m.View(), "\n")
+			if len(lines) != m.h {
+				t.Fatalf("%dx%d tab %d: %d lines", size[0], size[1], m.activeTab(), len(lines))
+			}
+			for _, l := range lines {
+				if lipgloss.Width(l) > m.w {
+					t.Fatalf("%dx%d tab %d: line %d wide: %q", size[0], size[1], m.activeTab(), lipgloss.Width(l), l)
+				}
+			}
+		}
+	}
+	m.w, m.h = 120, 36
+	m, _ = press(m, tea.KeyMsg{Type: tea.KeyCtrlW})
+	if v := m.View(); !strings.Contains(v, "Balance") || !strings.Contains(v, "Address") || !strings.Contains(v, "5 Profile") {
+		t.Fatalf("wallet tab:\n%s", v)
+	}
+	t.Logf("wallet tab:\n%s", m.View())
+	m, _ = press(m, tea.KeyMsg{Type: tea.KeyCtrlP})
+	if m.activeTab() != tabProfile {
+		t.Fatal("Ctrl+P switches to Profile")
+	}
+	m, _ = press(m, tea.KeyMsg{Type: tea.KeyEsc})
+	if m.activeTab() != tabChats {
+		t.Fatal("Esc on Profile goes back to Chats")
 	}
 }
 

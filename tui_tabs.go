@@ -36,21 +36,11 @@ type setNameMsg struct {
 }
 
 func (m tuiModel) activeTab() tabID {
-	switch m.ov {
-	case ovWallet:
-		return tabWallet
-	case ovProfile:
-		return tabProfile
-	}
 	return m.tab
 }
 
 // gotoTab leaves any window and opens tab t.
 func (m *tuiModel) gotoTab(t tabID) tea.Cmd {
-	if t == tabWallet && m.wallet == nil {
-		m.flash = "wallet is not available"
-		return nil
-	}
 	m.ov, m.nameEdit = ovNone, false
 	switch t {
 	case tabContacts, tabChats:
@@ -61,6 +51,7 @@ func (m *tuiModel) gotoTab(t tabID) tea.Cmd {
 		m.selectRow(indexOf(m.rows(), aiPeer))
 		m.focusTo(focusInput)
 	case tabWallet:
+		m.focusTo(focusList)
 		return m.openWallet()
 	case tabProfile:
 		return m.openProfile()
@@ -70,7 +61,8 @@ func (m *tuiModel) gotoTab(t tabID) tea.Cmd {
 
 // openProfile shows the Profile window and asks the relay for my current username.
 func (m *tuiModel) openProfile() tea.Cmd {
-	m.ov, m.nameEdit = ovProfile, false
+	m.tab, m.ov, m.nameEdit = tabProfile, ovNone, false
+	m.focusTo(focusList)
 	if m.myName == nil {
 		return nil
 	}
@@ -101,15 +93,16 @@ func (m tuiModel) tabKey(k tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
 
 // noTyping: no text field has the cursor, so a digit is a tab key.
 func (m tuiModel) noTyping() bool {
-	switch m.ov {
-	case ovNone:
-		return m.focus == focusList && m.rmPeer == ""
-	case ovProfile:
+	if m.ov != ovNone || m.rmPeer != "" {
+		return false
+	}
+	switch m.tab {
+	case tabProfile:
 		return !m.nameEdit
-	case ovWallet:
+	case tabWallet:
 		return m.wal.state == wsMain
 	}
-	return false
+	return m.focus == focusList
 }
 
 // profileKey: the Profile window. u edits my username.
@@ -141,7 +134,7 @@ func (m tuiModel) profileKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	switch k.String() {
 	case "esc", "q":
-		m.ov = ovNone
+		m.tab = tabChats
 	case "u":
 		m.nameEdit, m.nameErr = true, ""
 		m.nameIn.SetValue(m.username)
@@ -261,8 +254,17 @@ func (m tuiModel) contactsView(w, h int) string {
 		ls = append(ls, "")
 	}
 	ls = append(ls[:min(len(ls), h-3)], dim.Render(" ↑↓ select · Enter open the chat · Ctrl+N add a contact"))
-	box := strings.NewReplacer("┬", "╮", "┴", "╯").Replace(pane(w, h, true, false, strings.Join(ls, "\n"))) // pane's right tees are for the shared line
-	return box
+	return fullPane(w, h, strings.Join(ls, "\n"))
+}
+
+// fullPane is one pane over the whole body (pane's right tees are for the list/chat shared line).
+func fullPane(w, h int, content string) string {
+	return strings.NewReplacer("┬", "╮", "┴", "╯").Replace(pane(w, h, true, false, content))
+}
+
+// fullTab is a full-screen tab body: a title, then the lines.
+func fullTab(w, h int, title string, lines ...string) string {
+	return fullPane(w, h, " "+lipgloss.NewStyle().Foreground(accent).Bold(true).Render(title)+"\n\n "+strings.Join(lines, "\n "))
 }
 
 // aiView: the AI Chat row alone, full width (the chat pane with its own left edge).

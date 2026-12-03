@@ -111,7 +111,7 @@ func TestTUIPaletteFilters(t *testing.T) {
 func TestTUIWalletWindowNeedsConfirm(t *testing.T) {
 	m, peer, ch, _, _ := walletTUI(t)
 	m, cmd := press(m, kCtrlW)
-	if m.ov != ovWallet {
+	if m.tab != tabWallet {
 		t.Fatal("Ctrl+W opens the wallet")
 	}
 	m = exec(m, cmd)
@@ -180,7 +180,7 @@ func TestTUIWalletSendInChatNeverReachesRelay(t *testing.T) {
 	m = typeText(m, "/wallet send 0.1")
 	m, cmd := press(m, kEnter)
 	m = exec(m, cmd)
-	if m.ov != ovWallet || m.wal.state != wsConfirm || !strings.Contains(m.wal.prompt, "Anna · V3R2 · "+usedAddr(t, m, peer)) || !strings.Contains(m.wal.prompt, "0.1 TON") {
+	if m.tab != tabWallet || m.wal.state != wsConfirm || !strings.Contains(m.wal.prompt, "Anna · V3R2 · "+usedAddr(t, m, peer)) || !strings.Contains(m.wal.prompt, "0.1 TON") {
 		t.Fatalf("must ask to confirm a send to the chat peer: %+v", m.wal)
 	}
 	if len(m.st.Messages) != before || *sent != 0 || len(relay.queries) != 0 || len(ch.sends) != 0 {
@@ -195,7 +195,7 @@ func TestTUIWalletSendInChatNeverReachesRelay(t *testing.T) {
 		t.Fatal("after y: one transfer, still no relay query and no chat line")
 	}
 	// a registry command that does hit the relay path (here /online) goes through m.run, not the chat
-	m.ov = ovNone
+	m.tab = tabChats
 	m = typeText(m, "/nosuch")
 	m, _ = press(m, kEnter)
 	if !strings.Contains(m.flash, "unknown command") || len(m.st.Messages) != before {
@@ -240,7 +240,7 @@ func TestTUIWalletShowsTheirAddress(t *testing.T) {
 	if copied != want {
 		t.Fatalf("t copied %q", copied)
 	}
-	m.ov = ovNone
+	m.tab = tabChats
 	m.selectRow(0)
 	m, _ = press(m, kCtrlW)
 	if m.theirAddr() != "" || strings.Contains(ansi.Strip(m.View()), "Their wallet") {
@@ -409,7 +409,7 @@ func TestTUIProfileShowsWalletAddress(t *testing.T) {
 		t.Fatal("profile lacks the wallet address")
 	}
 	m, _ = press(m, runeKey('w'))
-	if m.ov != ovWallet {
+	if m.tab != tabWallet {
 		t.Fatal("w in the profile opens the wallet")
 	}
 	h := ansi.Strip(helpView())
@@ -447,7 +447,7 @@ func TestTUIRenderWalletAndPalette(t *testing.T) {
 	m, cmd := press(m, kCtrlW)
 	m = exec(m, cmd)
 	t.Log("\n" + ansi.Strip(m.View()))
-	m.ov = ovNone
+	m.tab = tabChats
 	m = typeText(m, "/")
 	t.Log("\n" + ansi.Strip(m.View()))
 }

@@ -67,11 +67,10 @@ func newWalletWin() walletWin {
 
 // openWallet shows the window and starts a balance refresh.
 func (m *tuiModel) openWallet() tea.Cmd {
+	m.tab, m.ov = tabWallet, ovNone
 	if m.wallet == nil {
-		m.flash = "wallet is not available"
 		return nil
 	}
-	m.ov = ovWallet
 	m.wal.state, m.wal.do, m.wal.msg, m.wal.msgErr = wsMain, nil, "", false
 	return m.refreshWallet()
 }
@@ -159,6 +158,12 @@ func (m *tuiModel) transferCmd(what string, to *address.Address, amt tlb.Coins, 
 
 func (m tuiModel) walletKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	w := &m.wal
+	if m.wallet == nil { // only the way out
+		if k.String() == "esc" || k.String() == "q" {
+			m.tab = tabChats
+		}
+		return m, nil
+	}
 	switch w.state {
 	case wsConfirm:
 		if k.String() == "y" { // only a plain y moves money
@@ -200,7 +205,7 @@ func (m tuiModel) walletKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	switch k.String() {
 	case "esc", "q":
-		m.ov = ovNone
+		m.tab = tabChats
 	case "c", "enter":
 		if err := m.copy(m.walletAddr()); err != nil {
 			m.flash = "copy failed; select the address with the mouse"
@@ -242,7 +247,10 @@ func (m *tuiModel) walletField(f int) {
 	}
 }
 
-func (m tuiModel) walletView() string {
+func (m tuiModel) walletView(tw, th int) string {
+	if m.wallet == nil {
+		return fullTab(tw, th, "Wallet", "The wallet is not available in this session.", "", dim.Render("Esc back to Chats"))
+	}
 	w := m.wal
 	row := func(k, v string) string { return lipgloss.NewStyle().Foreground(accent).Width(14).Render(k) + v }
 	status := map[string]string{"yes": green.Render("active"), "no": warn.Render("not active (press a to activate)"),
@@ -260,10 +268,10 @@ func (m tuiModel) walletView() string {
 		row("Status", status),
 		"",
 	}
-	hint := "a activate · s send · r refresh · c copy address · Esc close"
+	hint := "a activate · s send · r refresh · c copy address · Esc back"
 	if t := m.theirAddr(); t != "" {
 		lines = append(lines[:2], append([]string{row("Their wallet", bold.Render(t)+dim.Render("  ("+m.name(m.current())+"'s wallet)"))}, lines[2:]...)...)
-		hint = "a activate · s send to them · t copy their address · r refresh · c copy mine · Esc close"
+		hint = "a activate · s send to them · t copy their address · r refresh · c copy mine · Esc back"
 	}
 	field := func(i int, label string, in textinput.Model) string {
 		in.Width = 62
@@ -293,7 +301,7 @@ func (m tuiModel) walletView() string {
 	if m.flash != "" {
 		lines = append(lines, green.Render(m.flash))
 	}
-	return card("Wallet", append(lines, "", dim.Render(hint))...)
+	return fullTab(tw, th, "Wallet", append(lines, "", dim.Render(hint))...)
 }
 
 // ---- "/" command palette ----
@@ -408,11 +416,11 @@ func (m tuiModel) command(line string) (tea.Model, tea.Cmd) {
 			}
 			if peer == m.me {
 				m.walletErr(fmt.Errorf("open a chat with a person first, or: /wallet send %s to <public_key | address>", args.amount.String()))
-			} else if m.ov == ovWallet {
+			} else if m.wallet != nil {
 				m.askSend(peer, args.amount)
 			}
 		case "activate":
-			if m.ov == ovWallet {
+			if m.wallet != nil {
 				m.askActivate()
 			}
 		}
