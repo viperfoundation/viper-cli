@@ -17,11 +17,11 @@ import (
 	"os"
 	osexec "os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 )
 
 type aiModelSpec struct {
@@ -123,6 +123,9 @@ func fmtBytes(n int64) string {
 
 // hostRAMGB is this Mac's memory in GB, rounded up (0 when unknown).
 func hostRAMGB() int {
+	if runtime.GOOS != "darwin" {
+		return hostRAMOther()
+	}
 	out, err := osexec.Command("sysctl", "-n", "hw.memsize").Output()
 	b, perr := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64)
 	if err != nil || perr != nil {
@@ -140,6 +143,11 @@ type hfFile struct {
 // Locations are variables so tests use temp dirs.
 var (
 	aiModelsDir = func() string {
+		if runtime.GOOS != "darwin" { // Linux: ~/.config/viper-cli, Windows: %AppData%\viper-cli
+			if c, err := os.UserConfigDir(); err == nil {
+				return filepath.Join(c, "viper-cli", "AIModels")
+			}
+		}
 		h, _ := os.UserHomeDir()
 		return filepath.Join(h, "Library", "Application Support", "viper-cli", "AIModels")
 	}
@@ -175,14 +183,6 @@ type aiModels struct {
 
 func newAIModels() *aiModels {
 	return &aiModels{base: "https://huggingface.co", hc: &http.Client{}, trees: map[string][]hfFile{}, freeSpace: diskFree}
-}
-
-func diskFree(dir string) (int64, error) {
-	var st syscall.Statfs_t
-	if err := syscall.Statfs(dir, &st); err != nil {
-		return 0, err
-	}
-	return int64(st.Bavail) * int64(st.Bsize), nil
 }
 
 func (am *aiModels) ram() int {
@@ -231,7 +231,13 @@ func (am *aiModels) state(s aiModelSpec) (int, int64) {
 		}
 		return notDownloaded, 0
 	}
-	if _, err := os.Stat(filepath.Join(am.hfSnapshot(s), "config.json")); err == nil {
+	if ggufFile(s) != "" {
+		if b, err := os.ReadFile(filepath.Join(am.dir(s), verifiedMark)); err == nil && strings.TrimSpace(string(b)) == s.Rev {
+			if _, err := os.Stat(am.ggufPath(s)); err == nil {
+				return downloaded, 0
+			}
+		}
+	} else if _, err := os.Stat(filepath.Join(am.hfSnapshot(s), "config.json")); err == nil {
 		return downloaded, 0
 	}
 	if b, err := os.ReadFile(filepath.Join(am.dir(s), verifiedMark)); err == nil && strings.TrimSpace(string(b)) == s.Rev {
@@ -257,6 +263,9 @@ func (am *aiModels) target(choice string) string {
 	s := am.resolve(choice)
 	if isPack(s) {
 		return packPrefix + am.packDirFor(s)
+	}
+	if ggufFile(s) != "" { // llama.cpp opens the file itself; a missing file is its error message
+		return am.ggufPath(s)
 	}
 	if b, err := os.ReadFile(filepath.Join(am.dir(s), verifiedMark)); err == nil && strings.TrimSpace(string(b)) == s.Rev {
 		return am.dir(s)
@@ -302,6 +311,9 @@ func (am *aiModels) files(s aiModelSpec) ([]hfFile, error) {
 	}
 	for _, r := range raw {
 		if r.Type != "file" || r.Path == ".gitattributes" || r.Path == "README.md" {
+			continue
+		}
+		if g := ggufFile(s); g != "" && r.Path != g { // one GGUF of a repo that holds many quantisations
 			continue
 		}
 		if !filepath.IsLocal(r.Path) { // trust boundary: a path from the network stays inside the model dir
