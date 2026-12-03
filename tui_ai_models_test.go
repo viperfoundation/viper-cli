@@ -250,3 +250,19 @@ func TestProgressLineWhileDownloading(t *testing.T) {
 		t.Fatal("progress stays after cancel")
 	}
 }
+
+func TestQwenPackLightRunsFromLangchainGPT(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("VIPER_PACK_DIR", dir)
+	s, ok := specByID("qwen-pack-light")
+	if !ok || !isPack(s) {
+		t.Fatal("Qwen Pack Light missing from the catalogue")
+	}
+	am := &aiModels{}
+	if st, _ := am.state(s); st != notDownloaded {
+		t.Fatal("pack without langchain-gpt must not count as downloaded")
+	}
+	if got := am.target("qwen-pack-light"); got != packPrefix+dir {
+		t.Fatalf("target %q", got)
+	}
+}

@@ -111,7 +111,7 @@ func (l *localModel) ensure() (string, error) {
 		return l.url, nil
 	}
 	model := l.get()
-	isPath := strings.HasPrefix(model, "/")
+	isPath := strings.HasPrefix(model, "/") || strings.HasPrefix(model, packPrefix)
 	want := model // a local dir is only ever served by our own server: never reuse, and any model list means ready
 	if isPath {
 		want = ""
@@ -120,15 +120,21 @@ func (l *localModel) ensure() (string, error) {
 		l.url = u
 		return u, nil
 	}
-	bin, err := mlxServerPath()
-	if err != nil {
-		return "", err
-	}
 	port, err := freePort()
 	if err != nil {
 		return "", err
 	}
-	cmd := osexec.Command(bin, "--model", model, "--host", "127.0.0.1", "--port", fmt.Sprint(port))
+	var cmd *osexec.Cmd
+	if dir, ok := strings.CutPrefix(model, packPrefix); ok { // Qwen Pack Light: langchain-gpt's serve06.py
+		cmd = osexec.Command(filepath.Join(dir, ".venv", "bin", "python"), "serve06.py", "--port", fmt.Sprint(port))
+		cmd.Dir, want = dir, packModel
+	} else {
+		bin, err := mlxServerPath()
+		if err != nil {
+			return "", err
+		}
+		cmd = osexec.Command(bin, "--model", model, "--host", "127.0.0.1", "--port", fmt.Sprint(port))
+	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // stop() ends its whole group
 	if f, err := os.OpenFile("viper-ai-server.log", os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
 		cmd.Stdout, cmd.Stderr = f, f

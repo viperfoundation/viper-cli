@@ -35,6 +35,7 @@ var aiCatalogue = []aiModelSpec{
 	{"qwen3-0.6b", "Qwen3 0.6B", "mlx-community/Qwen3-0.6B-4bit", "73e3e38d981303bc594367cd910ea6eb48349da8", 4, "Apache-2.0"},
 	{"qwen3.5-0.8b", "Qwen3.5 0.8B", "mlx-community/Qwen3.5-0.8B-4bit", "da28692b5f139cb0ec58a356b437486b7dac7462", 4, "Apache-2.0"},
 	{"qwen3-1.7b", "Qwen3 1.7B", "mlx-community/Qwen3-1.7B-4bit", "3b1b1768f8f8cf8351c712464f906e86c2b8269e", 4, "Apache-2.0"},
+	{"qwen-pack-light", "Qwen Pack Light", packRepo, "", 4, "Apache-2.0"},
 	{"smollm3-3b", "SmolLM3 3B", "mlx-community/SmolLM3-3B-4bit", "d3a7e0594d6642dbcfb7d149bed8b0bdf49f95ce", 6, "Apache-2.0"},
 	{"qwen3.5-2b", "Qwen3.5 2B", "mlx-community/Qwen3.5-2B-4bit", "674aaa7240b91e8012fcad5d791b7dfe5ba90207", 6, "Apache-2.0"},
 	{"granite-4.0-micro", "Granite 4.0 Micro", "mlx-community/granite-4.0-h-micro-4bit", "0a29e17503da7de371af61a0a532853810637627", 6, "Apache-2.0"},
@@ -45,6 +46,37 @@ var aiCatalogue = []aiModelSpec{
 }
 
 const aiAuto = "auto"
+
+// Qwen Pack Light, as the app's: two Qwen 0.6B (Qwen3-Reranker picks one page of Viper's guides, Qwen3-0.6B retells
+// it, an honest refusal below the threshold). Here it is langchain-gpt's app06 chain behind its serve06.py.
+const (
+	packRepo   = "pack"
+	packPrefix = "pack:"
+	packModel  = "Qwen-Pack-Light" // the id serve06.py lists
+)
+
+func isPack(s aiModelSpec) bool { return s.Repo == packRepo }
+
+// packDir is the langchain-gpt checkout (VIPER_PACK_DIR, else ~/Desktop/langchain-gpt).
+func packDir() string {
+	if d := os.Getenv("VIPER_PACK_DIR"); d != "" {
+		return d
+	}
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, "Desktop", "langchain-gpt")
+}
+
+// packReady: serve06.py, its venv, and both models in the Hugging Face cache.
+func packReady() bool {
+	d := packDir()
+	for _, p := range []string{filepath.Join(d, "serve06.py"), filepath.Join(d, ".venv", "bin", "python"),
+		filepath.Join(hfCacheDir(), "models--Qwen--Qwen3-0.6B"), filepath.Join(hfCacheDir(), "models--Qwen--Qwen3-Reranker-0.6B")} {
+		if _, err := os.Stat(p); err != nil {
+			return false
+		}
+	}
+	return true
+}
 
 func specByID(id string) (aiModelSpec, bool) {
 	for _, s := range aiCatalogue {
@@ -181,6 +213,12 @@ const (
 
 // state: .verified with the pinned revision or a Hugging Face cache snapshot = downloaded; leftovers = partly (bytes on disk).
 func (am *aiModels) state(s aiModelSpec) (int, int64) {
+	if isPack(s) {
+		if packReady() {
+			return downloaded, 0
+		}
+		return notDownloaded, 0
+	}
 	if _, err := os.Stat(filepath.Join(am.hfSnapshot(s), "config.json")); err == nil {
 		return downloaded, 0
 	}
@@ -205,6 +243,9 @@ func (am *aiModels) state(s aiModelSpec) (int, int64) {
 // target is what mlx_lm loads for a choice: our verified dir, else the repo id (the HF cache, or mlx_lm's own download).
 func (am *aiModels) target(choice string) string {
 	s := am.resolve(choice)
+	if isPack(s) {
+		return packPrefix + packDir()
+	}
 	if b, err := os.ReadFile(filepath.Join(am.dir(s), verifiedMark)); err == nil && strings.TrimSpace(string(b)) == s.Rev {
 		return am.dir(s)
 	}

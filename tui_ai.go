@@ -87,6 +87,6 @@ func (m tuiModel) aiReply(msg aiReplyMsg) (tea.Model, tea.Cmd) {
 		m.flash = "AI Chat: " + msg.err.Error()
 		return m, nil
 	}
-	m.addAI(msg.text, false)
+	m.addAI(stripSourceLine(msg.text), false)
 	return m, nil
 }

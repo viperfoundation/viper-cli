@@ -86,3 +86,9 @@ func TestListPreviewHasNoEnvelopeCharacters(t *testing.T) {
 		t.Fatalf("list preview must show the forward without marker characters:\n%s", v)
 	}
 }
+
+func TestAISourceLineHidden(t *testing.T) {
+	if got := stripSourceLine("Turn on Allow P2P.\nИсточник: settings:2"); got != "Turn on Allow P2P." {
+		t.Fatalf("%q", got)
+	}
+}

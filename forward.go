@@ -58,6 +58,11 @@ func oneLine(s string) string {
 	return strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(s, "\n", " "), envMarker, ""))
 }
 
+// sourceLine is langchain-gpt's last line «Источник: <page>» / "Source: …": the app never shows it (AIChatForward.swift:47-50).
+var sourceLine = regexp.MustCompile(`(?m)^[ \t*_]*(Источник|Source)[*_]*\s*:[ \t]*.*$`)
+
+func stripSourceLine(s string) string { return strings.TrimSpace(sourceLine.ReplaceAllString(s, "")) }
+
 var (
 	thinkBlock = regexp.MustCompile(`(?s)<think>.*?</think>`)
 	thinkOpen  = regexp.MustCompile(`(?s)<think>.*$`)

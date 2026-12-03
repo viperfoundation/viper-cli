@@ -296,10 +296,13 @@ func (m tuiModel) walletView() string {
 
 // tuiCmds are the in-chat commands, exactly these (Saved Messages: only /wallet). The chat supplies the key.
 func (m tuiModel) tuiCmds() []cmdSpec {
+	if m.current() == aiPeer { // AI Chat: local only, no wallet, P2P or contact
+		return []cmdSpec{{Name: "/model", Usage: "/model", Help: "choose the model (and download it from Hugging Face)"}}
+	}
 	cs := []cmdSpec{{Name: "/wallet", Usage: "/wallet", Help: "open the Wallet window (Ctrl+W); /wallet send <amount> pays this chat's person"}}
 	if m.current() != m.me {
 		cs = append(cs,
-			cmdSpec{Name: "/p2p", Usage: "/p2p", Help: "toggle P2P with this person (signalling only for now, no direct link)"},
+			cmdSpec{Name: "/p2p", Usage: "/p2p", Help: "toggle the direct P2P link with this person (green bubbles while it is up)"},
 			cmdSpec{Name: "/contact", Usage: "/contact [name]", Help: "toggle this person as a contact (removing asks y; messages stay)"})
 	}
 	return cs

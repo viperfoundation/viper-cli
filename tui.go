@@ -1103,7 +1103,7 @@ func helpView() string {
 		{"Ctrl+W", "wallet: balance, activate, send (asks y to confirm)"},
 		{"/", "in a chat: commands list; Tab/Enter completes"},
 		{"/wallet send 0.1", "pay this chat's person (never sent as a message)"},
-		{"/p2p", "toggle P2P with this chat's person (phase 1: signalling only, no direct link yet)"},
+		{"/p2p", "toggle the direct P2P link with this chat's person (green bubbles while it is up)"},
 		{"/contact [name]", "toggle this chat's person as a contact (removing asks y; messages stay)"},
 		{"?", "this help (from the list)"},
 		{"Ctrl+C", "quit"},
