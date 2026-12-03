@@ -53,8 +53,9 @@ type chatStore struct {
 	Messages []storedMsg    `json:"messages"`
 	Unread   map[string]int `json:"unread,omitempty"`
 	// V3Peers: peers known to read v3 (vcap.go); a pin is never removed.
-	V3Peers map[string]bool `json:"v3_peers,omitempty"`
-	AIModel string          `json:"ai_model,omitempty"` // AI Chat model: "auto" or a catalogue id (tui_ai_models.go)
+	V3Peers   map[string]bool `json:"v3_peers,omitempty"`
+	Announced map[string]bool `json:"announced,omitempty"` // peers that got our v3 announce (vcap.go)
+	AIModel   string          `json:"ai_model,omitempty"`  // AI Chat model: "auto" or a catalogue id (tui_ai_models.go)
 }
 
 // loadStore reads path; a missing file is an empty store. An unreadable file is moved aside, never deleted.

@@ -1,10 +1,14 @@
 package main
 
-// vcap: per-peer upgrade to v3 with no relay change. An ordinary v1 text ends with the marker {vcap:v3} written as
-// Unicode tag characters (the app's MessageEnvelope.tags() scheme), inside the encryption. A peer whose message shows
-// the marker, or opens as v3, is pinned as v3-capable: from then on we send it v3 with no marker. Pins never go back.
+// vcap-announce: per-peer upgrade to v3 with no relay change. A client that reads v3 sends ONE plain v1 chat text
+// (announceText) before its first ordinary text to a peer; a new client that receives it hides it and pins the sender.
+// Ordinary messages carry nothing extra. A peer pinned as v3-capable gets v3; pins never go back.
 
-import "strings"
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"strings"
+)
 
 // tagEncode writes ASCII as Unicode tag characters (each byte b as U+E0000+b), the app's MessageEnvelope.tags().
 func tagEncode(ascii string) string {
@@ -15,39 +19,40 @@ func tagEncode(ascii string) string {
 	return b.String()
 }
 
-const vcapOpen = "{vcap:"
+// announcePrefix + the first 16 lowercase hex chars of the SENDER's Ed25519 key is the announce text: one ordinary
+// v1 chat message, sent once per peer before the first ordinary text. Old clients show it as a text.
+const announcePrefix = "🔒 Viper: this chat can use stronger encryption (v3). Update Viper to turn it on. v3:"
 
-// vcapMarkerFor is the marker a sender with Ed25519 key senderHex puts at the end of a text: "{vcap:v3:" + the first
-// 16 lowercase hex chars of the sender's key + "}", as tag characters. The key prefix binds the claim to its author, so
-// a relay that reflects my own text back as "from P" cannot make me pin P.
-func vcapMarkerFor(senderHex string) string {
-	return tagEncode("{vcap:v3:" + strings.ToLower(senderHex)[:16] + "}")
+func announceText(senderHex string) string { return announcePrefix + strings.ToLower(senderHex)[:16] }
+
+// parseAnnounce: text is exactly the prefix + 16 lowercase hex chars.
+func parseAnnounce(text string) (hex16 string, ok bool) {
+	h, ok := strings.CutPrefix(text, announcePrefix)
+	if !ok || len(h) != 16 {
+		return "", false
+	}
+	for _, r := range h {
+		if !(r >= '0' && r <= '9' || r >= 'a' && r <= 'f') {
+			return "", false
+		}
+	}
+	return h, true
 }
 
-func addVcap(text, senderHex string) string { return text + vcapMarkerFor(senderHex) }
-
-// stripVcap removes every tag-encoded {vcap:...} sequence ("{vcap:" to the next "}", old form and new) and returns
-// the claims: the text between "{vcap:" and "}" decoded to ASCII, e.g. "v3:0123456789abcdef" or "v3".
-func stripVcap(text string) (clean string, claims []string) {
-	open, end := tagEncode(vcapOpen), tagEncode("}")
+// stripVcap drops every tag-encoded {vcap:...} sequence ("{vcap:" to the next "}"): markers an earlier test build put
+// in the text. Display and storage only; nothing pins from it.
+func stripVcap(text string) string {
+	open, end := tagEncode("{vcap:"), tagEncode("}")
 	for {
 		i := strings.Index(text, open)
 		if i < 0 {
-			return text, claims
+			return text
 		}
-		rest := text[i+len(open):]
-		j := strings.Index(rest, end)
+		j := strings.Index(text[i+len(open):], end)
 		if j < 0 {
-			return text, claims // unterminated: not a marker
+			return text
 		}
-		var c strings.Builder
-		for _, r := range rest[:j] {
-			if r >= 0xE0020 && r <= 0xE007E {
-				c.WriteRune(r - 0xE0000)
-			}
-		}
-		claims = append(claims, c.String())
-		text = text[:i] + rest[j+len(end):]
+		text = text[:i] + text[i+len(open)+j+len(end):]
 	}
 }
 
@@ -109,18 +114,86 @@ func (c *ClientRelay) v3PeersSnapshot() map[string]bool {
 	return out
 }
 
-// openPlain turns a decrypted record into display text: strips the marker, and pins the sender when the record opened
-// as v3 or the marker names the sender's own key prefix (never ourselves).
+// openPlain turns a decrypted record into display text. The sender is pinned when the record opened as v3, or when the
+// text is an announce naming the sender's own key prefix (a reflected announce carries mine and pins nothing).
 func (c *ClientRelay) openPlain(peer string, plaintext []byte, v3 bool) string {
-	text, claims := stripVcap(string(plaintext))
+	text := stripVcap(string(plaintext))
 	pin := v3
-	for _, cl := range claims {
-		if len(peer) >= 16 && cl == "v3:"+strings.ToLower(peer)[:16] {
-			pin = true
-		}
+	if h, ok := parseAnnounce(text); ok && len(peer) >= 16 && h == strings.ToLower(peer)[:16] {
+		pin = true
 	}
 	if pin && peer != publicKeyToHex(c.publicKey) {
 		c.pinV3(peer)
 	}
 	return text
+}
+
+func (c *ClientRelay) wasAnnounced(peer string) bool {
+	c.v3Mu.Lock()
+	defer c.v3Mu.Unlock()
+	return c.announced[strings.ToLower(peer)]
+}
+
+func (c *ClientRelay) markAnnounced(peer string) {
+	peer = strings.ToLower(peer)
+	c.v3Mu.Lock()
+	if c.announced == nil {
+		c.announced = map[string]bool{}
+	}
+	fresh := !c.announced[peer]
+	c.announced[peer] = true
+	c.v3Mu.Unlock()
+	if fresh && c.onAnnounced != nil {
+		c.onAnnounced(peer)
+	}
+}
+
+func (c *ClientRelay) loadAnnounced(m map[string]bool) {
+	c.v3Mu.Lock()
+	defer c.v3Mu.Unlock()
+	if c.announced == nil {
+		c.announced = map[string]bool{}
+	}
+	for k, v := range m {
+		if v {
+			c.announced[strings.ToLower(k)] = true
+		}
+	}
+}
+
+func (c *ClientRelay) announcedSnapshot() map[string]bool {
+	c.v3Mu.Lock()
+	defer c.v3Mu.Unlock()
+	out := make(map[string]bool, len(c.announced))
+	for k := range c.announced {
+		out[k] = true
+	}
+	return out
+}
+
+// announceFirst sends the announce before the first ordinary text to a peer that is neither pinned nor announced
+// (auto mode only, never to self). It is marked done only once the announce was accepted; on failure the real message
+// follows anyway, and the next send tries again.
+// shortcut: the CLI does not send push-silent envelopes ("2|s|" is not implemented here), so the announce is a normal push.
+func (c *ClientRelay) announceFirst(peer, text string) {
+	if forceV1.Load() || modernEncryption.Load() || isControlText(text) || peer == publicKeyToHex(c.publicKey) ||
+		c.isV3Peer(peer) || c.wasAnnounced(peer) {
+		return
+	}
+	id := make([]byte, 32)
+	rand.Read(id)
+	storeID := hex.EncodeToString(id)
+	ann := announceText(publicKeyToHex(c.publicKey))
+	if c.trySendDirect(peer, ann, storeID) {
+		c.markAnnounced(peer)
+		return
+	}
+	msg, err := c.sealedMessage(peer, ann)
+	if err != nil {
+		return
+	}
+	msg.MessageID = id
+	if c.deliver(msg) == nil {
+		c.markAnnounced(peer)
+	}
 }

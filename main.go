@@ -278,6 +278,9 @@ type ClientRelay struct {
 	v3Mu    sync.Mutex
 	v3Peers map[string]bool
 	onPin   func(peer string)
+	// announced: peers that got our announce (vcap.go); onAnnounced tells the store.
+	announced   map[string]bool
+	onAnnounced func(peer string)
 	// onPresence, if set, gets every pushed presence.update (TUI online dots).
 	onPresence func(key string, online bool)
 	// onReaction, if set, gets every incoming chat.reaction (from, message id hex, emoji); reaction.go.
@@ -515,6 +518,9 @@ func NewClientRelay(serverKey string, useTemp bool) (*ClientRelay, error) {
 // deliverChat shows one decrypted incoming message; app control text is routed to onControl and never printed.
 func (c *ClientRelay) deliverChat(from string, messageID []byte, content, decrypted string) {
 	text, ok := strings.CutSuffix(decrypted, " (decrypted)")
+	if _, announce := parseAnnounce(text); ok && announce { // vcap announce: never shown, stored or counted (vcap.go)
+		return
+	}
 	if controlPrefix(text) != "" {
 		if c.onControl != nil {
 			c.onControl(from, text)
@@ -1036,6 +1042,7 @@ func (c *ClientRelay) SendMessage(targetPubKey, message string) error {
 	bgSends.Add(1)
 	go func() {
 		defer bgSends.Done()
+		c.announceFirst(targetPubKey, message)
 		c.deliver(msg)
 	}()
 	return nil
@@ -1047,6 +1054,7 @@ var bgSends sync.WaitGroup
 // sendChat sends text to peer as the chat message storeID (the TUI's stored id). A resend keeps the same
 // MessageID and only re-encrypts (fresh nonce), as the app does, so a copy the relay already took is a duplicate.
 func (c *ClientRelay) sendChat(peer, text, storeID string) error {
+	c.announceFirst(peer, text)
 	if c.trySendDirect(peer, text, storeID) { // a live link delivered it: the relay is not asked (p2p_send.go)
 		c.p2p.markDirect(storeID)
 		return nil
@@ -1147,12 +1155,9 @@ func (c *ClientRelay) sealedMessage(targetPubKey, message string) (ChatMessage, 
 	switch {
 	case self || forceV1.Load() || modernEncryption.Load(): // notes to self, -enc v1, -enc v3: as before
 		nonce, ciphertext, err = encryptMessageForwardSecret(c.x25519PrivateKey, targetX25519PubKey, []byte(message))
-	case c.isV3Peer(targetPubKey): // pinned: v3, no marker
+	case c.isV3Peer(targetPubKey): // pinned: v3
 		nonce, ciphertext, err = encryptMessageV3(c.x25519PrivateKey, targetX25519PubKey, []byte(message))
-	default: // auto, peer unknown: v1, and ordinary text announces that we read v3 (vcap.go)
-		if !isControlText(message) {
-			message = addVcap(message, publicKeyToHex(c.publicKey))
-		}
+	default: // auto, peer unknown: plain v1 (the announce goes before the first text, announceFirst in vcap.go)
 		nonce, ciphertext, err = encryptMessageV1(c.x25519PrivateKey, targetX25519PubKey, []byte(message))
 	}
 	if err != nil {

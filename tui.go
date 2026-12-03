@@ -51,7 +51,10 @@ const (
 
 // Messages into the model.
 // pinMsg: a peer was pinned as v3-capable (vcap.go).
-type pinMsg struct{ peer string }
+type pinMsg struct {
+	peer      string
+	announced bool // else a v3 pin
+}
 
 type incomingMsg struct {
 	from, text string
@@ -324,10 +327,14 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.newFound, m.newFoundFor = msg.key, msg.ref
 		return m, nil
 	case pinMsg: // vcap.go: keep the pin in the encrypted store
-		if m.st.V3Peers == nil {
-			m.st.V3Peers = map[string]bool{}
+		set := &m.st.V3Peers
+		if msg.announced {
+			set = &m.st.Announced
 		}
-		m.st.V3Peers[msg.peer] = true
+		if *set == nil {
+			*set = map[string]bool{}
+		}
+		(*set)[msg.peer] = true
 		m.save()
 		return m, nil
 	case incomingMsg:
@@ -1202,7 +1209,9 @@ func runTUI(serverKey, addr string, temp bool, net string, cfg walletConfig, p2p
 	}
 	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithOutput(tty))
 	client.loadV3Peers(st.V3Peers)
-	client.onPin = func(peer string) { p.Send(pinMsg{peer}) }
+	client.loadAnnounced(st.Announced)
+	client.onPin = func(peer string) { p.Send(pinMsg{peer: peer}) }
+	client.onAnnounced = func(peer string) { p.Send(pinMsg{peer: peer, announced: true}) }
 	client.onMessage = func(from, id, text string) { p.Send(incomingMsg{from: from, id: id, text: text, at: time.Now()}) }
 	client.onControl = func(from, text string) { p.Send(incomingMsg{from: from, text: text, at: time.Now()}) }
 	client.onPresence = func(key string, online bool) { p.Send(presenceMsg{key: key, online: online}) }

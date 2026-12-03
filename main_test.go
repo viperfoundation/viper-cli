@@ -23,6 +23,7 @@ import (
 func TestMain(m *testing.M) {
 	registerTL()
 	useColor = false          // exact screen lines in tests, even when go test streams to a terminal
+	forceV1.Store(true)       // the suite sends one wire message per send; vcap tests (vcap_test.go) switch auto on
 	log.SetOutput(io.Discard) // the client logs key material hex at every step; keep test output readable
 	os.Exit(m.Run())
 }
