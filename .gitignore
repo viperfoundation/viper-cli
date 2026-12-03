@@ -15,3 +15,6 @@ viper_chats.json
 viper_chats.json.*
 # replay seen-set (seen.go), per identity, written next to the key files
 seen_messages.json*
+third_party/llama.cpp/
+third_party/llama.cpp-build/
+third_party/.dl/

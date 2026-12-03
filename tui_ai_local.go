@@ -15,7 +15,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/viperfoundation/viper-cli/internal/aipack"
@@ -37,7 +36,25 @@ type localModel struct {
 	cmd    *osexec.Cmd // nil when reusing someone else's server
 	nat    *nativeGen  // in-process engine (viperllm build), lazy; closed by stop()
 	natDir string
-	pack   packHost // Qwen Pack Light's in-process engine (tui_ai_pack.go)
+	pack   packHost     // Qwen Pack Light's in-process engine (tui_ai_pack.go)
+	gguf   *llamaEngine // a .gguf model answers in this process (llama.cpp); loaded on the first question
+}
+
+func isGGUF(model string) bool { return strings.HasSuffix(strings.ToLower(model), ".gguf") }
+
+// chatGGUF answers with llama.cpp in-process, loading (or switching to) the chosen file first. Blocks.
+func (l *localModel) chatGGUF(msgs []chatTurn) (string, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.gguf == nil {
+		l.gguf = newLlamaEngine()
+	}
+	if path := l.get(); l.gguf.Loaded() != path {
+		if err := l.gguf.Load(path); err != nil {
+			return "", err
+		}
+	}
+	return l.gguf.Chat(msgs, 1024, false)
 }
 
 func (l *localModel) get() string {
@@ -134,7 +151,7 @@ func (l *localModel) ensure() (string, error) {
 		return "", err
 	}
 	cmd := osexec.Command(bin, "--model", model, "--host", "127.0.0.1", "--port", fmt.Sprint(port))
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // stop() ends its whole group
+	setProcGroup(cmd) // stop() ends its whole group
 	if f, err := os.OpenFile("viper-ai-server.log", os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
 		cmd.Stdout, cmd.Stderr = f, f
 	}
@@ -156,7 +173,7 @@ func (l *localModel) ensure() (string, error) {
 			return u, nil
 		}
 	}
-	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
+	killProcGroup(cmd)
 	return "", errors.New("mlx_lm.server did not come up in time: see viper-ai-server.log")
 }
 
@@ -165,11 +182,14 @@ func (l *localModel) stop() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.cmd != nil && l.cmd.Process != nil {
-		_ = syscall.Kill(-l.cmd.Process.Pid, syscall.SIGTERM)
+		killProcGroup(l.cmd)
 	}
 	l.cmd, l.url = nil, ""
 	l.pack.close()
 	l.closeNative()
+	if l.gguf != nil {
+		l.gguf.Close()
+	}
 }
 
 // newLocalAIChat is AI Chat backed by localModel: the first question starts the server.
@@ -178,6 +198,9 @@ func newLocalAIChat(model string) (aiChat, *localModel) {
 	client := &http.Client{Timeout: 10 * time.Minute}
 	a := aiChat{url: "local (started on first question)", model: lm.model}
 	a.call = func(msgs []chatTurn) (string, error) {
+		if isGGUF(lm.get()) {
+			return lm.chatGGUF(msgs)
+		}
 		if dir := nativeModelDir(lm.get()); nativeBuilt && dir != "" { // downloaded model: in process, no server
 			g, err := lm.native(dir)
 			if err != nil {
