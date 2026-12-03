@@ -94,6 +94,7 @@ func TestRegistryListsEveryCommand(t *testing.T) {
 type fakeChain struct {
 	bal   tlb.Coins
 	sends []sentTx
+	accts map[string]acctInfo // by friendly address; nil = every address is active with bal
 }
 type sentTx struct {
 	to     *address.Address
@@ -101,7 +102,15 @@ type sentTx struct {
 	bounce bool
 }
 
-func (f *fakeChain) Balance(context.Context) (tlb.Coins, error) { return f.bal, nil }
+func (f *fakeChain) Account(_ context.Context, a *address.Address) (acctInfo, error) {
+	if f.accts == nil {
+		return acctInfo{Status: "active", Balance: f.bal}, nil
+	}
+	if i, ok := f.accts[a.String()]; ok {
+		return i, nil
+	}
+	return acctInfo{Status: "nonexist"}, nil
+}
 func (f *fakeChain) Send(_ context.Context, to *address.Address, a tlb.Coins, b bool) ([]byte, error) {
 	f.sends = append(f.sends, sentTx{to, a, b})
 	return []byte{0xde, 0xad}, nil
@@ -116,6 +125,7 @@ func walletSession(t *testing.T, cfg walletConfig, answer bool) (*session, *fake
 	c.rldp = relay
 	ch := &fakeChain{bal: tlb.MustFromTON("1.25")}
 	w := newWalletCtl(p.priv, "testnet", cfg)
+	w.cfgPath = filepath.Join(t.TempDir(), walletConfigFile)
 	w.connect = func(context.Context) (walletChain, error) { return ch, nil }
 	var prompts []string
 	s := &session{c: c, wallet: w, confirm: func(q string) bool { prompts = append(prompts, q); return answer }}

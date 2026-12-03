@@ -38,12 +38,14 @@ type walletWin struct {
 	do          func() tea.Cmd // runs only after `y`
 	msg         string
 	msgErr      bool
-	bal, active string
+	bal, active string // the selected wallet's balance and status (active|uninit|frozen|nonexist)
+	rows        []verRow
 	loading     bool
 }
 
 type walletInfoMsg struct {
 	bal, active string
+	rows        []verRow
 	err         error
 }
 type walletTxMsg struct {
@@ -81,8 +83,12 @@ func (m *tuiModel) refreshWallet() tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		bal, active, err := w.info(ctx)
-		return walletInfoMsg{bal.String(), active, err}
+		rows, err := w.overview(ctx)
+		if err != nil {
+			return walletInfoMsg{err: err}
+		}
+		r, err := selectedRow(rows)
+		return walletInfoMsg{r.Info.Balance.String(), r.Info.Status, rows, err}
 	}
 }
 
@@ -222,6 +228,19 @@ func (m tuiModel) walletKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	case "r":
 		return m, m.refreshWallet()
+	case "v": // V3R2 -> V4R2 -> V5R1
+		next := walletVersions[0]
+		for i, v := range walletVersions {
+			if v == m.wallet.ver {
+				next = walletVersions[(i+1)%len(walletVersions)]
+			}
+		}
+		if err := m.wallet.setVersion(next); err != nil {
+			m.walletErr(err)
+			return m, nil
+		}
+		w.bal, w.active, w.msg, w.msgErr = "…", "…", "", false
+		return m, m.refreshWallet()
 	case "a":
 		m.askActivate()
 	case "s":
@@ -256,8 +275,19 @@ func (m tuiModel) walletView(tw, th int) string {
 	if bal == "…" || bal == "" {
 		bal = "…"
 	}
-	status := map[string]string{"yes": green.Render("active"), "no": warn.Render("not active (a activates it)"),
-		"unknown": dim.Render("status unknown"), "…": dim.Render("…")}[w.active]
+	var status string
+	i := acctInfo{Status: w.active}
+	if n, err := tlb.FromTON(bal); err == nil {
+		i.Balance = n
+	}
+	switch w.active {
+	case "active":
+		status = green.Render(statusLine(i))
+	case "uninit", "nonexist", "frozen":
+		status = warn.Render(statusLine(i))
+	default:
+		status = dim.Render("…")
+	}
 	if w.loading {
 		status += dim.Render("  refreshing…")
 	}
@@ -269,11 +299,24 @@ func (m tuiModel) walletView(tw, th int) string {
 	}
 	lines = append(lines, status, "")
 	addr := m.walletAddr()
-	info := []string{dim.Render("Address        ") + bold.Render(middle(addr, 8, 6)) + dim.Render("  c copies it"), dim.Render("Network        ") + m.wallet.net}
-	actions := "a activate · s send · r refresh · c copy · Esc back"
+	info := []string{dim.Render("Network        ") + m.wallet.net + " · " + strings.ToUpper(m.wallet.ver)}
+	if len(w.rows) == 0 { // before the first read: the address alone
+		info = append(info, dim.Render("Address        ")+bold.Render(middle(addr, 8, 6)))
+	}
+	for _, r := range w.rows {
+		mark, st := "  ", dim.Render(r.Info.Status)
+		if r.Selected {
+			mark = green.Render("▸ ")
+		}
+		if r.Err != nil {
+			st = red.Render("error")
+		}
+		info = append(info, mark+dim.Render(fmt.Sprintf("%-5s", strings.ToUpper(r.Ver)))+bold.Render(middle(r.Addr, 8, 6))+" "+st+" "+r.Info.Balance.String())
+	}
+	actions := "v version · a activate · s send · r refresh · c copy · Esc"
 	if t := m.theirAddr(); t != "" {
 		info = append(info, dim.Render(fmt.Sprintf("%-15s", "Their wallet"))+bold.Render(middle(t, 8, 6)))
-		actions = "a activate · s send to them · t copy theirs · r refresh · c copy · Esc back"
+		actions = "v ver · a activate · s send · t theirs · r refresh · c copy"
 	}
 	lines = append(lines, block(info...))
 	field := func(i int, label string, in textinput.Model) string {
@@ -293,6 +336,9 @@ func (m tuiModel) walletView(tw, th int) string {
 		lines = append(lines, bold.Render(w.prompt), "", warn.Render("Press y to confirm. Any other key cancels."))
 		actions = "y confirm · any other key cancels"
 	default:
+		if th < 20 { // small screen: the key hints matter more
+			break
+		}
 		lines = append(lines, dim.Render("Activate sends a small amount to the first bouncer (it is returned)."))
 	}
 	if w.msg != "" {

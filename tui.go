@@ -387,7 +387,7 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.wal.bal, m.wal.active = "…", "…"
 			m.wal.msg, m.wal.msgErr = "balance unavailable: "+msg.err.Error(), true
 		} else {
-			m.wal.bal, m.wal.active = msg.bal, msg.active
+			m.wal.bal, m.wal.active, m.wal.rows = msg.bal, msg.active, msg.rows
 		}
 		return m, nil
 	case walletTxMsg:

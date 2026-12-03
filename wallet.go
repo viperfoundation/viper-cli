@@ -1,7 +1,7 @@
 package main
 
-// TON wallet commands (raw mode). The identity key IS the wallet key, as in the app: wallet V3R2 with the
-// default subwallet. /wallet commands are internal: they never go to the relay as chat messages.
+// TON wallet commands (raw mode). The identity key IS the wallet key, as in the app: wallet V3R2 (default; V4R2 and
+// V5R1 selectable) with the default subwallet. /wallet commands are internal: they never go to the relay as chat messages.
 
 import (
 	"context"
@@ -29,10 +29,72 @@ const (
 	mainnetConfigURL      = "https://ton.org/global.config.json"
 )
 
-// walletConfig is wallet.json next to config.json: {"bouncers": ["EQ…"], "activate_amount": "0.05"}.
+// walletConfig is wallet.json next to config.json: {"bouncers": ["EQ…"], "activate_amount": "0.05", "version": "v3r2"}.
 type walletConfig struct {
 	Bouncers       []string `json:"bouncers"`
 	ActivateAmount string   `json:"activate_amount"`
+	Version        string   `json:"version,omitempty"` // v3r2 (default) | v4r2 | v5r1; never stored in the key file
+}
+
+var walletVersions = []string{"v3r2", "v4r2", "v5r1"}
+
+func parseWalletVersion(s string) (string, error) {
+	s = strings.ToLower(strings.TrimSpace(s))
+	if s == "" {
+		return "v3r2", nil
+	}
+	for _, v := range walletVersions {
+		if s == v {
+			return v, nil
+		}
+	}
+	return "", fmt.Errorf("wallet version %q: want v3r2, v4r2 or v5r1", s)
+}
+
+func saveWalletConfig(path string, cfg walletConfig) error {
+	b, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, append(b, '\n'), 0o644)
+}
+
+// versionConfig is the tonutils version and subwallet for ver. V5R1 carries the network id (mainnet -239, testnet -3)
+// in its data, so the same key has different V5 addresses per network.
+func versionConfig(ver, net string) (wallet.VersionConfig, uint32) {
+	switch ver {
+	case "v4r2":
+		return wallet.V4R2, wallet.DefaultSubwallet
+	case "v5r1":
+		id := int32(wallet.MainnetGlobalID)
+		if net == "testnet" {
+			id = wallet.TestnetGlobalID
+		}
+		return wallet.ConfigV5R1Final{NetworkGlobalID: id}, 0
+	}
+	return wallet.V3R2, wallet.DefaultSubwallet
+}
+
+// acctInfo is what the chain says about one address: status active|uninit|frozen|nonexist, balance (an uninit account
+// can hold TON), and the last transaction lt.
+type acctInfo struct {
+	Status  string
+	Balance tlb.Coins
+	LastLT  uint64
+}
+
+// infoFromAccount maps tonutils' account. Its IsActive means "the account exists on chain" (getstate.go:67, false when
+// the address is absent from the proof), NOT "the contract is deployed": State.Status says that.
+func infoFromAccount(acc *tlb.Account) acctInfo {
+	if acc == nil || !acc.IsActive || acc.State == nil {
+		return acctInfo{Status: "nonexist"}
+	}
+	st := map[tlb.AccountStatus]string{tlb.AccountStatusActive: "active", tlb.AccountStatusUninit: "uninit",
+		tlb.AccountStatusFrozen: "frozen"}[acc.State.Status]
+	if st == "" {
+		st = "nonexist"
+	}
+	return acctInfo{Status: st, Balance: acc.State.Balance, LastLT: acc.LastTxLT}
 }
 
 func loadWalletConfig(path string) (walletConfig, error) {
@@ -52,7 +114,8 @@ func loadWalletConfig(path string) (walletConfig, error) {
 
 // walletChain is the network part; tests replace it, so only the build-tagged tests touch a network.
 type walletChain interface {
-	Balance(ctx context.Context) (tlb.Coins, error)
+	// Account reads any address: status, balance and last tx lt straight from the account state.
+	Account(ctx context.Context, addr *address.Address) (acctInfo, error)
 	// Send returns the hash of the wallet's transaction. The wallet's stateInit rides along while the account is not active.
 	Send(ctx context.Context, to *address.Address, amount tlb.Coins, bounce bool) ([]byte, error)
 }
@@ -61,26 +124,109 @@ type walletCtl struct {
 	key     ed25519.PrivateKey
 	net     string // "testnet" or "mainnet"
 	cfg     walletConfig
+	ver     string // v3r2 | v4r2 | v5r1: every address, send and activate uses it
+	cfgPath string // where a version switch is saved
 	connect func(ctx context.Context) (walletChain, error)
 }
 
 func newWalletCtl(key ed25519.PrivateKey, net string, cfg walletConfig) *walletCtl {
-	w := &walletCtl{key: key, net: net, cfg: cfg}
+	ver, err := parseWalletVersion(cfg.Version)
+	if err != nil {
+		ver = "v3r2"
+	}
+	w := &walletCtl{key: key, net: net, cfg: cfg, ver: ver, cfgPath: walletConfigFile}
 	w.connect = w.liteConnect
 	return w
 }
 
-// walletAddress is the V3R2 address of an Ed25519 public key, in the form the app shows (bounceable; testnet flag by network).
-func walletAddress(pub ed25519.PublicKey, net string) (*address.Address, error) {
-	a, err := wallet.AddressFromPubKey(pub, wallet.V3R2, wallet.DefaultSubwallet)
+// walletAddressVer is the address of an Ed25519 public key for one wallet version, in the form the app shows
+// (bounceable; testnet flag by network).
+func walletAddressVer(pub ed25519.PublicKey, ver, net string) (*address.Address, error) {
+	cfg, sub := versionConfig(ver, net)
+	a, err := wallet.AddressFromPubKey(pub, cfg, sub)
 	if err != nil {
 		return nil, err
 	}
 	return a.Testnet(net == "testnet").Bounce(true), nil
 }
 
+// walletAddress is the V3R2 address (the app's wallet, and what a peer's key stands for).
+func walletAddress(pub ed25519.PublicKey, net string) (*address.Address, error) {
+	return walletAddressVer(pub, "v3r2", net)
+}
+
 func (w *walletCtl) myAddress() (*address.Address, error) {
-	return walletAddress(w.key.Public().(ed25519.PublicKey), w.net)
+	return walletAddressVer(w.key.Public().(ed25519.PublicKey), w.ver, w.net)
+}
+
+// setVersion switches the wallet version and saves it to wallet.json (other settings kept).
+func (w *walletCtl) setVersion(v string) error {
+	v, err := parseWalletVersion(v)
+	if err != nil {
+		return err
+	}
+	cfg := w.cfg
+	cfg.Version = v
+	if err := saveWalletConfig(w.cfgPath, cfg); err != nil {
+		return fmt.Errorf("version not saved: %w", err)
+	}
+	w.cfg, w.ver = cfg, v
+	return nil
+}
+
+// verRow is one version's address and chain state, so the user sees where the TON actually sits.
+type verRow struct {
+	Ver, Addr string
+	Info      acctInfo
+	Err       error
+	Selected  bool
+}
+
+func (w *walletCtl) overview(ctx context.Context) ([]verRow, error) {
+	ch, err := w.connect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var rows []verRow
+	for _, v := range walletVersions {
+		a, err := walletAddressVer(w.key.Public().(ed25519.PublicKey), v, w.net)
+		if err != nil {
+			return nil, err
+		}
+		r := verRow{Ver: v, Addr: a.String(), Selected: v == w.ver}
+		r.Info, r.Err = ch.Account(ctx, a)
+		rows = append(rows, r)
+	}
+	return rows, nil
+}
+
+// selected is the row of the chosen version; an error there is the overall error.
+func selectedRow(rows []verRow) (verRow, error) {
+	for _, r := range rows {
+		if r.Selected {
+			return r, r.Err
+		}
+	}
+	return verRow{}, errors.New("no wallet version selected")
+}
+
+// statusLine words the selected wallet's state for the user.
+func statusLine(i acctInfo) string {
+	switch i.Status {
+	case "uninit":
+		return fmt.Sprintf("uninit · %s TON · your first send activates it", i.Balance.String())
+	case "nonexist":
+		return "not on chain yet · no TON at this address"
+	case "frozen":
+		return fmt.Sprintf("frozen · %s TON", i.Balance.String())
+	}
+	return "active"
+}
+
+// tonWallet is the tonutils wallet of the selected version; its send attaches the StateInit while the account is not active.
+func (w *walletCtl) tonWallet(api wallet.TonAPI) (*wallet.Wallet, error) {
+	cfg, _ := versionConfig(w.ver, w.net)
+	return wallet.FromPrivateKey(api, w.key, cfg)
 }
 
 type liteChain struct {
@@ -98,19 +244,24 @@ func (w *walletCtl) liteConnect(ctx context.Context) (walletChain, error) {
 		return nil, fmt.Errorf("connect to %s liteservers: %w", w.net, err)
 	}
 	api := ton.NewAPIClient(pool).WithRetry()
-	wl, err := wallet.FromPrivateKey(api, w.key, wallet.V3R2)
+	wl, err := w.tonWallet(api)
 	if err != nil {
 		return nil, err
 	}
 	return &liteChain{w: wl, api: api}, nil
 }
 
-func (l *liteChain) Balance(ctx context.Context) (tlb.Coins, error) {
+// Account reads the state itself: wallet.GetBalance returns 0 for anything but IsActive and says nothing of the status.
+func (l *liteChain) Account(ctx context.Context, addr *address.Address) (acctInfo, error) {
 	blk, err := l.api.CurrentMasterchainInfo(ctx)
 	if err != nil {
-		return tlb.Coins{}, err
+		return acctInfo{}, err
 	}
-	return l.w.GetBalance(ctx, blk)
+	acc, err := l.api.WaitForBlock(blk.SeqNo).GetAccount(ctx, blk, addr)
+	if err != nil {
+		return acctInfo{}, err
+	}
+	return infoFromAccount(acc), nil
 }
 
 func (l *liteChain) Send(ctx context.Context, to *address.Address, amount tlb.Coins, bounce bool) ([]byte, error) {
@@ -121,12 +272,13 @@ func (l *liteChain) Send(ctx context.Context, to *address.Address, amount tlb.Co
 
 // parseWalletArgs parses what follows "/wallet": "", "create", "activate", "send <amount> [to <public_key>]".
 type walletArgs struct {
-	sub    string // "", "create", "send", "activate"
+	sub    string // "", "create", "send", "activate", "version"
+	ver    string // version: the wanted wallet version; "" = show
 	amount tlb.Coins
 	to     string // peer public key hex; "" = last peer
 }
 
-const walletUsage = "/wallet [create | send <amount> [to <public_key | address>] | activate]"
+const walletUsage = "/wallet [create | send <amount> [to <public_key | address>] | activate | version [v3r2|v4r2|v5r1]]"
 
 func parseWalletArgs(line string) (walletArgs, error) {
 	f := strings.Fields(line)[1:] // f[0] is "/wallet"
@@ -138,6 +290,17 @@ func parseWalletArgs(line string) (walletArgs, error) {
 	case "create", "activate":
 		if len(f) != 1 {
 			return a, errors.New("Usage: " + walletUsage)
+		}
+	case "version":
+		if len(f) > 2 {
+			return a, errors.New("Usage: " + walletUsage)
+		}
+		if len(f) == 2 {
+			v, err := parseWalletVersion(f[1])
+			if err != nil {
+				return a, err
+			}
+			a.ver = v
 		}
 	case "send":
 		if len(f) != 2 && !(len(f) == 4 && f[2] == "to") {
@@ -183,18 +346,33 @@ func runWallet(s *session, line string) {
 	defer cancel()
 	switch args.sub {
 	case "create":
-		fmt.Fprintf(out, "%s Wallet (V3R2, %s) from your identity key: %s\n", tag("ok"), w.net, addr)
-	case "":
-		fmt.Fprintf(out, "%s Wallet address (%s): %s\n", tag("info"), w.net, addr)
-		ch, err := w.connect(ctx)
-		if err == nil {
-			var bal tlb.Coins
-			if bal, err = ch.Balance(ctx); err == nil {
-				fmt.Fprintf(out, "%s Balance: %s TON\n", tag("info"), bal.String())
+		fmt.Fprintf(out, "%s Wallet (%s, %s) from your identity key: %s\n", tag("ok"), strings.ToUpper(w.ver), w.net, addr)
+	case "version":
+		if args.ver != "" {
+			if err := w.setVersion(args.ver); err != nil {
+				warn(err)
 				return
 			}
+			addr, _ = w.myAddress()
 		}
-		warn(fmt.Errorf("balance unavailable: %v", err))
+		fmt.Fprintf(out, "%s Wallet version %s (%s): %s\n", tag("info"), strings.ToUpper(w.ver), w.net, addr)
+	case "":
+		fmt.Fprintf(out, "%s Wallet address (%s, %s): %s\n", tag("info"), strings.ToUpper(w.ver), w.net, addr)
+		rows, err := w.overview(ctx)
+		if err != nil {
+			warn(fmt.Errorf("balance unavailable: %v", err))
+			return
+		}
+		for _, r := range rows {
+			if r.Err != nil {
+				fmt.Fprintf(out, "%s %s %s: unavailable: %v\n", tag("info"), strings.ToUpper(r.Ver), r.Addr, r.Err)
+				continue
+			}
+			fmt.Fprintf(out, "%s %s%s %s: %s, %s TON\n", tag("info"), strings.ToUpper(r.Ver), map[bool]string{true: " (selected)"}[r.Selected], r.Addr, r.Info.Status, r.Info.Balance.String())
+		}
+		if r, err := selectedRow(rows); err == nil {
+			fmt.Fprintf(out, "%s Balance: %s TON (%s)\n", tag("info"), r.Info.Balance.String(), statusLine(r.Info))
+		}
 	case "send":
 		w.send(ctx, s, args)
 	case "activate":
@@ -252,41 +430,6 @@ func (w *walletCtl) activateTarget() (*address.Address, tlb.Coins, error) {
 	}
 	coins, err := parseAmount(amt)
 	return to, coins, err
-}
-
-// accountActive is optional on a walletChain: whether the wallet contract is deployed.
-type accountActive interface {
-	Active(ctx context.Context) (bool, error)
-}
-
-func (l *liteChain) Active(ctx context.Context) (bool, error) {
-	blk, err := l.api.CurrentMasterchainInfo(ctx)
-	if err != nil {
-		return false, err
-	}
-	acc, err := l.api.GetAccount(ctx, blk, l.w.WalletAddress())
-	if err != nil {
-		return false, err
-	}
-	return acc.IsActive, nil
-}
-
-// info reads the balance and (when the chain can tell) whether the wallet is active: "yes", "no" or "unknown".
-func (w *walletCtl) info(ctx context.Context) (bal tlb.Coins, active string, err error) {
-	ch, err := w.connect(ctx)
-	if err != nil {
-		return bal, "", err
-	}
-	if bal, err = ch.Balance(ctx); err != nil {
-		return bal, "", err
-	}
-	active = "unknown"
-	if a, ok := ch.(accountActive); ok {
-		if on, err := a.Active(ctx); err == nil {
-			active = map[bool]string{true: "yes", false: "no"}[on]
-		}
-	}
-	return bal, active, nil
 }
 
 func (w *walletCtl) doTransfer(ctx context.Context, to *address.Address, amt tlb.Coins, bounce bool) ([]byte, error) {
