@@ -359,6 +359,7 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			state = stateFailed
 			m.flash = "not sent: " + msg.err.Error()
 		}
+		m.st.setBLE(msg.id, bleCarried(msg.id)) // ble_client.go
 		m.st.setState(msg.id, state)
 		m.st.setP2P(msg.id, direct) // green was a guess while the link was up; a relay fallback turns it grey
 		m.save()
@@ -522,7 +523,7 @@ func (m *tuiModel) receive(in incomingMsg) bool {
 	if id == "" {
 		id = fmt.Sprintf("in-%d-%d", in.at.UnixNano(), m.seq)
 	}
-	m.st.Messages = append(m.st.Messages, storedMsg{ID: id, Peer: in.from, Text: in.text, At: in.at.Unix(), P2P: m.p2p != nil && m.p2p.isDirect(id)})
+	m.st.Messages = append(m.st.Messages, storedMsg{ID: id, Peer: in.from, Text: in.text, At: in.at.Unix(), P2P: m.p2p != nil && m.p2p.isDirect(id), BLE: bleCarried(id)})
 	if in.from != cur || m.ov != ovNone {
 		m.st.Unread[in.from]++
 	}
