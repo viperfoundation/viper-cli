@@ -82,9 +82,9 @@ func TestAIChatModelErrorIsNotAnAnswer(t *testing.T) {
 
 func TestAIChatHintNamesModel(t *testing.T) {
 	m := testTUI(t)
-	m.ai.url, m.ai.model = "http://localhost:11434", "gpt-oss:20b"
+	m.ai.url, m.ai.model = "this computer", "qwen3"
 	m, _ = press(m, kDown)
-	want := "Local model at http://localhost:11434 (gpt-oss:20b). Nothing leaves this computer."
+	want := "Local model on this computer (qwen3). Nothing leaves this computer."
 	if !strings.Contains(m.View(), want) {
 		t.Fatalf("empty AI chat lacks the hint %q", want)
 	}

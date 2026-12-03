@@ -5,9 +5,6 @@ package main
 
 import (
 	"fmt"
-	"net/http"
-	"strings"
-	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/viperfoundation/viper-cli/internal/aipack"
@@ -32,17 +29,9 @@ type aiReplyMsg struct {
 	err   error
 }
 
-func newAIChat(url, model string) aiChat {
-	url = strings.TrimRight(url, "/")
-	client := &http.Client{Timeout: 10 * time.Minute}
-	return aiChat{call: func(msgs []chatTurn) (string, error) { return chatCompletion(client, url, model, msgs) }, url: url, model: model}
-}
-
 func (a aiChat) hint() string {
-	h := fmt.Sprintf("Local model at %s (%s). Nothing leaves this computer.", a.url, a.model)
-	if strings.HasPrefix(a.url, "local") { // our own server: /model picks what it runs
-		h += " /model picks the model."
-	}
+	h := fmt.Sprintf("Local model on %s (%s). Nothing leaves this computer.", a.url, a.model)
+	h += " /model picks the model."
 	return h
 }
 

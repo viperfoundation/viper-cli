@@ -1137,7 +1137,7 @@ func place(bg, fg string, w int) string {
 // ---- running against the relay ----
 
 // runTUI owns the terminal: the client's own prints and logs are silenced, the screen goes to the real stdout.
-func runTUI(serverKey, addr string, temp bool, net string, cfg walletConfig, p2pAllow, llmURL, model string) {
+func runTUI(serverKey, addr string, temp bool, net string, cfg walletConfig, p2pAllow, model string) {
 	tty := os.Stdout
 	devnull, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
 	if err == nil {
@@ -1164,16 +1164,12 @@ func runTUI(serverKey, addr string, temp bool, net string, cfg walletConfig, p2p
 	}
 	st, loadErr := loadStore(path)
 	m := newTUI(st, publicKeyToHex(client.publicKey), serverKey)
-	var lm *localModel
-	if llmURL == "" { // no -llm: the TUI starts (or reuses) a local mlx_lm.server on the first question
-		if model == "" { // no -ai-model: the choice saved by /model
-			model = m.am.target(m.activeChoice())
-		}
-		m.ai, lm = newLocalAIChat(model)
-		m.am.lm = lm
-	} else {
-		m.ai = newAIChat(llmURL, model)
+	if model == "" { // no -ai-model: the choice saved by /model
+		model = m.am.target(m.activeChoice())
 	}
+	var lm *localModel
+	m.ai, lm = newLocalAIChat(model) // in process only, no model server
+	m.am.lm = lm
 	client.p2p.allowCSV(p2pAllow)
 	m.wallet = newWalletCtl(client.privateKey, net, cfg)
 	m.p2p, m.p2pConnect = &client.p2p, client.p2pConnect

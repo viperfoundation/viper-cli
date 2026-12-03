@@ -3,14 +3,9 @@
 package main
 
 import (
-	osexec "os/exec"
 	"syscall"
 	"unsafe"
 )
-
-func setProcGroup(*osexec.Cmd) {}
-
-func killProcGroup(c *osexec.Cmd) { _ = c.Process.Kill() }
 
 // diskFree: free bytes for the caller on dir's volume (GetDiskFreeSpaceExW).
 func diskFree(dir string) (int64, error) {
