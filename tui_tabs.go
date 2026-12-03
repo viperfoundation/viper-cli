@@ -262,6 +262,75 @@ func fullPane(w, h int, content string) string {
 	return strings.NewReplacer("┬", "╮", "┴", "╯").Replace(pane(w, h, true, false, content))
 }
 
+// centerTab puts the lines (a "\n" inside one is several lines) in the middle of a full pane, each line centred.
+func centerTab(w, h int, lines ...string) string {
+	var out []string
+	for _, l := range strings.Split(strings.Join(lines, "\n"), "\n") {
+		out = append(out, strings.Repeat(" ", max(0, (w-2-lipgloss.Width(l))/2))+l)
+	}
+	if top := (h - 2 - len(out)) / 2; top > 0 {
+		out = append(make([]string, top), out...)
+	}
+	return fullPane(w, h, strings.Join(out, "\n"))
+}
+
+// block pads lines to one width so centerTab centres them as an aligned group.
+func block(lines ...string) string {
+	w := 0
+	for _, l := range lines {
+		w = max(w, lipgloss.Width(l))
+	}
+	for i, l := range lines {
+		lines[i] = l + strings.Repeat(" ", w-lipgloss.Width(l))
+	}
+	return strings.Join(lines, "\n")
+}
+
+// middle shortens s to its first a and last b characters.
+func middle(s string, a, b int) string {
+	if len(s) <= a+b+1 {
+		return s
+	}
+	return s[:a] + "…" + s[len(s)-b:]
+}
+
+// bigFont: 3x5 block glyphs for the balance.
+var bigFont = map[rune][5]string{
+	'0': {"███", "█ █", "█ █", "█ █", "███"}, '1': {" █ ", "██ ", " █ ", " █ ", "███"},
+	'2': {"███", "  █", "███", "█  ", "███"}, '3': {"███", "  █", "███", "  █", "███"},
+	'4': {"█ █", "█ █", "███", "  █", "  █"}, '5': {"███", "█  ", "███", "  █", "███"},
+	'6': {"███", "█  ", "███", "█ █", "███"}, '7': {"███", "  █", "  █", "  █", "  █"},
+	'8': {"███", "█ █", "███", "█ █", "███"}, '9': {"███", "█ █", "███", "  █", "███"},
+	'.': {" ", " ", " ", " ", "█"}, ',': {" ", " ", " ", " ", "█"}, ' ': {"  ", "  ", "  ", "  ", "  "},
+	'T': {"███", " █ ", " █ ", " █ ", " █ "}, 'O': {"███", "█ █", "█ █", "█ █", "███"}, 'N': {"█ █", "███", "███", "███", "█ █"},
+}
+
+// bigBalance renders "<bal> TON" in block digits under a 💎 when it fits maxW columns and maxH rows, else as one bold line.
+func bigBalance(bal string, maxW, maxH int) []string {
+	text := bal + " TON"
+	var rows [5]string
+	for i, r := range text {
+		g, ok := bigFont[r]
+		if !ok {
+			g = bigFont[' ']
+		}
+		for j := range rows {
+			if i > 0 {
+				rows[j] += " "
+			}
+			rows[j] += g[j]
+		}
+	}
+	if lipgloss.Width(rows[0]) > maxW || maxH < 17 {
+		return []string{bold.Render("💎 " + text)}
+	}
+	out := []string{"💎", ""}
+	for _, r := range rows {
+		out = append(out, green.Bold(true).Render(r))
+	}
+	return append(out, "")
+}
+
 // fullTab is a full-screen tab body: a title, then the lines.
 func fullTab(w, h int, title string, lines ...string) string {
 	return fullPane(w, h, " "+lipgloss.NewStyle().Foreground(accent).Bold(true).Render(title)+"\n\n "+strings.Join(lines, "\n "))

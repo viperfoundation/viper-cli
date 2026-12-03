@@ -30,7 +30,7 @@ func TestTabsSwitchAndRender(t *testing.T) {
 	}{
 		{rn('1'), tabContacts, "Anna"},
 		{rn('3'), tabAI, "AI Chat"},
-		{alt('5'), tabProfile, "Your public key"},
+		{alt('5'), tabProfile, "Public key"},
 		{rn('2'), tabChats, "Saved Messages"},
 		{alt('1'), tabContacts, "Enter open the chat"},
 		{tea.KeyMsg{Type: tea.KeyCtrlRight}, tabChats, "Saved Messages"},
@@ -73,7 +73,7 @@ func TestWalletProfileTabsFitTerminal(t *testing.T) {
 	}
 	m.w, m.h = 120, 36
 	m, _ = press(m, tea.KeyMsg{Type: tea.KeyCtrlW})
-	if v := m.View(); !strings.Contains(v, "Balance") || !strings.Contains(v, "Address") || !strings.Contains(v, "5 Profile") {
+	if v := m.View(); !strings.Contains(v, "💎") || !strings.Contains(v, "Address") || !strings.Contains(v, "5 Profile") {
 		t.Fatalf("wallet tab:\n%s", v)
 	}
 	t.Logf("wallet tab:\n%s", m.View())
@@ -172,7 +172,7 @@ func TestProfileSetUsername(t *testing.T) {
 	m, pub := usernameRelayTUI(t, taken)
 	m, cmd := press(m, alt('5'))
 	m = drive(m, cmd)
-	if !strings.Contains(m.View(), "none yet") {
+	if !strings.Contains(m.View(), "no username") {
 		t.Fatalf("no username yet:\n%s", m.View())
 	}
 	m, _ = press(m, rn('u'))
@@ -219,4 +219,28 @@ func TestCheckOwnUsername(t *testing.T) {
 			t.Errorf("%q must be refused", in)
 		}
 	}
+}
+
+func TestBigBalance(t *testing.T) {
+	big := bigBalance("1.25", 60, 20)
+	if len(big) != 8 || !strings.Contains(big[2], "█") || lipgloss.Width(big[2]) > 60 {
+		t.Fatalf("big balance: %q", big)
+	}
+	if one := bigBalance("1.25", 20, 20); len(one) != 1 || !strings.Contains(one[0], "💎 1.25 TON") {
+		t.Fatalf("narrow falls back to one line: %q", one)
+	}
+	if one := bigBalance("1.25", 80, 10); len(one) != 1 {
+		t.Fatal("short screen falls back to one line")
+	}
+}
+
+func TestWalletProfileRender80(t *testing.T) {
+	m, _, _, _, _ := walletTUI(t)
+	m.w, m.h = 80, 24
+	m, cmd := press(m, tea.KeyMsg{Type: tea.KeyCtrlW})
+	m = feed(m, cmd())
+	t.Logf("wallet 80x24:\n%s", ansi.Strip(m.View()))
+	m.username = "alice_01"
+	m, _ = press(m, tea.KeyMsg{Type: tea.KeyCtrlP})
+	t.Logf("profile 80x24:\n%s", ansi.Strip(m.View()))
 }

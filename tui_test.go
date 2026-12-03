@@ -320,7 +320,7 @@ func TestTUIOverlays(t *testing.T) {
 	var copied string
 	m.copy = func(s string) error { copied = s; return nil }
 	m, _ = press(m, kCtrlP)
-	if v := m.View(); !strings.Contains(v, "Your public key") || !strings.Contains(v, m.me) {
+	if v := m.View(); !strings.Contains(v, "Public key") || !strings.Contains(v, middle(m.me, 10, 8)) {
 		t.Fatal("profile lacks my full key")
 	}
 	m, _ = press(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'c'}})

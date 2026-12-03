@@ -1105,43 +1105,38 @@ func (m tuiModel) newChatView() string {
 }
 
 func (m tuiModel) profileView(w, h int) string {
-	flash := ""
-	if m.flash != "" {
-		flash = green.Render(m.flash)
-	}
-	walletLine, hint := "", "Enter or c copy · u username · Esc close"
-	if a := m.walletAddr(); a != "" {
-		walletLine = "\nWallet (" + m.wallet.net + "): " + bold.Render(a) + "\n"
-		hint = "Enter or c copy · u username · w wallet · Esc close"
-	}
-	uname := dim.Render("none yet")
+	uname := dim.Render("no username - u to set")
 	if m.username != "" {
-		uname = bold.Render("@" + m.username)
+		uname = lipgloss.NewStyle().Foreground(accent).Bold(true).Render("@" + m.username)
 	}
-	userLine := "Username: " + uname
+	net := "relay " + shortKey(m.relayKey) + " · " + m.relay
+	if m.wallet != nil {
+		net = m.wallet.net + " · " + net
+	}
+	lines := []string{"👤", "", uname}
+	hint := "u username · c copy key · w wallet · Esc back"
 	if m.nameEdit {
-		userLine = "Username: " + m.nameIn.View()
+		lines = []string{"👤", "", "Username: " + m.nameIn.View()}
 		hint = "Enter save (empty removes) · Esc cancel"
 		if m.namePending {
 			hint = "saving…"
 		}
 		if m.nameErr != "" {
-			userLine += "\n" + red.Render(m.nameErr)
+			lines = append(lines, red.Render(m.nameErr))
 		}
 	}
-	return fullTab(w, h, "Profile",
-		dim.Render("Your public key"),
-		bold.Render(m.me),
-		"",
-		userLine,
-		"",
-		"Anyone with this key can write to you. No phone, no email:",
-		"your account is this key; the private half never leaves this computer.",
-		"",
-		walletLine,
-		dim.Render("Relay "+shortKey(m.relayKey)+" · "+m.relay),
-		flash,
-		dim.Render(hint))
+	info := []string{dim.Render("Public key  ") + bold.Render(middle(m.me, 10, 8)) + dim.Render("  c copies all 64")}
+	if a := m.walletAddr(); a != "" {
+		info = append(info, dim.Render("Wallet      ")+bold.Render(middle(a, 8, 6)))
+	}
+	info = append(info, dim.Render("Network     ")+net)
+	lines = append(lines, "", block(info...), "",
+		dim.Render("Anyone with the key can write to you. No phone, no email:"),
+		dim.Render("your account is the key; the private half never leaves this computer."))
+	if m.flash != "" {
+		lines = append(lines, "", green.Render(m.flash))
+	}
+	return centerTab(w, h, append(lines, "", dim.Render(hint))...)
 }
 
 func helpView() string {

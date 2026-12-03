@@ -115,7 +115,7 @@ func TestTUIWalletWindowNeedsConfirm(t *testing.T) {
 		t.Fatal("Ctrl+W opens the wallet")
 	}
 	m = exec(m, cmd)
-	if v := m.View(); !strings.Contains(v, "1.25 TON") || !strings.Contains(v, "testnet") || !strings.Contains(v, m.walletAddr()) {
+	if v := m.View(); !strings.Contains(v, "💎") || m.wal.bal != "1.25" || !strings.Contains(v, "testnet") || !strings.Contains(v, middle(m.walletAddr(), 8, 6)) {
 		t.Fatalf("wallet window lacks network/address/balance:\n%s", v)
 	}
 	m, _ = press(m, runeKey('s'))
@@ -231,7 +231,7 @@ func TestTUIWalletShowsTheirAddress(t *testing.T) {
 	m, cmd := press(m, kCtrlW)
 	m = exec(m, cmd)
 	want := walletAddrOf(t, m, peer)
-	if m.theirAddr() != want || !strings.Contains(ansi.Strip(m.View()), "Their wallet") || !strings.Contains(ansi.Strip(m.View()), want) {
+	if m.theirAddr() != want || !strings.Contains(ansi.Strip(m.View()), "Their wallet") || !strings.Contains(ansi.Strip(m.View()), middle(want, 8, 6)) {
 		t.Fatalf("their address %q want %q", m.theirAddr(), want)
 	}
 	var copied string
@@ -405,7 +405,7 @@ func TestStoreOldFileKeepsContactsAndAutoFlag(t *testing.T) {
 func TestTUIProfileShowsWalletAddress(t *testing.T) {
 	m, _, _, _, _ := walletTUI(t)
 	m, _ = press(m, kCtrlP)
-	if v := m.View(); !strings.Contains(v, m.walletAddr()) || !strings.Contains(v, "w wallet") {
+	if v := m.View(); !strings.Contains(v, middle(m.walletAddr(), 8, 6)) || !strings.Contains(v, "w wallet") {
 		t.Fatal("profile lacks the wallet address")
 	}
 	m, _ = press(m, runeKey('w'))

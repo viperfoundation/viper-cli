@@ -249,47 +249,51 @@ func (m *tuiModel) walletField(f int) {
 
 func (m tuiModel) walletView(tw, th int) string {
 	if m.wallet == nil {
-		return fullTab(tw, th, "Wallet", "The wallet is not available in this session.", "", dim.Render("Esc back to Chats"))
+		return centerTab(tw, th, "💎", "", "The wallet is not available in this session.", "", dim.Render("Esc back to Chats"))
 	}
 	w := m.wal
-	row := func(k, v string) string { return lipgloss.NewStyle().Foreground(accent).Width(14).Render(k) + v }
-	status := map[string]string{"yes": green.Render("active"), "no": warn.Render("not active (press a to activate)"),
-		"unknown": dim.Render("unknown"), "…": dim.Render("…")}[w.active]
 	bal := w.bal
+	if bal == "…" || bal == "" {
+		bal = "…"
+	}
+	status := map[string]string{"yes": green.Render("active"), "no": warn.Render("not active (a activates it)"),
+		"unknown": dim.Render("status unknown"), "…": dim.Render("…")}[w.active]
 	if w.loading {
-		bal += dim.Render("  refreshing…")
-	} else if bal != "…" {
-		bal += " TON"
+		status += dim.Render("  refreshing…")
 	}
-	lines := []string{
-		row("Network", m.wallet.net),
-		row("Address", bold.Render(m.walletAddr())),
-		row("Balance", bal),
-		row("Status", status),
-		"",
+	var lines []string
+	if w.state == wsMain {
+		lines = append(lines, bigBalance(bal, tw-6, th-2)...)
+	} else {
+		lines = append(lines, bold.Render("💎 "+bal+" TON"))
 	}
-	hint := "a activate · s send · r refresh · c copy address · Esc back"
+	lines = append(lines, status, "")
+	addr := m.walletAddr()
+	info := []string{dim.Render("Address        ") + bold.Render(middle(addr, 8, 6)) + dim.Render("  c copies it"), dim.Render("Network        ") + m.wallet.net}
+	actions := "a activate · s send · r refresh · c copy · Esc back"
 	if t := m.theirAddr(); t != "" {
-		lines = append(lines[:2], append([]string{row("Their wallet", bold.Render(t)+dim.Render("  ("+m.name(m.current())+"'s wallet)"))}, lines[2:]...)...)
-		hint = "a activate · s send to them · t copy their address · r refresh · c copy mine · Esc back"
+		info = append(info, dim.Render(fmt.Sprintf("%-15s", "Their wallet"))+bold.Render(middle(t, 8, 6)))
+		actions = "a activate · s send to them · t copy theirs · r refresh · c copy · Esc back"
 	}
+	lines = append(lines, block(info...))
 	field := func(i int, label string, in textinput.Model) string {
-		in.Width = 62
+		in.Width = 50
 		c := lipgloss.Color("240")
 		if w.field == i {
 			c = accent
 		}
-		return label + "\n" + lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(c).Width(64).Render(in.View())
+		return label + "\n" + lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(c).Width(52).Render(in.View())
 	}
+	lines = append(lines, "")
 	switch w.state {
 	case wsForm:
 		lines = append(lines, field(0, "Amount (TON)", w.amt), field(1, "To (public key; default: the open chat)", w.to))
-		hint = "Enter next / review · Tab switch field · Esc back"
+		actions = "Enter next / review · Tab switch field · Esc back"
 	case wsConfirm:
 		lines = append(lines, bold.Render(w.prompt), "", warn.Render("Press y to confirm. Any other key cancels."))
-		hint = "y confirm · any other key cancels"
+		actions = "y confirm · any other key cancels"
 	default:
-		lines = append(lines, "Activate sends a small amount to the first bouncer in wallet.json (it is returned).", "Send pays the person in the open chat, or any key you type.")
+		lines = append(lines, dim.Render("Activate sends a small amount to the first bouncer (it is returned)."))
 	}
 	if w.msg != "" {
 		st := green
@@ -301,7 +305,7 @@ func (m tuiModel) walletView(tw, th int) string {
 	if m.flash != "" {
 		lines = append(lines, green.Render(m.flash))
 	}
-	return fullTab(tw, th, "Wallet", append(lines, "", dim.Render(hint))...)
+	return centerTab(tw, th, append(lines, "", dim.Render(actions))...)
 }
 
 // ---- "/" command palette ----
