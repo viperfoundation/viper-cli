@@ -290,7 +290,8 @@ type ClientRelay struct {
 	// lastPeer: the last peer this session wrote to or received from (/wallet send default recipient).
 	peerMu   sync.Mutex
 	lastPeer string
-	p2p      p2pState // p2p.go
+	p2p      p2pState   // p2p.go
+	ble      *bleEngine // nil unless -ble (ble_client.go)
 }
 
 func (c *ClientRelay) setLastPeer(k string) {
@@ -511,12 +512,21 @@ func NewClientRelay(serverKey string, useTemp bool) (*ClientRelay, error) {
 
 	log.Printf("%s X25519 encryption public key: %x", tag("crypto"), x25519Pub)
 
+	if bleEnabled {
+		client.startBLE()
+	}
 	return client, nil
 }
 
 // Output method to send messages with mutex synchronization
 // deliverChat shows one decrypted incoming message; app control text is routed to onControl and never printed.
 func (c *ClientRelay) deliverChat(from string, messageID []byte, content, decrypted string) {
+	c.showChat(from, messageID, decrypted, strings.HasPrefix(stripAppPrefix(content), "ENC|"))
+}
+
+// showChat is deliverChat after the envelope check: forward = the text came out of an encrypted record (relay, P2P) or an
+// authenticated Bluetooth session (ble_client.go), so bot mode and the TUI may take it.
+func (c *ClientRelay) showChat(from string, messageID []byte, decrypted string, forward bool) {
 	text, ok := strings.CutSuffix(decrypted, " (decrypted)")
 	if _, announce := parseAnnounce(text); ok && announce { // vcap announce: never shown, stored or counted (vcap.go)
 		return
@@ -531,7 +541,7 @@ func (c *ClientRelay) deliverChat(from string, messageID []byte, content, decryp
 		c.Output(fmt.Sprintf("\n%s Message to yourself: %s\n", tag("msg"), decrypted))
 	} else {
 		c.Output(fmt.Sprintf("\n%s Message from %s: %s\n", tag("msg"), from, decrypted))
-		if ok && c.onMessage != nil && strings.HasPrefix(stripAppPrefix(content), "ENC|") {
+		if ok && c.onMessage != nil && forward {
 			c.onMessage(from, hex.EncodeToString(messageID), text) // the wire id: the TUI keeps it (reactions need it)
 		}
 	}
@@ -1054,6 +1064,9 @@ var bgSends sync.WaitGroup
 // sendChat sends text to peer as the chat message storeID (the TUI's stored id). A resend keeps the same
 // MessageID and only re-encrypts (fresh nonce), as the app does, so a copy the relay already took is a duplicate.
 func (c *ClientRelay) sendChat(peer, text, storeID string) error {
+	if c.trySendBLE(peer, text, storeID) { // a Bluetooth link with the peer took it and the peer acked (ble_client.go)
+		return nil
+	}
 	c.announceFirst(peer, text)
 	if c.trySendDirect(peer, text, storeID) { // a live link delivered it: the relay is not asked (p2p_send.go)
 		c.p2p.markDirect(storeID)
@@ -1113,7 +1126,7 @@ func chatTail(msgs []storedMsg, peer string) (prev, prevPrev []byte) {
 
 // checkDelivered asks the relay whether the recipient has storeID; a failed check is transient (the TUI polls again).
 func (c *ClientRelay) checkDelivered(storeID string) (bool, error) {
-	if c.p2p.isDirect(storeID) { // delivered over a link: nothing to ask the relay (p2p_send.go)
+	if c.p2p.isDirect(storeID) || bleCarried(storeID) { // delivered over a link: nothing to ask the relay (p2p_send.go, ble_client.go)
 		return true, nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -1489,6 +1502,7 @@ func main() {
 	plain := flag.Bool("plain", false, "line interface with explicit commands (for AI agents and scripts); automatic when not a terminal and with -bot")
 	enc := flag.String("enc", map[bool]string{false: "auto", true: "v3"}[modernEncryption.Load()],
 		"record format for messages you send: auto (v1 + a capability marker until the peer is known to read v3, then v3), v1 (force legacy, no marker) or v3 (force v3 to everyone; app builds with ton-whisper e0f6c87+ only). Default v3 when VIPER_MSG_V2=1. Reading: all formats")
+	flag.BoolVar(&bleEnabled, "ble", false, "talk to Viper phones and computers nearby over Bluetooth LE, no internet (build with -tags ble; /nearby and /ble connect)")
 	p2pAllow := flag.String("p2p-allow", "", "comma-separated public keys whose P2P offers are accepted (keys used with /p2p are added too)")
 	netFlag := flag.String("net", "mainnet", "TON network for /wallet: mainnet (default) or testnet")
 	pwFile := flag.String("password-file", "", "file holding the password of the encrypted key and chats (for -bot and scripts; must not be group/world readable)")

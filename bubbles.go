@@ -62,7 +62,7 @@ func (m tuiModel) bubble(msg storedMsg, iw int, footer bool) []string {
 	ls := strings.Split(box, "\n")
 	bw := lipgloss.Width(ls[0])
 	if footer {
-		meta := m.clock(msg.At) + msg.editedMark() // (edited) mark: tui_select.go
+		meta := m.clock(msg.At) + msg.editedMark() + bleMark(msg) // (edited) mark: tui_select.go; "via Bluetooth": ble_client.go
 		if msg.Mine && !(msg.P2P && msg.State != stateRead && msg.State != stateFailed) {
 			meta += stateMark(msg.State) // a P2P message shows no clock or tick until it is read, as the app (ChatsView.swift:~838)
 		}
