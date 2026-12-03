@@ -84,7 +84,7 @@ func cleanAI(raw string) string {
 
 // forwardTexts: what Forward sends for msgs taken from chat src (sourceName = that chat's name).
 func forwardTexts(src, sourceName string, msgs []storedMsg) []string {
-	if src == aiPeer {
+	if isAIPeer(src) {
 		var picked []storedMsg
 		for _, m := range msgs {
 			if cleanAI(m.Text) != "" {

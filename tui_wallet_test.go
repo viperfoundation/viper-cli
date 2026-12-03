@@ -78,11 +78,14 @@ func TestTUIPaletteFilters(t *testing.T) {
 	if got := m.palette(); len(got) != 2 || got[0].Name != "/password" || got[1].Name != "/wallet" {
 		t.Fatalf("palette in Saved Messages: %+v", got)
 	}
-	m.selectRow(indexOf(m.rows(), aiPeer))
+	m.gotoTab(tabAI)
+	m.focusTo(focusInput)
 	if got := m.palette(); len(got) != 1 || got[0].Name != "/model" {
 		t.Fatalf("palette in AI Chat: %+v", got)
 	}
-	m.selectRow(2) // the person's chat (0 Saved Messages, 1 AI Chat)
+	m.gotoTab(tabChats)
+	m.focusTo(focusInput)
+	m.selectRow(1) // the person's chat (0 Saved Messages)
 	m = typeText(m, "w")
 	v = ansi.Strip(m.View())
 	if !strings.Contains(v, "Wallet window") || strings.Contains(v, "/p2p") {

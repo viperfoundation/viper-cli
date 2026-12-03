@@ -29,7 +29,7 @@ A step-by-step run on the production relay with screenshots (Russian): [docs/rep
 | Esc | back to the list; close a window |
 | PgUp / PgDn | scroll the chat |
 | Ctrl+N | new chat: paste a public key (64 hex), optional local name. In someone's chat: their key is filled in and the cursor is on the name, so Enter saves them as a contact |
-| 1-5, Alt+1-5, Ctrl+←/→ | tabs: Contacts, Chats, AI Chat, Wallet, Profile. Plain digits switch where no text is typed (chat list, Contacts, Profile); Alt+digit and Ctrl+←/→ work anywhere. Chats shows the unread count. Contacts lists the people you named (Enter opens the chat); AI Chat is the local model alone; Wallet and Profile are full-screen tabs (Ctrl+W, Ctrl+P switch to them; Esc goes back to Chats) |
+| 1-5, Alt+1-5, Ctrl+←/→ | tabs: Contacts, Chats, AI Chat, Wallet, Profile. Plain digits switch where no text is typed (chat list, Contacts, Profile); Alt+digit and Ctrl+←/→ work anywhere. Chats shows the unread count. Contacts lists the people you named (Enter opens the chat); AI Chat keeps several conversations with the local model (see AI Chat below); Wallet and Profile are full-screen tabs (Ctrl+W, Ctrl+P switch to them; Esc goes back to Chats) |
 | Ctrl+P | my profile (tab 5): my public key, my @username and wallet address in full; Enter or `c` copies the key, `u` sets or changes the @username (4-32 of a-z 0-9 _ . -, no `.ton`; empty removes it; "taken" comes back from the relay), `w` opens the wallet |
 | Ctrl+W | Wallet window (below) |
 | `/` at the start of the input | command list (filtered as you type; ↑↓ choose, Tab or Enter completes) |
@@ -285,6 +285,7 @@ All files are read from and written to the **current directory**.
 | `client_private.key.enc` | Ed25519 private key (128 hex chars inside), encrypted. This is the identity and the TON wallet. See [Encryption at rest](#encryption-at-rest). | 0600 |
 | `client_key.txt` | Ed25519 public key, 64 hex chars (what `Your public key:` prints). | 0644 |
 | `viper_chats.json` | TUI only: contacts, chat log and unread counts, JSON, stored as `viper_chats.json.enc`, encrypted. Not with `-temp`. | 0600 |
+| `ai_chats.enc` | TUI only: the AI Chat conversations, encrypted with a key derived from the identity key (see [AI Chat](#ai-chat)). Not with `-temp`. | 0600 |
 | `seen_messages.json` | Replay protection: `<sender key>\|<message id hex>` → when it was first shown (unix time), for every message shown. Entries older than 30 days are dropped, and at most 5000 are kept (oldest out); a replay older than that would be shown again. Not a secret; safe to delete (replays of older messages then show again). | 0600 |
 | `config.json` | Public TON global network config; only its DHT static nodes are used, to find the relay. In the repo. | — |
 
@@ -292,6 +293,21 @@ All files are read from and written to the **current directory**.
 - An encrypted key that cannot be read is an error, never replaced. (Old plaintext layout: a `client_private.key` that is not 128 hex chars was silently replaced; that only applies to unit tests now.)
 - `-temp` never touches these files (its seen-set lives in memory).
 - `.gitignore` excludes `*.key`, `*_key.txt` and `.env`, so running the CLI inside the repo does not stage keys. Never commit them.
+
+## AI Chat
+
+Tab 3 (Alt+3) is a list of your conversations with the local model on the left (the same list as Chats: title = your first question, last answer as the preview, time) and the open conversation on the right. Only the open conversation's messages go to the model. Nothing goes to the relay.
+
+| Key | Action |
+|---|---|
+| ↑ ↓, Enter | choose a conversation, open it (Enter or Tab goes to the input) |
+| n or Ctrl+N | new conversation |
+| r | rename (type the title, Enter; Esc cancels) |
+| d | delete, then `y` confirms (any other key cancels) |
+
+An answer lands in the conversation that asked, even if you opened another one meanwhile. The first start moves the old single AI chat into the conversation `legacy`: it is written to `ai_chats.enc`, read back and compared, and only then removed from the chats file.
+
+Stored in `ai_chats.enc` next to `viper_chats.json.enc`, 0600, atomic writes. Format: `VIPERAI1\n`, version byte (1), 32-byte random salt, 24-byte random nonce, XChaCha20-Poly1305 of the JSON. Key = HKDF-SHA256(identity Ed25519 seed, salt, "viper-cli ai-chats v1"); magic, version and salt are authenticated (AAD); salt and nonce are new on every write. The identity key is itself in the password vault, so both the password and the identity are needed to read them. AI text is never written in plain, not to the log either. With `-temp` nothing is written. A file that does not open (changed, or written by another identity) is renamed `ai_chats.enc.bad-<time>`, an error is shown and it is never overwritten or deleted; with a new identity the old chats stay in that file.
 
 ## Encryption at rest
 

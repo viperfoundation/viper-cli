@@ -153,8 +153,8 @@ func TestTUISavedMessagesPinned(t *testing.T) {
 	a, b := peerKey(t), peerKey(t)
 	m = feed(m, incomingMsg{from: a, text: "older", at: time.Unix(100, 0)})
 	m = feed(m, incomingMsg{from: b, text: "newer", at: time.Unix(200, 0)})
-	if r := m.rows(); len(r) != 4 || r[0] != m.me || r[1] != aiPeer || r[2] != b || r[3] != a {
-		t.Fatalf("rows = %v, want saved, AI Chat, newest, older", r)
+	if r := m.rows(); len(r) != 3 || r[0] != m.me || r[1] != b || r[2] != a {
+		t.Fatalf("rows = %v, want saved, newest, older", r)
 	}
 	v := m.View()
 	for _, want := range []string{"Saved Messages", "notes to yourself", "encrypted end to end", "Ctrl+N"} {

@@ -1,17 +1,158 @@
 package main
 
-// AI Chat in the TUI: a pinned chat with the local model (-llm, -model). Its messages are stored on this computer only:
+// AI Chat in the TUI: conversations with the local model (-llm, -model). Its messages are stored on this computer only:
 // they never go to the relay, delivery polling, read receipts or presence (aiPeer is never a contact).
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
+	"sort"
+	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/viperfoundation/viper-cli/internal/aipack"
 )
 
-// aiPeer is the row id of AI Chat; not a hex key, so validPeerKey refuses it and it can never be sent to the relay.
+// aiPeer is the pre-conversations single AI Chat (migrated once, aistore.go). A conversation's peer id is "ai:<id>":
+// neither is a hex key, so validPeerKey refuses them and they can never be sent to the relay.
 const aiPeer = "ai"
+const aiPrefix = "ai:"
+
+func isAIPeer(p string) bool { return p == aiPeer || strings.HasPrefix(p, aiPrefix) }
+
+// aiConv is one AI conversation; its messages are chat messages with Peer "ai:<ID>" (kept in ai_chats.enc, not in the chats file).
+type aiConv struct {
+	ID      string `json:"id"`
+	Title   string `json:"title,omitempty"` // set by r (rename); empty = the first question
+	Created int64  `json:"created"`
+}
+
+func (s *chatStore) aiConv(peer string) *aiConv {
+	for i := range s.AIConvs {
+		if aiPrefix+s.AIConvs[i].ID == peer {
+			return &s.AIConvs[i]
+		}
+	}
+	return nil
+}
+
+func (s *chatStore) renameAI(peer, title string) {
+	if c := s.aiConv(peer); c != nil {
+		c.Title = strings.TrimSpace(title)
+	}
+}
+
+func (s *chatStore) deleteAI(peer string) {
+	kept := s.Messages[:0]
+	for _, x := range s.Messages {
+		if x.Peer != peer {
+			kept = append(kept, x)
+		}
+	}
+	s.Messages = kept
+	for i := range s.AIConvs {
+		if aiPrefix+s.AIConvs[i].ID == peer {
+			s.AIConvs = append(s.AIConvs[:i], s.AIConvs[i+1:]...)
+			break
+		}
+	}
+}
+
+// aiRows: the conversations, last activity first.
+func (m tuiModel) aiRows() []string {
+	last := map[string]int64{}
+	var keys []string
+	for _, c := range m.st.AIConvs {
+		last[aiPrefix+c.ID] = c.Created
+		keys = append(keys, aiPrefix+c.ID)
+	}
+	for _, x := range m.st.Messages {
+		if _, ok := last[x.Peer]; ok {
+			last[x.Peer] = max(last[x.Peer], x.At)
+		}
+	}
+	for i, j := 0, len(keys)-1; i < j; i, j = i+1, j-1 { // newest first on a tie
+		keys[i], keys[j] = keys[j], keys[i]
+	}
+	sort.SliceStable(keys, func(i, j int) bool { return last[keys[i]] > last[keys[j]] })
+	return keys
+}
+
+// aiTitle: a renamed title, else the first question trimmed, else "New chat".
+func (m tuiModel) aiTitle(peer string) string {
+	if c := m.st.aiConv(peer); c != nil && c.Title != "" {
+		return snip(c.Title, 40)
+	}
+	for _, x := range m.st.chat(peer) {
+		if x.Mine {
+			return snip(strings.TrimSpace(firstLine(x.Text)), 28)
+		}
+	}
+	if peer == aiPeer {
+		return "AI Chat"
+	}
+	return "New chat"
+}
+
+// newAIConv adds an empty conversation on top and opens it.
+func (m *tuiModel) newAIConv() {
+	b := make([]byte, 6)
+	rand.Read(b)
+	c := aiConv{ID: hex.EncodeToString(b), Created: m.now().Unix()}
+	m.st.AIConvs = append(m.st.AIConvs, c)
+	m.save()
+	m.selectRow(indexOf(m.aiRows(), aiPrefix+c.ID))
+	m.focusTo(focusInput)
+}
+
+// aiKey: n new, d delete (y confirms), r rename, on the AI Chat tab with the list focused.
+func (m tuiModel) aiKey(k tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
+	if m.tab != tabAI || m.ov != ovNone {
+		return m, nil, false
+	}
+	s := k.String()
+	if m.delAI != "" {
+		peer := m.delAI
+		m.delAI = ""
+		if s == "y" {
+			m.st.deleteAI(peer)
+			if len(m.st.AIConvs) == 0 {
+				m.newAIConv()
+			}
+			m.save()
+			m.selectRow(m.aiSel)
+			m.focusTo(focusList)
+			m.flash = "Conversation deleted"
+		} else {
+			m.flash = "Conversation kept"
+		}
+		return m, nil, true
+	}
+	if m.renAI != "" && s == "esc" {
+		m.renAI = ""
+		m.input.SetValue("")
+		m.focusTo(focusList)
+		return m, nil, true
+	}
+	if m.focus != focusList || m.renAI != "" {
+		return m, nil, false
+	}
+	switch s {
+	case "n":
+		m.newAIConv()
+	case "d":
+		m.delAI = m.current()
+	case "r":
+		m.renAI = m.current()
+		m.input.SetValue(m.aiTitle(m.renAI))
+		m.input.CursorEnd()
+		m.focusTo(focusInput)
+	default:
+		return m, nil, false
+	}
+	return m, nil, true
+}
 
 const aiSystem = "You are a helpful assistant inside the Viper messenger terminal client. Answer briefly."
 
@@ -24,6 +165,7 @@ type aiChat struct {
 }
 
 type aiReplyMsg struct {
+	peer  string // the conversation that asked: the answer goes there even if another is open now
 	text  string
 	viper bool // the answer cites Viper sources (the pack): a follow-up to it is about Viper
 	err   error
@@ -36,11 +178,11 @@ func (a aiChat) hint() string {
 }
 
 // addAI stores one AI Chat message; a received answer is not unread and not pending, so nothing sends it.
-func (m *tuiModel) addAI(text string, mine bool) {
+func (m *tuiModel) addAI(peer, text string, mine bool) {
 	now := m.now()
 	m.seq++
 	m.st.Messages = append(m.st.Messages, storedMsg{ID: fmt.Sprintf("ai-%d-%d", now.UnixNano(), m.seq),
-		Peer: aiPeer, Mine: mine, Text: text, At: now.Unix()})
+		Peer: peer, Mine: mine, Text: text, At: now.Unix()})
 	m.save()
 }
 
@@ -50,11 +192,12 @@ func (m tuiModel) askAI(text string) (tea.Model, tea.Cmd) {
 		m.flash = "still answering the last question"
 		return m, nil
 	}
-	m.addAI(text, true)
+	peer := m.current()
+	m.addAI(peer, text, true)
 	m.scroll = 0
 	m.ai.busy = true
 	turns := []chatTurn{{"system", aiSystem}}
-	chat := m.st.chat(aiPeer)
+	chat := m.st.chat(peer) // this conversation only
 	if len(chat) > maxContext {
 		chat = chat[len(chat)-maxContext:]
 	}
@@ -69,13 +212,13 @@ func (m tuiModel) askAI(text string) (tea.Model, tea.Cmd) {
 		history := packTurns(chat[:len(chat)-1])
 		return m, func() tea.Msg {
 			r, err := pack(text, history)
-			return aiReplyMsg{text: r.Text, viper: len(r.Sources) > 0, err: err}
+			return aiReplyMsg{peer: peer, text: r.Text, viper: len(r.Sources) > 0, err: err}
 		}
 	}
 	call := m.ai.call
 	return m, func() tea.Msg {
 		text, err := call(turns)
-		return aiReplyMsg{text: text, err: err}
+		return aiReplyMsg{peer: peer, text: text, err: err}
 	}
 }
 
@@ -86,7 +229,10 @@ func (m tuiModel) aiReply(msg aiReplyMsg) (tea.Model, tea.Cmd) {
 		m.flash = "AI Chat: " + msg.err.Error()
 		return m, nil
 	}
-	m.addAI(stripSourceLine(msg.text), false)
+	if msg.peer != aiPeer && m.st.aiConv(msg.peer) == nil { // deleted while the model was thinking
+		return m, nil
+	}
+	m.addAI(msg.peer, stripSourceLine(msg.text), false)
 	if msg.viper {
 		m.st.Messages[len(m.st.Messages)-1].Viper = true
 		m.save()

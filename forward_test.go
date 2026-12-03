@@ -43,8 +43,8 @@ func TestForwardTargetsExcludeAIChat(t *testing.T) {
 			t.Fatal("AI Chat must not be a forward target")
 		}
 	}
-	if !strings.Contains(strings.Join(m.rows(), ","), aiPeer) {
-		t.Fatal("AI Chat still a chat row")
+	if strings.Contains(strings.Join(m.rows(), ","), aiPrefix) {
+		t.Fatal("AI conversations must not be Chats rows")
 	}
 }
 
@@ -58,11 +58,12 @@ func TestForwardedBubbleShowsHeader(t *testing.T) {
 
 func TestForwardAIAnswerToAPerson(t *testing.T) {
 	m, peer := selTUI(t)
-	m.addAI("2+2?", true)
-	m.addAI("<think>x</think>4", false)
+	m.gotoTab(tabAI)
+	ai := m.current()
+	m.addAI(ai, "2+2?", true)
+	m.addAI(ai, "<think>x</think>4", false)
 	var to, text string
 	m.send = func(p, txt, id string) error { to, text = p, txt; return nil }
-	m.sel = indexOf(m.rows(), aiPeer)
 	m.focusTo(focusInput)
 	m, _ = press(m, kUp, kEnter, kRune('f'))
 	for i := 0; m.forwardTargets()[m.msel.pickSel] != peer && i < 10; i++ {
