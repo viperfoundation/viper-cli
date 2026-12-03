@@ -1148,7 +1148,12 @@ func runTUI(serverKey, addr string, temp bool, net string, cfg walletConfig, p2p
 	}
 	st, loadErr := loadStore(path)
 	m := newTUI(st, publicKeyToHex(client.publicKey), serverKey)
-	m.ai = newAIChat(llmURL, model)
+	var lm *localModel
+	if llmURL == "" { // no -llm: the TUI starts (or reuses) a local mlx_lm.server on the first question
+		m.ai, lm = newLocalAIChat(model)
+	} else {
+		m.ai = newAIChat(llmURL, model)
+	}
 	client.p2p.allowCSV(p2pAllow)
 	m.wallet = newWalletCtl(client.privateKey, net, cfg)
 	m.p2p, m.p2pConnect = &client.p2p, client.p2pConnect
@@ -1181,6 +1186,9 @@ func runTUI(serverKey, addr string, temp bool, net string, cfg walletConfig, p2p
 		p.Send(online)
 	}()
 	_, err = p.Run()
+	if lm != nil {
+		lm.stop()
+	}
 	if client.getPeer() != nil {
 		client.Disconnect()
 	}

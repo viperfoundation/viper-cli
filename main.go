@@ -1432,7 +1432,8 @@ func main() {
 	addrFlag := flag.String("addr", os.Getenv("VIPER_RELAY_ADDR"), "relay address host:port; skips the DHT (default $VIPER_RELAY_ADDR)")
 	botFile := flag.String("bot", "", "bot mode: answer incoming messages with a local model; the file is the persona (system prompt)")
 	model := flag.String("model", "gpt-oss:20b", "bot: model name sent to the model server")
-	llmURL := flag.String("llm", "http://localhost:11434", "bot: OpenAI-compatible model server (Ollama by default; any server with /v1/chat/completions)")
+	llmURL := flag.String("llm", "http://localhost:11434", "bot: OpenAI-compatible model server (Ollama by default; any server with /v1/chat/completions); TUI AI Chat: without -llm it starts mlx_lm.server itself")
+	aiModel := flag.String("ai-model", "gpt-oss", "TUI AI Chat without -llm: gpt-oss (20B, ~12 GB), qwen (Qwen3-0.6B, small) or a Hugging Face MLX model id")
 	to := flag.String("to", "", "bot: talk only to this public key")
 	first := flag.String("first", "", "bot: send this first message to -to")
 	turns := flag.Int("turns", 0, "bot: exit after sending this many messages (0 = no limit)")
@@ -1485,7 +1486,13 @@ func main() {
 
 	// A person at a terminal gets the full-screen UI (tui.go); -plain, -bot and pipes keep the line interface below.
 	if useTUI(*plain, *botFile != "", isTerminal(os.Stdin), isTerminal(os.Stdout)) {
-		runTUI(serverKey, *addrFlag, *tempMode, *netFlag, walletCfg, *p2pAllow, *llmURL, *model)
+		tuiLLM, tuiModel := "", *aiModel // no -llm: AI Chat runs its own local server
+		flag.Visit(func(f *flag.Flag) {
+			if f.Name == "llm" {
+				tuiLLM, tuiModel = *llmURL, *model
+			}
+		})
+		runTUI(serverKey, *addrFlag, *tempMode, *netFlag, walletCfg, *p2pAllow, tuiLLM, tuiModel)
 		return
 	}
 
