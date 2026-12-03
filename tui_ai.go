@@ -10,6 +10,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/viperfoundation/viper-cli/internal/aipack"
 )
 
 // aiPeer is the row id of AI Chat; not a hex key, so validPeerKey refuses it and it can never be sent to the relay.
@@ -21,12 +22,14 @@ const aiSystem = "You are a helpful assistant inside the Viper messenger termina
 type aiChat struct {
 	call       func(msgs []chatTurn) (string, error)
 	url, model string
-	busy       bool // a question is on the wire (one at a time; "thinking…" shows)
+	pack       func(question string, history []aipack.Turn) (aipack.Result, error) // Qwen Pack Light (tui_ai_pack.go); nil without a local server
+	busy       bool                                                                // a question is on the wire (one at a time; "thinking…" shows)
 }
 
 type aiReplyMsg struct {
-	text string
-	err  error
+	text  string
+	viper bool // the answer cites Viper sources (the pack): a follow-up to it is about Viper
+	err   error
 }
 
 func newAIChat(url, model string) aiChat {
@@ -73,6 +76,13 @@ func (m tuiModel) askAI(text string) (tea.Model, tea.Cmd) {
 		}
 		turns = append(turns, chatTurn{role, s.Text})
 	}
+	if pack := m.ai.pack; pack != nil && isPackModel(m.ai.model) {
+		history := packTurns(chat[:len(chat)-1])
+		return m, func() tea.Msg {
+			r, err := pack(text, history)
+			return aiReplyMsg{text: r.Text, viper: len(r.Sources) > 0, err: err}
+		}
+	}
 	call := m.ai.call
 	return m, func() tea.Msg {
 		text, err := call(turns)
@@ -88,5 +98,9 @@ func (m tuiModel) aiReply(msg aiReplyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	m.addAI(stripSourceLine(msg.text), false)
+	if msg.viper {
+		m.st.Messages[len(m.st.Messages)-1].Viper = true
+		m.save()
+	}
 	return m, nil
 }

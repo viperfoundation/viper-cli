@@ -17,6 +17,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/viperfoundation/viper-cli/internal/aipack"
 )
 
 const (
@@ -33,6 +35,7 @@ type localModel struct {
 	mu    sync.Mutex
 	url   string      // "" until up
 	cmd   *osexec.Cmd // nil when reusing someone else's server
+	pack  packHost    // Qwen Pack Light's in-process engine (tui_ai_pack.go)
 }
 
 func (l *localModel) get() string {
@@ -111,7 +114,7 @@ func (l *localModel) ensure() (string, error) {
 		return l.url, nil
 	}
 	model := l.get()
-	isPath := strings.HasPrefix(model, "/") || strings.HasPrefix(model, packPrefix)
+	isPath := strings.HasPrefix(model, "/")
 	want := model // a local dir is only ever served by our own server: never reuse, and any model list means ready
 	if isPath {
 		want = ""
@@ -124,17 +127,11 @@ func (l *localModel) ensure() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	var cmd *osexec.Cmd
-	if dir, ok := strings.CutPrefix(model, packPrefix); ok { // Qwen Pack Light: langchain-gpt's serve06.py
-		cmd = osexec.Command(filepath.Join(dir, ".venv", "bin", "python"), "serve06.py", "--port", fmt.Sprint(port))
-		cmd.Dir, want = dir, packModel
-	} else {
-		bin, err := mlxServerPath()
-		if err != nil {
-			return "", err
-		}
-		cmd = osexec.Command(bin, "--model", model, "--host", "127.0.0.1", "--port", fmt.Sprint(port))
+	bin, err := mlxServerPath()
+	if err != nil {
+		return "", err
 	}
+	cmd := osexec.Command(bin, "--model", model, "--host", "127.0.0.1", "--port", fmt.Sprint(port))
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // stop() ends its whole group
 	if f, err := os.OpenFile("viper-ai-server.log", os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
 		cmd.Stdout, cmd.Stderr = f, f
@@ -169,6 +166,7 @@ func (l *localModel) stop() {
 		_ = syscall.Kill(-l.cmd.Process.Pid, syscall.SIGTERM)
 	}
 	l.cmd, l.url = nil, ""
+	l.pack.close()
 }
 
 // newLocalAIChat is AI Chat backed by localModel: the first question starts the server.
@@ -182,6 +180,14 @@ func newLocalAIChat(model string) (aiChat, *localModel) {
 			return "", err
 		}
 		return chatCompletion(client, u, lm.get(), msgs)
+	}
+	a.pack = func(question string, history []aipack.Turn) (aipack.Result, error) {
+		dir, _ := strings.CutPrefix(lm.get(), packPrefix)
+		eng, err := lm.pack.get(dir)
+		if err != nil {
+			return aipack.Result{}, err
+		}
+		return askPack(eng, question, history)
 	}
 	return a, lm
 }
