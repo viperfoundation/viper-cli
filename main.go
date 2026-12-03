@@ -205,12 +205,12 @@ func (c *ClientRelay) tryDecryptMessage(content string, senderPubKeyHex string) 
 	}
 
 	// Decrypt using X25519 ECDH
-	plaintext, err := decryptMessage(c.x25519PrivateKey, senderX25519PubKey, nonce, ciphertext)
+	plaintext, v3, err := decryptMessageInfo(c.x25519PrivateKey, senderX25519PubKey, nonce, ciphertext)
 	if err != nil {
 		return content + fmt.Sprintf(" (Decryption failed: %v)", err)
 	}
 
-	return string(plaintext) + " (decrypted)"
+	return c.openPlain(senderPubKeyHex, plaintext, v3) + " (decrypted)"
 }
 
 // Chat structures for RLDP chat functionality
@@ -274,6 +274,10 @@ type ClientRelay struct {
 	onMessage func(from, messageIDHex, text string)
 	// onControl, if set, gets app control text (READ_UP_TO:<ms>) from a peer; it is never printed.
 	onControl func(from, text string)
+	// v3Peers: peers pinned as v3-capable (vcap.go); onPin tells the store (nil = nothing to save).
+	v3Mu    sync.Mutex
+	v3Peers map[string]bool
+	onPin   func(peer string)
 	// onPresence, if set, gets every pushed presence.update (TUI online dots).
 	onPresence func(key string, online bool)
 	// onReaction, if set, gets every incoming chat.reaction (from, message id hex, emoji); reaction.go.
@@ -1137,7 +1141,20 @@ func (c *ClientRelay) sealedMessage(targetPubKey, message string) (ChatMessage, 
 	}
 
 	// The chat body, as the app seals it: v3 (ephemeral key per message) under -enc v3, else v1. Notes to self too.
-	nonce, ciphertext, err := encryptMessageForwardSecret(c.x25519PrivateKey, targetX25519PubKey, []byte(message))
+	var nonce, ciphertext []byte
+	var err error
+	self := targetPubKey == publicKeyToHex(c.publicKey)
+	switch {
+	case self || forceV1.Load() || modernEncryption.Load(): // notes to self, -enc v1, -enc v3: as before
+		nonce, ciphertext, err = encryptMessageForwardSecret(c.x25519PrivateKey, targetX25519PubKey, []byte(message))
+	case c.isV3Peer(targetPubKey): // pinned: v3, no marker
+		nonce, ciphertext, err = encryptMessageV3(c.x25519PrivateKey, targetX25519PubKey, []byte(message))
+	default: // auto, peer unknown: v1, and ordinary text announces that we read v3 (vcap.go)
+		if !isControlText(message) {
+			message = addVcap(message)
+		}
+		nonce, ciphertext, err = encryptMessageV1(c.x25519PrivateKey, targetX25519PubKey, []byte(message))
+	}
 	if err != nil {
 		return ChatMessage{}, fmt.Errorf("failed to encrypt message: %v", err)
 	}
@@ -1394,9 +1411,9 @@ func (c *ClientRelay) historyContent(m StoredMessage) (content string, ok bool) 
 					if err == nil {
 						// Decrypt message
 						fmt.Printf("%s Attempting to decrypt with sender X25519 key: %x\n", tag("crypto"), senderX25519PubKey)
-						plaintext, err := decryptMessage(c.x25519PrivateKey, senderX25519PubKey, nonce, ciphertext)
+						plaintext, v3, err := decryptMessageInfo(c.x25519PrivateKey, senderX25519PubKey, nonce, ciphertext)
 						if err == nil {
-							messageContent = string(plaintext)
+							messageContent = c.openPlain(m.From, plaintext, v3)
 							fmt.Printf("%s Successfully decrypted history message: %s\n", tag("crypto"), messageContent)
 						} else if m.From == publicKeyToHex(c.publicKey) && m.To != m.From && isForwardSecretEnvelope(ciphertext) {
 							messageContent = sentV3Label // ours, v3: its ephemeral key was wiped when it was sent
@@ -1457,8 +1474,8 @@ func main() {
 	first := flag.String("first", "", "bot: send this first message to -to")
 	turns := flag.Int("turns", 0, "bot: exit after sending this many messages (0 = no limit)")
 	plain := flag.Bool("plain", false, "line interface with explicit commands (for AI agents and scripts); automatic when not a terminal and with -bot")
-	enc := flag.String("enc", map[bool]string{false: "v1", true: "v3"}[modernEncryption.Load()],
-		"record format for messages you send: v1 (every app build reads it) or v3 (ephemeral key per message; app builds with ton-whisper e0f6c87+ only). Default v3 when VIPER_MSG_V2=1. Reading: all formats")
+	enc := flag.String("enc", map[bool]string{false: "auto", true: "v3"}[modernEncryption.Load()],
+		"record format for messages you send: auto (v1 + a capability marker until the peer is known to read v3, then v3), v1 (force legacy, no marker) or v3 (force v3 to everyone; app builds with ton-whisper e0f6c87+ only). Default v3 when VIPER_MSG_V2=1. Reading: all formats")
 	p2pAllow := flag.String("p2p-allow", "", "comma-separated public keys whose P2P offers are accepted (keys used with /p2p are added too)")
 	netFlag := flag.String("net", "mainnet", "TON network for /wallet: mainnet (default) or testnet")
 	pwFile := flag.String("password-file", "", "file holding the password of the encrypted key and chats (for -bot and scripts; must not be group/world readable)")
@@ -1483,12 +1500,13 @@ func main() {
 	if len(args) > 0 {
 		serverKey = args[0]
 	}
-	v3, err := parseEnc(*enc)
+	encMode, err := parseEnc(*enc)
 	if err != nil {
 		fmt.Println(tag("warn") + " " + err.Error())
 		os.Exit(1)
 	}
-	modernEncryption.Store(v3)
+	modernEncryption.Store(encMode == "v3")
+	forceV1.Store(encMode == "v1")
 	if *first != "" && (*to == "" || *botFile == "") {
 		fmt.Println(tag("warn") + " -first needs -bot and -to")
 		os.Exit(1)

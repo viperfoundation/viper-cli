@@ -21,16 +21,14 @@ import (
 	"golang.org/x/crypto/hkdf"
 )
 
-// parseEnc reads -enc: "v1" (default, every app build reads it) or "v3" (chat bodies get an ephemeral key per message;
-// app builds with ton-whisper e0f6c87 or later read it). v2 is not a choice: the app never sends a chat body in v2.
-func parseEnc(s string) (v3 bool, err error) {
+// parseEnc reads -enc: "auto" (default: v1 + capability marker until the peer is known to read v3, then v3), "v1" (force
+// legacy, no marker) or "v3" (force v3 to everyone; app builds with ton-whisper e0f6c87+ only). v2 is not a choice.
+func parseEnc(s string) (string, error) {
 	switch s {
-	case "v1":
-		return false, nil
-	case "v3":
-		return true, nil
+	case "auto", "v1", "v3":
+		return s, nil
 	}
-	return false, fmt.Errorf("-enc %q: want v1 or v3", s)
+	return "", fmt.Errorf("-enc %q: want auto, v1 or v3", s)
 }
 
 // ---------------------------------------------------------------------------
@@ -77,6 +75,9 @@ const (
 // Send-side switch. Off until the fleet can read the modern format: an older
 // peer would drop the message. Reading every format is always on.
 var modernEncryption atomic.Bool
+
+// forceV1 (-enc v1): legacy only, no capability marker (testing). Off = auto, see vcap.go.
+var forceV1 atomic.Bool
 
 func init() {
 	if os.Getenv("VIPER_MSG_V2") == "1" {
@@ -429,11 +430,22 @@ func encryptMessageV1(x25519PrivKey [32]byte, peerX25519PubKey [32]byte, plainte
 // the same byte by chance (1 in 256), a failed modern open falls through to the
 // older formats rather than dropping the message.
 func decryptMessage(x25519PrivKey [32]byte, peerX25519PubKey [32]byte, nonce, ciphertext []byte) ([]byte, error) {
+	pt, _, err := decryptMessageInfo(x25519PrivKey, peerX25519PubKey, nonce, ciphertext)
+	return pt, err
+}
+
+// decryptMessageInfo is decryptMessage that also says whether the record opened as v3.
+func decryptMessageInfo(x25519PrivKey [32]byte, peerX25519PubKey [32]byte, nonce, ciphertext []byte) (pt []byte, v3 bool, err error) {
 	if len(ciphertext) > 1+msgV3EphLen+msgV2SaltLen && ciphertext[0] == msgV3Marker {
 		if plaintext, err := decryptMessageV3(x25519PrivKey, peerX25519PubKey, nonce, ciphertext); err == nil {
-			return plaintext, nil
+			return plaintext, true, nil
 		}
 	}
+	pt, err = decryptLegacy(x25519PrivKey, peerX25519PubKey, nonce, ciphertext)
+	return pt, false, err
+}
+
+func decryptLegacy(x25519PrivKey [32]byte, peerX25519PubKey [32]byte, nonce, ciphertext []byte) ([]byte, error) {
 	if len(ciphertext) > 1+msgV2SaltLen && ciphertext[0] == msgV2Marker {
 		if plaintext, err := decryptMessageV2(x25519PrivKey, peerX25519PubKey, nonce, ciphertext); err == nil {
 			return plaintext, nil

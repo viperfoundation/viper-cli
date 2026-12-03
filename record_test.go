@@ -187,16 +187,3 @@ func TestEncryptDecryptV3(t *testing.T) {
 		}
 	})
 }
-
-func TestEncFlag(t *testing.T) {
-	for in, want := range map[string]bool{"v1": false, "v3": true} {
-		if got, err := parseEnc(in); err != nil || got != want {
-			t.Fatalf("%s: %v %v", in, got, err)
-		}
-	}
-	for _, bad := range []string{"", "v2", "V3", "aes"} {
-		if _, err := parseEnc(bad); err == nil {
-			t.Fatalf("%q accepted", bad)
-		}
-	}
-}

@@ -18,7 +18,8 @@ import (
 func TestWireMatchesApp(t *testing.T) {
 	a, b := newParty(t), newParty(t)
 	for _, v3 := range []bool{false, true} {
-		useV3(t, v3)
+		mode := map[bool]string{false: "v1", true: "v3"}[v3]
+		useEnc(t, mode) // forced formats: no capability marker in the plaintext
 		m := sealed(t, a, b, "hello app")
 		parts := strings.Split(m.Content, "|")
 		if len(parts) != 4 || parts[0] != "1" || parts[1] != "ENC" {
@@ -30,7 +31,6 @@ func TestWireMatchesApp(t *testing.T) {
 			t.Fatalf("v3=%v the app cannot open the CLI box: %v", v3, err)
 		}
 		// and the other way: the app's box in the app's wire form is shown by the CLI, live and from history
-		mode := map[bool]string{false: "v1", true: "v3"}[v3]
 		an, act, err := appref.Seal(mode, b.xPriv, a.xPub, []byte("hello cli"))
 		if err != nil {
 			t.Fatal(err)

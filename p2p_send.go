@@ -5,8 +5,6 @@ package main
 
 import (
 	"context"
-	"encoding/base64"
-	"fmt"
 	"log"
 	"time"
 
@@ -28,26 +26,11 @@ func (c *ClientRelay) trySendDirect(peer, text, storeID string) bool {
 		log.Printf("%s send %s: no live link, relay", tag("p2p"), storeID)
 		return false
 	}
-	peerPub, err := hexToPublicKey(peer)
+	msg, err := c.sealedMessage(peer, text) // the same seal as the relay path (vcap.go)
 	if err != nil {
 		return false
 	}
-	peerX, err := ed25519PublicKeyToX25519(peerPub)
-	if err != nil {
-		return false
-	}
-	// v1 envelope, as the app sends over a link (p2p_direct_send.go); the relay copy may be v3
-	nonce, ct, err := encryptMessageV1(c.x25519PrivateKey, peerX, []byte(text))
-	if err != nil {
-		return false
-	}
-	msg := ChatMessage{
-		From:      publicKeyToHex(c.publicKey),
-		To:        peer,
-		Content:   fmt.Sprintf("1|ENC|%s|%s", base64.StdEncoding.EncodeToString(nonce), base64.StdEncoding.EncodeToString(ct)),
-		Timestamp: time.Now().Unix(),
-		MessageID: wireMessageID(storeID), // the stored id: the relay fallback uses it too
-	}
+	msg.MessageID = wireMessageID(storeID) // the stored id: the relay fallback uses it too
 	payload, err := tl.Serialize(msg, true)
 	if err != nil {
 		return false

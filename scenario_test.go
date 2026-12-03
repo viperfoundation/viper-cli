@@ -249,7 +249,7 @@ func TestScenarioTwoUsersChat(t *testing.T) {
 	if m := h.next(t, bob.hex()); m.From != alice.hex() {
 		t.Fatalf("bob got %+v", m)
 	}
-	run(t, cb, "/msg "+alice.hex()+" ok, 6 it is")
+	run(t, cb, "/msg "+alice.hex()+" ok, 6 it is") // alice's text carried the marker: bob pinned her, this is v3
 	h.next(t, alice.hex())
 
 	for _, side := range []struct {
@@ -257,7 +257,7 @@ func TestScenarioTwoUsersChat(t *testing.T) {
 		peer party
 		mine string
 		them string
-	}{{ca, bob, "meet at the north gate at 6", "ok, 6 it is"}, {cb, alice, "ok, 6 it is", "meet at the north gate at 6"}} {
+	}{{ca, bob, "meet at the north gate at 6", "ok, 6 it is"}, {cb, alice, sentV3Label, "meet at the north gate at 6"}} {
 		out := run(t, side.c, "/history "+side.peer.hex())
 		mustContain(t, out, "[info] History size: 2 messages", "] You: "+side.mine+"\n", "] "+side.peer.hex()[:8]+"...: "+side.them+"\n")
 	}
