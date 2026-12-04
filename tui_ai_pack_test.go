@@ -160,7 +160,11 @@ func TestAIChatWithThePackShowsTheEngineError(t *testing.T) {
 	m = typeText(m, "hi")
 	m, cmd := press(m, kEnter)
 	m = feed(m, cmd())
-	if m.ai.busy || !strings.Contains(m.flash, "native engine not built") {
+	want := "native engine not built" // the native build gets as far as loading, and says what is missing
+	if nativeBuilt {
+		want = "config.json"
+	}
+	if m.ai.busy || !strings.Contains(m.flash, want) {
 		t.Fatalf("flash %q", m.flash)
 	}
 	for _, x := range m.st.chat(m.current()) {
