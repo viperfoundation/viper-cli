@@ -149,6 +149,7 @@ type tuiModel struct {
 	rx              reactPicker                                  // the reactions picker (tui_react.go)
 	am              *aiModels                                    // AI Chat model catalogue and downloads (tui_ai_models.go)
 	mp              modelPicker                                  // the model picker (tui_ai_picker.go)
+	voice           *voiceState                                  // AI Chat voice mode, nil when off (tui_voice.go)
 	tab             tabID                                        // Contacts, Chats or AI Chat (tui_tabs.go); Wallet and Profile follow m.ov
 	csel            int                                          // selected row of the Contacts tab
 	username        string                                       // my @username on the relay ("" = none)
@@ -290,6 +291,9 @@ func (m *tuiModel) focusTo(f focusArea) {
 
 func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if nm, cmd, ok := m.modelMsg(msg); ok { // model downloads (tui_ai_picker.go)
+		return nm, cmd
+	}
+	if nm, cmd, ok := m.voiceMsg(msg); ok { // voice mode (tui_voice.go); it also takes aiReplyMsg
 		return nm, cmd
 	}
 	if nm, ok := m.nameMsgs(msg); ok { // username answers (tui_tabs.go)
@@ -615,6 +619,9 @@ func (m *tuiModel) openNaming() {
 
 func (m tuiModel) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	m.flash = ""
+	if m.voice != nil { // voice mode takes every key (tui_voice.go)
+		return m.voiceKey(k)
+	}
 	if m.noTyping() && m.delAI == "" { // a confirm (delete, remove, send) still needs a plain Latin y
 		k = latinKey(k) // command letters work in the Russian layout too
 	}
@@ -747,6 +754,9 @@ func (m tuiModel) sendInput() (tea.Model, tea.Cmd) {
 	if isAIPeer(m.current()) { // AI Chat never reaches m.send, the relay or commands
 		if text == "/model" {
 			return m.openModels()
+		}
+		if text == "/voice" {
+			return m.openVoice()
 		}
 		return m.askAI(text)
 	}
@@ -956,6 +966,9 @@ func (m tuiModel) View() string {
 		body = place(body, m.reactView(), w)
 	case ovModels:
 		body = place(body, m.modelsView(), w)
+	}
+	if m.voice != nil {
+		body = place(body, m.voiceView(), w)
 	}
 	body = m.selOverlay(body, lw, bodyH, w) // tui_select.go
 	if items := m.palette(); len(items) > 0 {
