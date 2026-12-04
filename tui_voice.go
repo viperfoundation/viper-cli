@@ -75,10 +75,13 @@ var whisperTokFiles = []hfFile{
 	{"tokenizer.json", 2_480_617, "6d8cbd7cd0d8d5815e478dac67b85a26bbe77c1f5e0c6d76d1ce2abc0e5f21ca"},
 }
 
-func whisperDir() string          { return filepath.Join(aiModelsDir(), whisperID) }
-func whisperModelDir() string     { return filepath.Join(whisperDir(), whisperVariant) }
-func whisperTokDir() string       { return filepath.Join(whisperDir(), "tokenizer") }
-func whisperInstalled() bool      { _, err := os.Stat(filepath.Join(whisperDir(), verifiedMark)); return err == nil }
+func whisperDir() string      { return filepath.Join(aiModelsDir(), whisperID) }
+func whisperModelDir() string { return filepath.Join(whisperDir(), whisperVariant) }
+func whisperTokDir() string   { return filepath.Join(whisperDir(), "tokenizer") }
+func whisperInstalled() bool {
+	_, err := os.Stat(filepath.Join(whisperDir(), verifiedMark))
+	return err == nil
+}
 func whisperTotal() (total int64) {
 	for _, f := range append(append([]hfFile{}, whisperFiles...), whisperTokFiles...) {
 		total += f.Size
@@ -131,6 +134,7 @@ type voiceState struct {
 	phase  voicePhase
 	peer   string // the conversation voice mode was opened in
 	heard  string
+	fixing bool // the chat model is fixing what Whisper heard (voiceFixPrompt)
 	answer string
 	err    string
 	t      float64
@@ -155,7 +159,69 @@ type (
 		err  error
 	}
 	voiceSpoken struct{}
+	voiceFixed  struct{ heard, text string }
 )
+
+// voiceFixPrompt is the app's AIOrbTranscriptFix (Viper/AIOrbVoice.swift): the chat model rewrites what Whisper
+// heard as the user most likely said it, names only toward the contacts listed.
+func voiceFixPrompt(heard string, contacts []string) string {
+	list := ""
+	if len(contacts) > 0 {
+		list = "\nContacts:\n" + strings.Join(contacts, "\n") + "\n"
+	}
+	return "The text below is a speech-recognition transcript of what a user said to the assistant of Viper Messenger. " +
+		"Recognition is fast but makes mistakes: misheard words, wrong word boundaries, names written by their sound. " +
+		"Rewrite it as the user most likely said it, in the same language. Change a name only to a contact from the list " +
+		"when it sounds like that contact. Do not answer it and add nothing. Reply with the corrected text only.\n" +
+		list + "\nTranscript: " + heard
+}
+
+// voiceFixAccept takes the model's first line as the fix, or keeps what was heard when it is empty or far too long
+// (an answer, not a fix).
+func voiceFixAccept(raw, heard string) string {
+	t := ""
+	for _, l := range strings.Split(cleanAI(raw), "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			t = l
+			break
+		}
+	}
+	for _, p := range []string{"Transcript:", "Corrected:", "Corrected text:"} {
+		t = strings.TrimSpace(strings.TrimPrefix(t, p))
+	}
+	t = strings.Trim(t, "\"'«»“”")
+	if t == "" || len([]rune(t)) > len([]rune(heard))*2+20 {
+		return heard
+	}
+	return t
+}
+
+// voiceContacts: the names of the contacts the user chose, for the fix.
+func (m tuiModel) voiceContacts() []string {
+	var out []string
+	for _, c := range m.st.Contacts {
+		if !c.Auto && strings.TrimSpace(c.Name) != "" {
+			out = append(out, c.Name)
+		}
+	}
+	return out
+}
+
+// fixCmd asks the open conversation's model to fix the transcript; the Viper pack answers only from its guides,
+// so there (and on any error) the text goes on as heard.
+func (m tuiModel) fixCmd(heard string) tea.Cmd {
+	if m.ai.call == nil || (m.ai.pack != nil && isPackModel(m.ai.model)) {
+		return func() tea.Msg { return voiceFixed{heard, heard} }
+	}
+	call, prompt := m.ai.call, voiceFixPrompt(heard, m.voiceContacts())
+	return func() tea.Msg {
+		r, err := call([]chatTurn{{"user", prompt}})
+		if err != nil {
+			return voiceFixed{heard, heard}
+		}
+		return voiceFixed{heard, voiceFixAccept(r, heard)}
+	}
+}
 
 func voiceTickCmd() tea.Cmd {
 	return tea.Tick(80*time.Millisecond, func(time.Time) tea.Msg { return voiceTick{} })
@@ -269,8 +335,14 @@ func (m tuiModel) voiceMsg(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 		if text == "" || m.current() != v.peer {
 			return m, m.listenCmd(), true
 		}
-		v.heard, v.phase = text, vThink
-		nm, cmd := m.askAI(text)
+		v.heard, v.phase, v.fixing = text, vThink, true
+		return m, m.fixCmd(text), true
+	case voiceFixed:
+		if v == nil || v.phase != vThink || !v.fixing || msg.heard != v.heard || m.current() != v.peer {
+			return m, nil, true
+		}
+		v.fixing, v.heard = false, msg.text
+		nm, cmd := m.askAI(msg.text)
 		return nm, cmd, true
 	case aiReplyMsg:
 		nm, cmd := m.aiReply(msg)
@@ -445,6 +517,9 @@ func (m tuiModel) voiceView() string {
 		sub = "speak; a pause sends it · Enter sends now"
 	case vThink:
 		title = "Thinking…"
+		if v.fixing {
+			title = "Checking what I heard…"
+		}
 		sub = "you: " + v.heard
 	case vSpeak:
 		title = "Speaking…"

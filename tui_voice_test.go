@@ -55,7 +55,16 @@ func TestVoiceHeardAsksTheModelAndEscLeaves(t *testing.T) {
 	m.voice.phase = vListen
 	nm, cmd, ok := m.voiceMsg(voiceHeardMsg{text: " привет "})
 	m = nm.(tuiModel)
-	if !ok || m.voice.phase != vThink || m.voice.heard != "привет" || !m.ai.busy || cmd == nil {
+	if !ok || !m.voice.fixing || cmd == nil {
+		t.Fatalf("heard: not fixing first")
+	}
+	fixed := cmd().(voiceFixed)
+	if fixed.heard != "привет" || fixed.text != "ok" { // the fake model answers "ok" to the fix prompt too
+		t.Fatalf("fix: %#v", fixed)
+	}
+	nm, cmd, _ = m.voiceMsg(voiceFixed{"привет", "привет"})
+	m = nm.(tuiModel)
+	if m.voice.phase != vThink || m.voice.fixing || m.voice.heard != "привет" || !m.ai.busy || cmd == nil {
 		t.Fatalf("heard: phase %d heard %q busy %v", m.voice.phase, m.voice.heard, m.ai.busy)
 	}
 	if msg := cmd(); msg != nil {
@@ -68,5 +77,26 @@ func TestVoiceHeardAsksTheModelAndEscLeaves(t *testing.T) {
 	m = nm2.(tuiModel)
 	if m.voice != nil || f.cancels != 1 {
 		t.Fatalf("esc: voice %v cancels %d", m.voice, f.cancels)
+	}
+}
+
+// The fix is the app's: names only toward listed contacts; a long reply (an answer) or an empty one keeps the heard text.
+func TestVoiceFixPromptAndAccept(t *testing.T) {
+	p := voiceFixPrompt("напиши боре", []string{"Боря"})
+	if !strings.Contains(p, "Contacts:\nБоря") || !strings.HasSuffix(p, "Transcript: напиши боре") {
+		t.Fatalf("%q", p)
+	}
+	if strings.Contains(voiceFixPrompt("x", nil), "Contacts:") {
+		t.Fatal("no contacts, no list")
+	}
+	cases := map[string]string{
+		"<think>hm</think>\nCorrected: \"Напиши Боре\"\nextra": "Напиши Боре",
+		"":                           "напиши боре",
+		strings.Repeat("слово ", 20): "напиши боре",
+	}
+	for raw, want := range cases {
+		if got := voiceFixAccept(raw, "напиши боре"); got != want {
+			t.Fatalf("%q -> %q, want %q", raw, got, want)
+		}
 	}
 }
