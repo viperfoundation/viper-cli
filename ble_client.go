@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"encoding/hex"
+	"flag"
 	"fmt"
 	"strconv"
 	"strings"
@@ -15,6 +16,18 @@ import (
 
 // bleEnabled is the -ble flag.
 var bleEnabled bool
+
+// bleWanted: Bluetooth runs by default in a ble build; bot mode keeps it off unless -ble was given (an unattended
+// bot should not raise the system Bluetooth prompt or answer over the air by surprise).
+func bleWanted(flagValue, bot, given bool) bool {
+	return flagValue && (bleBuilt || given) && (!bot || given)
+}
+
+func flagGiven(name string) bool {
+	given := false
+	flag.Visit(func(f *flag.Flag) { given = given || f.Name == name })
+	return given
+}
 
 // bleAckWait is how long sendChat waits for the peer's ack before the relay gets the message under the same id.
 var bleAckWait = 10 * time.Second
@@ -80,7 +93,7 @@ var bleCmdOnce sync.Once
 
 func registerBLECommands() {
 	bleCmdOnce.Do(func() {
-		register(cmdSpec{"/nearby", "/nearby", "Viper users in Bluetooth range (needs -ble)", runNearby})
+		register(cmdSpec{"/nearby", "/nearby", "Viper users in Bluetooth range (Bluetooth is on by default in ble builds)", runNearby})
 		register(cmdSpec{"/ble", "/ble connect <number|key> | /ble disconnect <number|key>", "ask a nearby person for a Bluetooth link, or hang up", runBLE})
 	})
 }

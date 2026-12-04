@@ -370,7 +370,8 @@ func (m tuiModel) tuiCmds() []cmdSpec {
 			{Name: "/voice", Usage: "/voice", Help: "talk to the model: Whisper listens, macOS speaks (on this Mac)"}}
 	}
 	cs := []cmdSpec{{Name: "/wallet", Usage: "/wallet", Help: "open the Wallet window (Ctrl+W); /wallet send <amount> pays this chat's person"},
-		{Name: "/password", Usage: "/password", Help: "change the password of the encrypted key and chats"}}
+		{Name: "/password", Usage: "/password", Help: "change the password of the encrypted key and chats"},
+		{Name: "/nearby", Usage: "/nearby", Help: "Viper people in Bluetooth range: connect or disconnect"}}
 	if m.current() != m.me {
 		cs = append(cs,
 			cmdSpec{Name: "/p2p", Usage: "/p2p", Help: "toggle the direct P2P link with this person (green bubbles while it is up)"},
@@ -483,6 +484,8 @@ func (m tuiModel) command(line string) (tea.Model, tea.Cmd) {
 			}
 		}
 		return m, cmd
+	case "/nearby":
+		return m.openNearby()
 	case "/password":
 		if vlt == nil {
 			m.flash = "no encrypted identity in -temp mode"

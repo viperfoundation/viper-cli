@@ -1502,7 +1502,7 @@ func main() {
 	plain := flag.Bool("plain", false, "line interface with explicit commands (for AI agents and scripts); automatic when not a terminal and with -bot")
 	enc := flag.String("enc", map[bool]string{false: "auto", true: "v3"}[modernEncryption.Load()],
 		"record format for messages you send: auto (v1 + a capability marker until the peer is known to read v3, then v3), v1 (force legacy, no marker) or v3 (force v3 to everyone; app builds with ton-whisper e0f6c87+ only). Default v3 when VIPER_MSG_V2=1. Reading: all formats")
-	flag.BoolVar(&bleEnabled, "ble", false, "talk to Viper phones and computers nearby over Bluetooth LE, no internet (build with -tags ble; /nearby and /ble connect)")
+	flag.BoolVar(&bleEnabled, "ble", bleBuilt, "talk to Viper phones and computers nearby over Bluetooth LE, no internet; on by default in builds with -tags ble (off in -bot unless given), -ble=false turns it off; /nearby and /ble connect")
 	p2pAllow := flag.String("p2p-allow", "", "comma-separated public keys whose P2P offers are accepted (keys used with /p2p are added too)")
 	netFlag := flag.String("net", "mainnet", "TON network for /wallet: mainnet (default) or testnet")
 	walletVer := flag.String("wallet-version", "", "TON wallet version for /wallet: v3r2 (default, the app's), v4r2 or v5r1; saved in wallet.json when switched in the app or with /wallet version")
@@ -1521,6 +1521,7 @@ func main() {
 
 	// Parse flags
 	flag.Parse()
+	bleEnabled = bleWanted(bleEnabled, *botFile != "", flagGiven("ble"))
 
 	// Relay key: the argument, or the default Viper relay
 	args := flag.Args()

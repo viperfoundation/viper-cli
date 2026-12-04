@@ -45,6 +45,7 @@ const (
 	ovHelp
 	ovReact  // reactions picker (tui_react.go)
 	ovModels // AI Chat model picker (tui_ai_picker.go)
+	ovNearby // Bluetooth people in range (tui_nearby.go)
 )
 
 // Messages into the model.
@@ -149,6 +150,8 @@ type tuiModel struct {
 	rx              reactPicker                                  // the reactions picker (tui_react.go)
 	am              *aiModels                                    // AI Chat model catalogue and downloads (tui_ai_models.go)
 	mp              modelPicker                                  // the model picker (tui_ai_picker.go)
+	ble             nearbySource                                 // nil = Bluetooth off (tui_nearby.go)
+	nsel            string                                       // key selected in the Nearby overlay
 	voice           *voiceState                                  // AI Chat voice mode, nil when off (tui_voice.go)
 	aiDraft         *aiDraft                                     // a message the model proposed, waiting for Enter (tui_ai_tools.go)
 	tab             tabID                                        // Contacts, Chats or AI Chat (tui_tabs.go); Wallet and Profile follow m.ov
@@ -341,6 +344,11 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			for k, p := range msg.st {
 				m.online[k] = p.online
 			}
+		}
+		return m, nil
+	case nearbyTick: // redraws the list while the overlay is open
+		if m.ov == ovNearby {
+			return m, nearbyTickCmd()
 		}
 		return m, nil
 	case pingTick:
@@ -679,6 +687,8 @@ func (m tuiModel) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.reactKey(k)
 	case ovModels:
 		return m.modelsKey(k)
+	case ovNearby:
+		return m.nearbyKey(k)
 	}
 
 	switch m.tab {
@@ -978,6 +988,8 @@ func (m tuiModel) View() string {
 		body = place(body, m.reactView(), w)
 	case ovModels:
 		body = place(body, m.modelsView(), w)
+	case ovNearby:
+		body = place(body, m.nearbyView(), w)
 	}
 	if m.voice != nil {
 		body = place(body, m.voiceView(), w)
@@ -1306,6 +1318,9 @@ func runTUI(serverKey, addr string, temp bool, net string, cfg walletConfig, p2p
 	client.p2p.allowCSV(p2pAllow)
 	m.wallet = newWalletCtl(client.privateKey, net, cfg)
 	m.p2p, m.p2pConnect = &client.p2p, client.p2pConnect
+	if client.ble != nil {
+		m.ble = client.ble
+	}
 	m.myName, m.setName = client.MyUsername, client.SetUsername // tui_tabs.go
 	m.react = client.SendReaction                               // tui_react.go
 	// Registry commands run here with their output captured; confirm always says no, so only the Wallet window's `y` can move money.

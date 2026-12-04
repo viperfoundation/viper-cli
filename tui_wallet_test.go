@@ -71,11 +71,11 @@ func TestTUIPaletteFilters(t *testing.T) {
 			t.Fatalf("palette lists %s:\n%s", no, v)
 		}
 	}
-	if got := m.palette(); len(got) != 4 || got[0].Name != "/contact" || got[1].Name != "/p2p" || got[2].Name != "/password" || got[3].Name != "/wallet" {
+	if got := m.palette(); len(got) != 5 || got[0].Name != "/contact" || got[1].Name != "/nearby" || got[2].Name != "/p2p" || got[3].Name != "/password" || got[4].Name != "/wallet" {
 		t.Fatalf("palette in a chat: %+v", got)
 	}
 	m.selectRow(0)
-	if got := m.palette(); len(got) != 2 || got[0].Name != "/password" || got[1].Name != "/wallet" {
+	if got := m.palette(); len(got) != 3 || got[0].Name != "/nearby" || got[1].Name != "/password" || got[2].Name != "/wallet" {
 		t.Fatalf("palette in Saved Messages: %+v", got)
 	}
 	m.gotoTab(tabAI)
