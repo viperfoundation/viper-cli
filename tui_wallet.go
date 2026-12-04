@@ -125,6 +125,9 @@ func (m *tuiModel) walletErr(err error) {
 
 // askSend prepares the confirm step for sending amt to a peer's wallet.
 func (m *tuiModel) askSend(peer string, amt tlb.Coins) {
+	if isPeerKey(peer) { // only a hex key is case-free; a friendly address is base64 and keeps its case
+		peer = strings.ToLower(peer)
+	}
 	to, err := m.wallet.sendTarget(peer)
 	if err != nil {
 		m.walletErr(err)
@@ -197,7 +200,7 @@ func (m tuiModel) walletKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.walletField(0)
 				break
 			}
-			m.askSend(strings.ToLower(strings.TrimSpace(w.to.Value())), amt)
+			m.askSend(strings.TrimSpace(w.to.Value()), amt)
 		default:
 			var cmd tea.Cmd
 			if w.field == 0 {

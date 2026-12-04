@@ -475,3 +475,27 @@ func TestTUICtrlNInChatNamesThePeer(t *testing.T) {
 		t.Fatal("ctrl+n in Saved Messages starts an empty new chat")
 	}
 }
+
+// A friendly address typed in the Wallet form keeps its case: base64 is case-sensitive, so lowercasing it broke the
+// checksum and the address was refused (2026-12-04). An upper-case hex key still names the person.
+func TestTUIWalletFormKeepsAddressCase(t *testing.T) {
+	m, peer, _, _, _ := walletTUI(t)
+	friendly := walletAddrOf(t, m, peerKey(t))
+	m, _ = press(m, kCtrlW, runeKey('s'))
+	m = typeText(m, "0.1")
+	m, _ = press(m, kEnter)
+	m.wal.to.SetValue(friendly)
+	m, _ = press(m, kEnter)
+	if m.wal.state != wsConfirm || !strings.Contains(m.wal.prompt, friendly) {
+		t.Fatalf("address %s refused: state %v msg %q", friendly, m.wal.state, m.wal.msg)
+	}
+	m.wal.state = wsMain
+	m, _ = press(m, runeKey('s'))
+	m = typeText(m, "0.1")
+	m, _ = press(m, kEnter)
+	m.wal.to.SetValue(strings.ToUpper(peer))
+	m, _ = press(m, kEnter)
+	if m.wal.state != wsConfirm || !strings.Contains(m.wal.prompt, "Anna") {
+		t.Fatalf("upper-case key must still name the person: %q %q", m.wal.prompt, m.wal.msg)
+	}
+}
