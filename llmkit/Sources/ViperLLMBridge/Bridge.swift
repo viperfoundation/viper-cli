@@ -53,6 +53,46 @@ public func vlk_gen_chat_json(_ h: UnsafeMutableRawPointer?, _ json: UnsafePoint
     return run(e, last.content, maxTokens, err)
 }
 
+/// Like vlk_gen_chat_json, with tool schemas (OpenAI function format, a JSON array) in the chat template, as the app's
+/// AI Chat (Viper/AITools.swift). Returns JSON {"text": ..., "calls": [{"name": ..., "arguments": {...}}]}: the calls
+/// are parsed, never run. The engine has no tools again after the call.
+@_cdecl("vlk_gen_chat_tools")
+public func vlk_gen_chat_tools(_ h: UnsafeMutableRawPointer?, _ json: UnsafePointer<CChar>?, _ toolsJSON: UnsafePointer<CChar>?, _ maxTokens: Int32, _ err: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?) -> UnsafeMutablePointer<CChar>? {
+    guard let e = engine(h) else { setErr(err, "bad handle"); return nil }
+    guard let msgs = try? JSONSerialization.jsonObject(with: Data(String(cString: json!).utf8)) as? [[String: Any]],
+          let tools = try? JSONSerialization.jsonObject(with: Data(String(cString: toolsJSON!).utf8)) as? [[String: Any]] else {
+        setErr(err, "messages and tools must be JSON arrays"); return nil
+    }
+    var system: [String] = [], turns: [(role: String, content: String)] = []
+    for m in msgs {
+        let role = m["role"] as? String ?? "user", content = m["content"] as? String ?? ""
+        if role == "system" { system.append(content) } else { turns.append((role, content)) }
+    }
+    guard let last = turns.popLast(), last.role == "user" else { setErr(err, "last message must be from the user"); return nil }
+    e.tools = tools.map { sendable($0) as! [String: any Sendable] }
+    defer { e.tools = nil }
+    e.setConversation(instructions: system.isEmpty ? nil : system.joined(separator: "\n"), turns: turns)
+    e.greedy = false
+    do {
+        let r = try e.reply(to: last.content, maxTokens: maxTokens > 0 ? Int(maxTokens) : nil, onText: { _ in }, shouldContinue: { true })
+        let out: [String: Any] = ["text": SmallLLMEngine.withoutReasoning(r.text),
+                                  "calls": r.toolCalls.map { ["name": $0.name, "arguments": $0.arguments] as [String: Any] }]
+        let data = try JSONSerialization.data(withJSONObject: out)
+        return strdup(String(decoding: data, as: UTF8.self))
+    } catch { setErr(err, "\(error)"); return nil }
+}
+
+/// JSONSerialization's values as the Sendable tree the chat template takes.
+private func sendable(_ v: Any) -> any Sendable {
+    switch v {
+    case let d as [String: Any]: return d.mapValues { sendable($0) }
+    case let a as [Any]: return a.map { sendable($0) }
+    case let s as String: return s
+    case let n as NSNumber: return n.doubleValue
+    default: return "\(v)"
+    }
+}
+
 @_cdecl("vlk_rr_load")
 public func vlk_rr_load(_ dir: UnsafePointer<CChar>?, _ err: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?) -> UnsafeMutableRawPointer? {
     do {

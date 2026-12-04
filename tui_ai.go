@@ -6,6 +6,7 @@ package main
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -159,6 +160,7 @@ const aiSystem = "You are a helpful assistant inside the Viper messenger termina
 // aiChat is the local model behind AI Chat; call is a field so tests use a fake.
 type aiChat struct {
 	call       func(msgs []chatTurn) (string, error)
+	callTools  func(msgs []chatTurn) (string, []aiToolCall, error) // with send_message (tui_ai_tools.go); errNoTools when the engine has none
 	url, model string
 	pack       func(question string, history []aipack.Turn) (aipack.Result, error) // Qwen Pack Light (tui_ai_pack.go); nil without a local server
 	busy       bool                                                                // a question is on the wire (one at a time; "thinking…" shows)
@@ -169,6 +171,7 @@ type aiReplyMsg struct {
 	text  string
 	viper bool // the answer cites Viper sources (the pack): a follow-up to it is about Viper
 	err   error
+	calls []aiToolCall // send_message proposals: shown as a draft, sent only on the user's Enter
 }
 
 func (a aiChat) hint() string {
@@ -215,8 +218,17 @@ func (m tuiModel) askAI(text string) (tea.Model, tea.Cmd) {
 			return aiReplyMsg{peer: peer, text: r.Text, viper: len(r.Sources) > 0, err: err}
 		}
 	}
-	call := m.ai.call
+	call, callTools := m.ai.call, m.ai.callTools
+	withTools := append([]chatTurn{}, turns...) // the tool context rides on this question only, never stored
+	last := &withTools[len(withTools)-1]
+	last.Content += "\n\n" + aiToolContext(m.now(), m.toolContacts())
 	return m, func() tea.Msg {
+		if callTools != nil {
+			text, calls, err := callTools(withTools)
+			if !errors.Is(err, errNoTools) {
+				return aiReplyMsg{peer: peer, text: text, err: err, calls: calls}
+			}
+		}
 		text, err := call(turns)
 		return aiReplyMsg{peer: peer, text: text, err: err}
 	}
@@ -232,7 +244,14 @@ func (m tuiModel) aiReply(msg aiReplyMsg) (tea.Model, tea.Cmd) {
 	if msg.peer != aiPeer && m.st.aiConv(msg.peer) == nil { // deleted while the model was thinking
 		return m, nil
 	}
-	m.addAI(msg.peer, stripSourceLine(msg.text), false)
+	text := stripSourceLine(msg.text)
+	if d := m.draftFrom(msg.peer, msg.calls); d != nil {
+		m.aiDraft = d
+		if strings.TrimSpace(text) == "" {
+			text = "Draft below."
+		}
+	}
+	m.addAI(msg.peer, text, false)
 	if msg.viper {
 		m.st.Messages[len(m.st.Messages)-1].Viper = true
 		m.save()

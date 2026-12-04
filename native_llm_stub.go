@@ -20,6 +20,9 @@ func (g *nativeGen) Chat(system, user string, maxTokens int, greedy bool) (strin
 func (g *nativeGen) ChatTurns(msgs []chatTurn, maxTokens int) (string, error) {
 	return "", errNativeNotBuilt
 }
+func (g *nativeGen) ChatTools(msgs []chatTurn, tools string, maxTokens int) (string, []aiToolCall, error) {
+	return "", nil, errNativeNotBuilt
+}
 func (g *nativeGen) Close()                              {}
 func (r *nativeRR) Score(prompt string) (float64, error) { return 0, errNativeNotBuilt }
 func (r *nativeRR) Close()                               {}

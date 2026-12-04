@@ -150,6 +150,7 @@ type tuiModel struct {
 	am              *aiModels                                    // AI Chat model catalogue and downloads (tui_ai_models.go)
 	mp              modelPicker                                  // the model picker (tui_ai_picker.go)
 	voice           *voiceState                                  // AI Chat voice mode, nil when off (tui_voice.go)
+	aiDraft         *aiDraft                                     // a message the model proposed, waiting for Enter (tui_ai_tools.go)
 	tab             tabID                                        // Contacts, Chats or AI Chat (tui_tabs.go); Wallet and Profile follow m.ov
 	csel            int                                          // selected row of the Contacts tab
 	username        string                                       // my @username on the relay ("" = none)
@@ -622,6 +623,11 @@ func (m tuiModel) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if m.voice != nil { // voice mode takes every key (tui_voice.go)
 		return m.voiceKey(k)
 	}
+	if m.aiDraft != nil && m.current() == m.aiDraft.conv { // the AI's draft message (tui_ai_tools.go)
+		if nm, cmd, ok := m.draftKey(k); ok {
+			return nm, cmd
+		}
+	}
 	if m.noTyping() && m.delAI == "" { // a confirm (delete, remove, send) still needs a plain Latin y
 		k = latinKey(k) // command letters work in the Russian layout too
 	}
@@ -767,13 +773,19 @@ func (m tuiModel) sendInput() (tea.Model, tea.Cmd) {
 		return m.command(text)
 	}
 	peer := m.current()
+	m, cmd := m.sendTextTo(peer, text)
+	m.scroll = 0
+	m.sel = indexOf(m.chatRows(), peer)
+	return m, cmd
+}
+
+// sendTextTo stores a text to peer as pending and sends it (typed, or an AI draft the user confirmed).
+func (m tuiModel) sendTextTo(peer, text string) (tuiModel, tea.Cmd) {
 	now := m.now()
 	m.seq++
 	id := hex.EncodeToString(newChatMessageID(chatTail(m.st.Messages, peer))) // the wire id: sendChat and delivery_check use it
 	m.st.Messages = append(m.st.Messages, storedMsg{ID: id, Peer: peer, Mine: true, Text: text, At: now.Unix(), State: statePending,
 		P2P: m.p2p != nil && m.p2p.status(peer) == "direct"}) // green at once while a link is up (sentMsg settles it)
-	m.scroll = 0
-	m.sel = indexOf(m.chatRows(), peer)
 	if m.send == nil {
 		m.flash = "not connected to the relay yet: the message waits"
 	}
@@ -969,6 +981,8 @@ func (m tuiModel) View() string {
 	}
 	if m.voice != nil {
 		body = place(body, m.voiceView(), w)
+	} else if m.aiDraft != nil && m.current() == m.aiDraft.conv {
+		body = place(body, m.draftView(), w)
 	}
 	body = m.selOverlay(body, lw, bodyH, w) // tui_select.go
 	if items := m.palette(); len(items) > 0 {

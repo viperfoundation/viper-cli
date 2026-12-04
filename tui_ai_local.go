@@ -98,6 +98,17 @@ func newLocalAIChat(model string) (aiChat, *localModel) {
 		}
 		return "", errors.New("the model is not downloaded: /model, then Enter downloads it")
 	}
+	a.callTools = func(msgs []chatTurn) (string, []aiToolCall, error) { // the command layer (tui_ai_tools.go)
+		dir := nativeModelDir(lm.get())
+		if !nativeBuilt || dir == "" || isGGUF(lm.get()) {
+			return "", nil, errNoTools
+		}
+		g, err := lm.native(dir)
+		if err != nil {
+			return "", nil, err
+		}
+		return g.ChatTools(msgs, aiToolSchemas, 800)
+	}
 	a.pack = func(question string, history []aipack.Turn) (aipack.Result, error) {
 		dir, _ := strings.CutPrefix(lm.get(), packPrefix)
 		eng, err := lm.pack.get(dir)

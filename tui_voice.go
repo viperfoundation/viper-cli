@@ -335,6 +335,20 @@ func (m tuiModel) voiceMsg(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 		if text == "" || m.current() != v.peer {
 			return m, m.listenCmd(), true
 		}
+		if d := m.aiDraft; d != nil && d.conv == v.peer { // the answer to "Send it?" (tui_ai_tools.go)
+			ru := sayVoice(d.text) == "Milena"
+			switch confirmWord(text) {
+			case 1:
+				nm, cmd := m.sendDraft()
+				nm.save()
+				return nm, tea.Batch(cmd, v.speak(map[bool]string{true: "Отправил.", false: "Sent."}[ru])), true
+			case -1:
+				m = m.cancelDraft()
+				m.save()
+				return m, v.speak(map[bool]string{true: "Не отправляю.", false: "Not sent."}[ru]), true
+			}
+			m = m.cancelDraft() // something else: a new question
+		}
 		v.heard, v.phase, v.fixing = text, vThink, true
 		return m, m.fixCmd(text), true
 	case voiceFixed:
@@ -353,6 +367,12 @@ func (m tuiModel) voiceMsg(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 		if msg.err != nil {
 			v.phase, v.err = vError, msg.err.Error()
 			return mm, cmd, true
+		}
+		if d := mm.aiDraft; d != nil && d.conv == v.peer && len(msg.calls) > 0 {
+			if d.problem != "" {
+				mm.aiDraft = nil
+			}
+			return mm, tea.Batch(cmd, v.speak(speakable(mm.draftSpeech(d)))), true
 		}
 		said := speakable(stripSourceLine(msg.text))
 		if said == "" {
@@ -379,6 +399,12 @@ func (v *voiceState) sayCmd(text string) tea.Cmd {
 		c.Run()
 		return voiceSpoken{}
 	}
+}
+
+// speak says text, then voiceSpoken starts listening again.
+func (v *voiceState) speak(text string) tea.Cmd {
+	v.phase, v.answer = vSpeak, text
+	return v.sayCmd(text)
 }
 
 func sayVoice(text string) string {
@@ -410,6 +436,21 @@ func (m tuiModel) voiceKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "esc", "q":
 		m.closeVoice()
 		return m, nil
+	case "y", "n":
+		if d := m.aiDraft; d != nil && d.conv == v.peer && d.problem == "" {
+			v.stopSay()
+			if voiceEng != nil && v.phase == vListen {
+				voiceEng.Cancel()
+			}
+			if k.String() == "n" {
+				m = m.cancelDraft()
+				m.save()
+				return m, m.listenCmd()
+			}
+			nm, cmd := m.sendDraft()
+			nm.save()
+			return nm, tea.Batch(cmd, nm.listenCmd())
+		}
 	case "enter", " ":
 		switch v.phase {
 		case vListen:
@@ -534,5 +575,8 @@ func (m tuiModel) voiceView() string {
 	}
 	body := lipgloss.JoinVertical(lipgloss.Center, orb, "", tstyle.Render(title), dim.Render(snip(sub, orbW+16)), "",
 		dim.Render("Esc leaves voice mode · audio stays on this Mac"))
+	if d := m.aiDraft; d != nil && d.conv == v.peer && d.problem == "" {
+		body = lipgloss.JoinVertical(lipgloss.Center, body, "", m.draftView("say \"да\" / \"yes\" or press y to send · \"нет\" or n cancels"))
+	}
 	return lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(accent).Padding(1, 3).Render(body)
 }

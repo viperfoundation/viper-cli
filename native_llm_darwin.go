@@ -91,6 +91,36 @@ func (g *nativeGen) ChatTurns(msgs []chatTurn, maxTokens int) (string, error) {
 	return g.text(C.vlk_gen_chat_json(g.h, cj, C.int(maxTokens), &e), e)
 }
 
+// ChatTools is ChatTurns with tool schemas in the template (vlk_gen_chat_tools): the reply's text and the calls
+// the model made, parsed, never run.
+func (g *nativeGen) ChatTools(msgs []chatTurn, tools string, maxTokens int) (string, []aiToolCall, error) {
+	b, err := json.Marshal(msgs)
+	if err != nil {
+		return "", nil, err
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.h == nil {
+		return "", nil, errors.New("native engine closed")
+	}
+	cj, ct := C.CString(string(b)), C.CString(tools)
+	defer C.free(unsafe.Pointer(cj))
+	defer C.free(unsafe.Pointer(ct))
+	var e *C.char
+	out, err := g.text(C.vlk_gen_chat_tools(g.h, cj, ct, C.int(maxTokens), &e), e)
+	if err != nil {
+		return "", nil, err
+	}
+	var r struct {
+		Text  string       `json:"text"`
+		Calls []aiToolCall `json:"calls"`
+	}
+	if err := json.Unmarshal([]byte(out), &r); err != nil {
+		return "", nil, err
+	}
+	return r.Text, r.Calls, nil
+}
+
 func (g *nativeGen) Close() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
