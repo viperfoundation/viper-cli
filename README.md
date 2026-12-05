@@ -285,6 +285,7 @@ All files are read from and written to the **current directory**.
 | `client_private.key.enc` | Ed25519 private key (128 hex chars inside), encrypted. This is the identity and the TON wallet. See [Encryption at rest](#encryption-at-rest). | 0600 |
 | `client_key.txt` | Ed25519 public key, 64 hex chars (what `Your public key:` prints). | 0644 |
 | `viper_chats.json` | TUI only: contacts, chat log and unread counts, JSON, stored as `viper_chats.json.enc`, encrypted. Not with `-temp`. | 0600 |
+| `knowledge.enc` | TUI only: the AI Chat Knowledge screen (guide switches, own items), same encryption as `ai_chats.enc` (see [Knowledge](#knowledge)). Not with `-temp`. | 0600 |
 | `ai_chats.enc` | TUI only: the AI Chat conversations, encrypted with a key derived from the identity key (see [AI Chat](#ai-chat)). Not with `-temp`. | 0600 |
 | `seen_messages.json` | Replay protection: `<sender key>\|<message id hex>` → when it was first shown (unix time), for every message shown. Entries older than 30 days are dropped, and at most 5000 are kept (oldest out); a replay older than that would be shown again. Not a secret; safe to delete (replays of older messages then show again). | 0600 |
 | `config.json` | Public TON global network config; only its DHT static nodes are used, to find the relay. In the repo. | — |
@@ -306,6 +307,10 @@ Tab 3 (Alt+3) is a list of your conversations with the local model on the left (
 | d | delete, then `y` confirms (any other key cancels) |
 
 An answer lands in the conversation that asked, even if you opened another one meanwhile. The first start moves the old single AI chat into the conversation `legacy`: it is written to `ai_chats.enc`, read back and compared, and only then removed from the chats file.
+
+### Knowledge
+
+`/knowledge` in AI Chat (also in the `/` palette) opens the Knowledge screen, as the app's. The guides are listed with a switch each (Space): a switched-off guide is never sent, neither as a page to the chat model nor as a candidate of the Qwen pack. Under "My knowledge" you add (`a`), edit (Enter or `e`), delete (`d`, then `y`) and switch (Space) your own items, a title and a text. On every question the chat model gets a `[Knowledge]` section in its system message: About Viper, the 4 best guide pages for the question (the Russian text for a Russian question), up to 4 of your items that share words with the question, and the rule to answer about Viper only from them and to end with `Источник: <page id>` (or `Sources:`). The section stays within 6000 characters. Everything is in `knowledge.enc` next to `ai_chats.enc`, the same layout and key (magic `VIPERKN1\n`, info "viper-cli knowledge v1"); `-temp` stores nothing.
 
 Stored in `ai_chats.enc` next to `viper_chats.json.enc`, 0600, atomic writes. Format: `VIPERAI1\n`, version byte (1), 32-byte random salt, 24-byte random nonce, XChaCha20-Poly1305 of the JSON. Key = HKDF-SHA256(identity Ed25519 seed, salt, "viper-cli ai-chats v1"); magic, version and salt are authenticated (AAD); salt and nonce are new on every write. The identity key is itself in the password vault, so both the password and the identity are needed to read them. AI text is never written in plain, not to the log either. With `-temp` nothing is written. A file that does not open (changed, or written by another identity) is renamed `ai_chats.enc.bad-<time>`, an error is shown and it is never overwritten or deleted; with a new identity the old chats stay in that file.
 

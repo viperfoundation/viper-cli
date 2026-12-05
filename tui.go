@@ -46,6 +46,7 @@ const (
 	ovReact  // reactions picker (tui_react.go)
 	ovModels // AI Chat model picker (tui_ai_picker.go)
 	ovNearby // Bluetooth people in range (tui_nearby.go)
+	ovKnow   // AI Chat Knowledge screen (tui_knowledge.go)
 )
 
 // Messages into the model.
@@ -150,6 +151,7 @@ type tuiModel struct {
 	rx              reactPicker                                  // the reactions picker (tui_react.go)
 	am              *aiModels                                    // AI Chat model catalogue and downloads (tui_ai_models.go)
 	mp              modelPicker                                  // the model picker (tui_ai_picker.go)
+	kn              knowScreen                                   // the Knowledge screen (tui_knowledge.go)
 	ble             nearbySource                                 // nil = Bluetooth off (tui_nearby.go)
 	nsel            string                                       // key selected in the Nearby overlay
 	voice           *voiceState                                  // AI Chat voice mode, nil when off (tui_voice.go)
@@ -689,6 +691,8 @@ func (m tuiModel) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.modelsKey(k)
 	case ovNearby:
 		return m.nearbyKey(k)
+	case ovKnow:
+		return m.knowKey(k)
 	}
 
 	switch m.tab {
@@ -773,6 +777,9 @@ func (m tuiModel) sendInput() (tea.Model, tea.Cmd) {
 		}
 		if text == "/voice" {
 			return m.openVoice()
+		}
+		if text == "/knowledge" {
+			return m.openKnow()
 		}
 		return m.askAI(text)
 	}
@@ -990,6 +997,8 @@ func (m tuiModel) View() string {
 		body = place(body, m.modelsView(), w)
 	case ovNearby:
 		body = place(body, m.nearbyView(), w)
+	case ovKnow:
+		body = place(body, m.knowView(), w)
 	}
 	if m.voice != nil {
 		body = place(body, m.voiceView(), w)
