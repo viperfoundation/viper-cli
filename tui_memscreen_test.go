@@ -71,7 +71,7 @@ func learn(t *testing.T, m tuiModel) (tuiModel, string) {
 func TestMemoryScreenOpensAndClosesWithKeysInTheFooter(t *testing.T) {
 	m := memScreenTUI(t)
 	v := screen(m)
-	mustHave(t, v, "Memory", "1 Recall", "2 Reflect", "3 Documents", "4 Memories", "5 Graph", "6 Stats", "Banks", "viper (AI)", "knowledge", "Enter runs")
+	mustHave(t, v, "Memory", "1 Recall", "2 Reflect", "3 Documents", "4 Memories", "5 Graph", "6 Stats", "Banks", "viper-guides", "viper-guides-kb", "Enter runs")
 	m, _ = press(m, kEsc) // leaves the input
 	mustHave(t, screen(m), "Esc", "Tab tabs")
 	m, _ = press(m, kEsc)
@@ -106,12 +106,12 @@ func TestMemoryScreenEveryTabOnAnEmptyBankAt80x24(t *testing.T) {
 	}
 	m, _ = press(m, rn('b')) // the knowledge bank, empty
 	m = gotoMemTab(t, m, msDocs)
-	mustHave(t, screen(m), "No documents yet")
+	mustHave(t, screen(m), "148 documents", "guide")
 	m = gotoMemTab(t, m, msMemories)
-	mustHave(t, screen(m), "Nothing here")
+	mustHave(t, screen(m), "passages", "guide")
 	m, _ = press(m, kEnter, rn('d'), rn('f'), rn('j'), rn('k')) // keys on nothing must not panic
 	m = gotoMemTab(t, m, msRecall)
-	m = typeText(m, "door code")
+	m = typeText(m, "zzzxqq")
 	m, _ = press(m, kEnter)
 	mustHave(t, screen(m), "Nothing found")
 }
@@ -340,9 +340,9 @@ func TestMemoryScreenStatsAndBankSwitch(t *testing.T) {
 	m = gotoMemTab(t, m, msStats)
 	mustHave(t, screen(m), "1 learned", "experience 1", "derived", "Knowledge bank")
 	m, _ = press(m, rn('b'))
-	mustHave(t, screen(m), "▸ knowledge")
+	mustHave(t, screen(m), "▸ viper-guides-kb")
 	m, _ = press(m, rn('2'))
 	mustHave(t, screen(m), "viper bank") // Reflect is for the viper bank
 	m, _ = press(m, rn('b'))
-	mustHave(t, screen(m), "▸ viper (AI)")
+	mustHave(t, screen(m), "▸ viper-guides ")
 }

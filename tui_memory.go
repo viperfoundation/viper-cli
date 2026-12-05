@@ -262,11 +262,11 @@ func (m tuiModel) knowledgeCmd(rest string, reply func(string) (tea.Model, tea.C
 		if err != nil {
 			return reply(err.Error())
 		}
-		n, err := mem.ImportKnowledge(b)
+		n, g, err := mem.ImportKnowledgeFull(b)
 		if err != nil {
 			return reply("import failed: " + err.Error())
 		}
-		return reply(fmt.Sprintf("imported %d new documents", n))
+		return reply(fmt.Sprintf("imported %d new documents (%d were guide pages this client already has)", n, g))
 	}
 	return reply("usage: /knowledge add <file> | export <file> | import <file>")
 }

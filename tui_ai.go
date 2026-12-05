@@ -155,6 +155,14 @@ func (m tuiModel) aiKey(k tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
 	return m, nil, true
 }
 
+// aiKnowledgeRules is the app's AIKnowledge.instruction: answer about Viper only from the pages, say so when they do not.
+const aiKnowledgeRules = "First decide whether the question, read together with the earlier turns of this chat above it, is about Viper. " +
+	"If it is not about Viper (general knowledge, math, coding, writing, other topics, or a follow-up to such a turn), ignore this knowledge entirely: " +
+	"it is answered normally from what you know, continuing the chat; this knowledge does not limit it and is not mentioned; end it with «Источник: none». " +
+	"Answer questions about Viper ONLY from the guide pages and learned memories above, briefly (1-3 sentences), in the language of the question. " +
+	"Do not invent anything: no menu items or features that are not in the pages. If they do not answer a question about Viper, say honestly that the guide does not cover it. " +
+	"End with a separate line: «Источник: <page id>» naming what you used (for example «Источник: calls:3»), or «Источник: none» if the guide has no answer."
+
 const aiSystem = "You are a helpful assistant inside the Viper messenger terminal client. Answer briefly."
 
 // aiChat is the local model behind AI Chat; call is a field so tests use a fake.
@@ -202,7 +210,7 @@ func (m tuiModel) askAI(text string) (tea.Model, tea.Cmd) {
 	know := m.st.mem().Block(text) // learned memories first, then the user's notes (internal/memory)
 	sys := aiSystem
 	if know != "" {
-		sys += "\n\n" + know
+		sys += "\n\n[Knowledge]\n\n" + know + "\n\n" + aiKnowledgeRules + "\n\n[End of knowledge]"
 	}
 	turns := []chatTurn{{"system", sys}}
 	chat := m.st.chat(peer) // this conversation only

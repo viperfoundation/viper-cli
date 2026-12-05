@@ -38,10 +38,12 @@ type flowRecall struct {
 }
 
 type flowChat struct {
-	Question     string  `json:"question"`
-	Answer       string  `json:"answer"`
-	LearnedBlock bool    `json:"learned_block_in_prompt"`
-	Seconds      float64 `json:"seconds"`
+	Question     string   `json:"question"`
+	Answer       string   `json:"answer"`
+	LearnedBlock bool     `json:"learned_block_in_prompt"`
+	GuidePages   []string `json:"guide_pages_in_prompt"`
+	RawAnswer    string   `json:"raw_answer"`
+	Seconds      float64  `json:"seconds"`
 }
 
 func flowRecallOf(mem *memory.Store, q string) flowRecall {
@@ -89,7 +91,7 @@ func TestLiveHindsightFlow(t *testing.T) {
 	if url == "" {
 		url = "http://127.0.0.1:11434"
 	}
-	qs := []string{"public key exchange offline", "обмен публичными ключами без интернета"}
+	qs := []string{"обмен публичными ключами без интернета"} // Russian only
 	res := map[string]any{"model": model, "bank_file": bankPath, "questions": qs}
 
 	// 1. a fresh store, started from the server copy
@@ -108,15 +110,29 @@ func TestLiveHindsightFlow(t *testing.T) {
 	res["bank_counts"] = mem.Counts()
 
 	hc := &http.Client{Timeout: 25 * time.Minute}
-	var lastSys string
+	kbPath := os.Getenv("VIPER_FLOW_KB")
+	if kbPath == "" {
+		kbPath = filepath.Join(home, "Desktop/viper-hindsight/data/viper-guides-kb.viper-knowledge.json")
+	}
+	kbRaw, err := os.ReadFile(kbPath)
+	must(err)
+	kbAdded, kbGuides, err := mem.ImportKnowledgeFull(kbRaw)
+	must(err)
+	res["kb_file"], res["kb_import"] = kbPath, map[string]int{"added": kbAdded, "guide_pages_already_here": kbGuides}
+	if kbGuides != 148 || kbAdded != 0 {
+		t.Fatalf("the kb copy should be this client's own 148 guide pages: added %d guides %d", kbAdded, kbGuides)
+	}
+	var lastSys, lastRaw string
 	m.ai.call = func(msgs []chatTurn) (string, error) {
 		lastSys = msgs[0].Content
-		return chatCompletion(hc, url, model, msgs)
+		a, err := chatCompletion(hc, url, model, msgs)
+		lastRaw = a
+		return a, err
 	}
 	m, _ = press(m, rn('3'))
 	ask := func(q string) flowChat { // the path the TUI uses: a new conversation, the question typed, Enter
 		m.newAIConv()
-		lastSys = ""
+		lastSys, lastRaw = "", ""
 		t0 := time.Now()
 		m = typeText(m, q)
 		var cmd tea.Cmd
@@ -125,7 +141,12 @@ func TestLiveHindsightFlow(t *testing.T) {
 			m = feed(m, cmd())
 		}
 		msgs := m.st.chat(m.current())
-		c := flowChat{Question: q, Seconds: time.Since(t0).Seconds(), LearnedBlock: strings.Contains(lastSys, "Learned (from earlier questions")}
+		c := flowChat{Question: q, Seconds: time.Since(t0).Seconds(), LearnedBlock: strings.Contains(lastSys, "Learned (from earlier questions"), RawAnswer: lastRaw}
+		for _, l := range strings.Split(lastSys, "\n") {
+			if strings.HasPrefix(l, "[") && strings.Contains(l, "] ") && !strings.HasPrefix(l, "[Knowledge") && !strings.HasPrefix(l, "[End") {
+				c.GuidePages = append(c.GuidePages, l[:strings.Index(l, "]")+1])
+			}
+		}
 		if len(msgs) > 0 {
 			c.Answer = msgs[len(msgs)-1].Text
 		}
@@ -152,13 +173,14 @@ func TestLiveHindsightFlow(t *testing.T) {
 	if m.ov != ovMemory {
 		t.Fatal("Memory screen did not open")
 	}
-	m = typeText(m, qs[1])
+	dump("screen-0-banks.txt", screen(m))
+	m = typeText(m, qs[0])
 	m, _ = press(m, kEnter)
 	dump("screen-1-recall-before.txt", screen(m))
 
 	// 4. Reflect on the Russian question, step by step, timed
 	m = gotoMemTab(t, m, msReflect)
-	m = typeText(m, qs[1])
+	m = typeText(m, qs[0])
 	m, cmd := press(m, kEnter)
 	type step struct {
 		Step    string  `json:"step"`
@@ -181,7 +203,7 @@ func TestLiveHindsightFlow(t *testing.T) {
 		m, cmd = x.(tuiModel), c
 	}
 	rf := m.ms.rf
-	res["reflect"] = map[string]any{"question": qs[1], "guides": rf.Guides, "phrases": rf.Phrases, "pages": rf.Pages, "answer": rf.Answer,
+	res["reflect"] = map[string]any{"question": qs[0], "guides": rf.Guides, "phrases": rf.Phrases, "pages": rf.Pages, "answer": rf.Answer,
 		"sources": rf.Sources, "unsupported": rf.Unsupported, "not_in_guides": rf.NotInGuides, "can_keep": rf.CanKeep(),
 		"claims": memory.Claims(rf.Answer), "steps": steps, "error": m.ms.rfErr}
 	dump("screen-2-reflect-after-answer.txt", screen(m))
@@ -204,7 +226,14 @@ func TestLiveHindsightFlow(t *testing.T) {
 			dump("learned-document.txt", d[0].Text)
 		}
 	}
-	m, _ = press(m, kEsc) // closes the screen
+	// the knowledge bank: its documents (the guide pages) and the same question searched there
+	m, _ = press(m, rn('b'))
+	dump("screen-5-kb-documents.txt", screen(m))
+	m = gotoMemTab(t, m, msRecall)
+	m = typeText(m, qs[0])
+	m, _ = press(m, kEnter)
+	dump("screen-6-kb-recall.txt", screen(m))
+	m, _ = press(m, kEsc) // the input is left already after Enter: this closes the screen
 
 	// 6. after: Recall and chat
 	var after []flowRecall

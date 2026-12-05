@@ -306,9 +306,13 @@ func (m *tuiModel) memRecall(q string) {
 	s.rq, s.rsel, s.detail, s.hits = q, 0, false, nil
 	t0 := time.Now()
 	if s.bank == 1 {
-		for i, p := range mem.Passages(q, 20) {
+		for i, p := range mem.AllPassages(q, 20) {
 			doc, _, _ := strings.Cut(p.ID, "#")
-			s.hits = append(s.hits, msHit{rank: i + 1, id: p.ID, kind: "note", doc: doc, ways: "words", text: p.Text})
+			kind := "note"
+			if p.Guide {
+				kind = "guide"
+			}
+			s.hits = append(s.hits, msHit{rank: i + 1, id: p.ID, kind: kind, doc: doc, ways: "words", text: p.Text})
 		}
 	} else {
 		for i, h := range mem.Recall(q, 20) {
@@ -410,10 +414,10 @@ func (m *tuiModel) memPath() {
 
 func (s *memScreen) currentDocID(mem *memory.Store) string {
 	if s.bank == 1 {
-		if d := mem.Knowledge(); s.dsel < len(d) {
+		if d := mem.KnowledgeDocs(); s.dsel < len(d) && !contains1(d[s.dsel].Tags, "guide") {
 			return d[s.dsel].ID
 		}
-		return ""
+		return "" // a guide page is not exported or deleted
 	}
 	if d := mem.Documents(); s.dsel < len(d) && !d[s.dsel].Guide {
 		return d[s.dsel].ID
@@ -542,7 +546,11 @@ func (s *memScreen) unitList(mem *memory.Store) []memory.Unit {
 		var out []memory.Unit
 		for _, p := range mem.KnowledgePassages() {
 			doc, _, _ := strings.Cut(p.ID, "#")
-			out = append(out, memory.Unit{ID: p.ID, Text: p.Text, Kind: "note", DocumentID: doc})
+			kind := "note"
+			if p.Guide {
+				kind = "guide"
+			}
+			out = append(out, memory.Unit{ID: p.ID, Text: p.Text, Kind: kind, DocumentID: doc})
 		}
 		return out
 	}
@@ -556,7 +564,7 @@ func (m *tuiModel) memMove(d int) {
 	case msRecall:
 		mv(&s.rsel, len(s.hits))
 	case msDocs:
-		n := len(mem.Knowledge())
+		n := len(mem.KnowledgeDocs())
 		if s.bank == 0 {
 			n = len(mem.Documents())
 		}
@@ -587,6 +595,7 @@ var (
 		"experience":  lipgloss.NewStyle().Foreground(lipgloss.Color("10")),
 		"observation": lipgloss.NewStyle().Foreground(lipgloss.Color("13")),
 		"note":        lipgloss.NewStyle().Foreground(lipgloss.Color("14")),
+		"guide":       lipgloss.NewStyle().Foreground(lipgloss.Color("12")),
 	}
 	msSel = lipgloss.NewStyle().Background(lipgloss.Color("23"))
 )
@@ -714,13 +723,13 @@ func (m tuiModel) memBanks(mem *memory.Store, w int) []string {
 	}
 	return []string{
 		dim.Render(" Banks"), "",
-		row(s.bank == 0, "viper (AI)"),
+		row(s.bank == 0, memory.MemoryBankName),
 		dim.Render(fmt.Sprintf("   %d memories", c.World+c.Experience+c.Observation)),
 		dim.Render(fmt.Sprintf("   %d documents", c.Documents)),
 		dim.Render(fmt.Sprintf("   %d learned", c.Learned)),
 		dim.Render(fmt.Sprintf("   %d links", c.Links)), "",
-		row(s.bank == 1, "knowledge"),
-		dim.Render(fmt.Sprintf("   %d documents", c.Knowledge)),
+		row(s.bank == 1, memory.KnowledgeBankName),
+		dim.Render(fmt.Sprintf("   %d documents", len(mem.KnowledgeDocs()))),
 		dim.Render(fmt.Sprintf("   %d passages", len(mem.KnowledgePassages()))), "",
 		dim.Render(" b switches bank"),
 	}
@@ -851,8 +860,12 @@ func (m tuiModel) memDocsView(mem *memory.Store, w, h int) []string {
 	}
 	var rows []row
 	if s.bank == 1 {
-		for _, d := range mem.Knowledge() {
-			rows = append(rows, row{d.ID, d.Text, "note", len(strings.Split(d.Text, "\n\n"))})
+		for _, d := range mem.KnowledgeDocs() {
+			tag := "note"
+			if contains1(d.Tags, "guide") {
+				tag = "guide"
+			}
+			rows = append(rows, row{d.ID, d.Text, tag, len(strings.Split(d.Text, "\n\n"))})
 		}
 	} else {
 		for _, d := range mem.Documents() {

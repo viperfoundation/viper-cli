@@ -107,7 +107,7 @@ func (s *Store) ExportKnowledgeDoc(id string) ([]byte, error) {
 	return nil, fmt.Errorf("no knowledge document %q", id)
 }
 
-// KnowledgePassages are all passages of the knowledge bank, in document order.
-func (s *Store) KnowledgePassages() []Passage { return passages(s.know) }
+// KnowledgePassages are all passages of the knowledge bank: your documents, then the guide pages.
+func (s *Store) KnowledgePassages() []Passage { return append(passages(s.know), guidePassages...) }
 
 var _ = sort.Strings

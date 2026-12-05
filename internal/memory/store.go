@@ -301,7 +301,11 @@ func (s *Store) Learned(q string) (out []Unit) {
 
 // ---- knowledge bank: the user's own documents, searched by passage ----
 
-type Passage struct{ ID, Text string }
+// Passage is one paragraph of a knowledge document; Guide = of the built-in guide pages (kb "viper-guides-kb").
+type Passage struct {
+	ID, Text string
+	Guide    bool
+}
 
 func passages(docs []Doc) (out []Passage) {
 	for _, d := range docs {
@@ -309,7 +313,7 @@ func passages(docs []Doc) (out []Passage) {
 		for _, p := range strings.Split(strings.ReplaceAll(d.Text, "\r\n", "\n"), "\n\n") {
 			if p = strings.TrimSpace(p); p != "" {
 				n++
-				out = append(out, Passage{fmt.Sprintf("%s#%d", d.ID, n), p})
+				out = append(out, Passage{ID: fmt.Sprintf("%s#%d", d.ID, n), Text: p})
 			}
 		}
 	}
@@ -345,7 +349,58 @@ func (s *Store) Passages(q string, k int) []Passage {
 	return out
 }
 
-// Block is the knowledge an answer gets: learned memories first, then the user's notes. "" when there is none.
+// Display names of the two banks, as the app shows them: the memory bank (id "viper" in files) and the knowledge bank.
+const (
+	MemoryBankName    = "viper-guides"
+	KnowledgeBankName = "viper-guides-kb"
+)
+
+// guideDocs are the knowledge bank's built-in documents: every guide page, English then Russian paragraph (the same
+// documents as the server's viper-guides-kb). Never stored, never exported.
+var guideDocs = func() (out []Doc) {
+	for _, p := range aipack.Pages() {
+		out = append(out, Doc{ID: p.ID, Text: p.EN + "\n\n" + p.RU, Tags: []string{"guide"}})
+	}
+	return
+}()
+
+var guidePassages = func() (out []Passage) {
+	for _, p := range passages(guideDocs) {
+		p.Guide = true
+		out = append(out, p)
+	}
+	return
+}()
+
+// KnowledgeDocs: your documents first (newest first), then the guide pages.
+func (s *Store) KnowledgeDocs() []Doc {
+	var out []Doc
+	for i := len(s.know) - 1; i >= 0; i-- {
+		out = append(out, s.know[i])
+	}
+	return append(out, guideDocs...)
+}
+
+// AllPassages: the k best passages of the whole knowledge bank (guide pages and your documents) for a question. A
+// Russian question gets Russian passages only (the English halves of the guide pages are left out).
+func (s *Store) AllPassages(q string, k int) []Passage {
+	ps := append(append([]Passage{}, passages(s.know)...), guidePassages...)
+	texts := make([]string, len(ps))
+	for i, p := range ps {
+		texts[i] = p.Text
+	}
+	ru := aipack.HasCyrillic(q)
+	var out []Passage
+	for _, i := range aipack.NewIndex(texts).Rank(q) {
+		if len(out) < k && (!ru || !ps[i].Guide || aipack.HasCyrillic(ps[i].Text)) {
+			out = append(out, ps[i])
+		}
+	}
+	return out
+}
+
+// Block is the knowledge an answer gets, as the app builds it: learned memories first, then the best guide pages of
+// the knowledge bank, then your own notes. "" when there is none.
 func (s *Store) Block(q string) string {
 	var parts []string
 	if l := s.Learned(q); len(l) > 0 {
@@ -355,12 +410,19 @@ func (s *Store) Block(q string) string {
 		}
 		parts = append(parts, "Learned (from earlier questions, checked against the guide pages):\n"+strings.Join(t, "\n\n"))
 	}
-	if ps := s.Passages(q, 3); len(ps) > 0 {
-		var t []string
-		for _, p := range ps {
-			t = append(t, firstRunes(p.Text, 1200))
+	var guides, notes []string
+	for _, p := range s.AllPassages(q, 12) {
+		if id, _, _ := strings.Cut(p.ID, "#"); p.Guide && len(guides) < 4 {
+			guides = append(guides, "["+id+"] "+firstRunes(p.Text, 1200))
+		} else if !p.Guide && len(notes) < 3 {
+			notes = append(notes, firstRunes(p.Text, 1200))
 		}
-		parts = append(parts, "Your notes:\n"+strings.Join(t, "\n\n"))
+	}
+	if len(guides) > 0 {
+		parts = append(parts, "Guide pages:\n"+strings.Join(guides, "\n\n"))
+	}
+	if len(notes) > 0 {
+		parts = append(parts, "Your notes:\n"+strings.Join(notes, "\n\n"))
 	}
 	return strings.Join(parts, "\n\n")
 }
@@ -540,25 +602,35 @@ func (s *Store) ExportKnowledge() ([]byte, error) {
 
 // ImportKnowledge adds the documents with new ids (passages are derived, not stored); returns how many were added.
 func (s *Store) ImportKnowledge(b []byte) (int, error) {
+	n, _, err := s.ImportKnowledgeFull(b)
+	return n, err
+}
+
+// ImportKnowledgeFull is ImportKnowledge that also says how many documents were this client's own guide pages
+// (the server's viper-guides-kb is those: nothing to add).
+func (s *Store) ImportKnowledgeFull(b []byte) (added, guides int, err error) {
 	f, err := parse(b, FormatKnowledge)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	have := map[string]bool{}
 	for _, d := range s.know {
 		have[d.ID] = true
 	}
-	n := 0
 	for _, d := range f.Documents {
 		d.ID = clean1(d.ID, 80)
-		if d.ID == "" || have[d.ID] {
+		if sameGuide(d.ID, d.Text) {
+			guides++
+			continue
+		}
+		if d.ID == "" || have[d.ID] || guideIDs[d.ID] {
 			continue
 		}
 		have[d.ID] = true
 		s.know = append(s.know, Doc{d.ID, clean1(d.Text, 200000), cleanTags(d.Tags)})
-		n++
+		added++
 	}
-	return n, nil
+	return added, guides, nil
 }
 
 // ---- persistence (the caller encrypts) ----

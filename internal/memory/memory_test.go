@@ -2,6 +2,7 @@ package memory
 
 import (
 	"encoding/json"
+	"github.com/viperfoundation/viper-cli/internal/aipack"
 	"math"
 	"reflect"
 	"strings"
@@ -319,7 +320,7 @@ func TestBrowseAndDeleteForTheMemoryScreen(t *testing.T) {
 		t.Fatal("deleting twice must fail")
 	}
 	k := s.AddKnowledge("one\n\ntwo")
-	if b, err := s.ExportKnowledgeDoc(k); err != nil || len(b) == 0 || len(s.KnowledgePassages()) != 2 {
+	if b, err := s.ExportKnowledgeDoc(k); err != nil || len(b) == 0 || len(s.KnowledgePassages()) != len(guidePassages)+2 {
 		t.Fatal(err)
 	}
 	if err := s.DeleteKnowledge(k); err != nil || len(s.Knowledge()) != 0 {
@@ -339,5 +340,38 @@ func TestImportOfTheServerCopyOfTheGuidesChangesNothing(t *testing.T) {
 	r, err := s.Import(b)
 	if err != nil || r.Guides != 5 || r.Units != 0 || r.Documents != 0 || r.Skipped != 0 || len(s.Units()) != len(guideUnits) {
 		t.Fatalf("%+v %v", r, err)
+	}
+}
+
+func TestKnowledgeBankOfGuidesAnswersInRussian(t *testing.T) {
+	s := New()
+	b := s.Block("как отправить файл другу?")
+	if !strings.HasPrefix(b, "Guide pages:\n[") {
+		t.Fatalf("a question about Viper gets guide pages: %q", b)
+	}
+	if strings.Count(b, "\n\n[") > 3 {
+		t.Fatalf("more than 4 pages: %q", b)
+	}
+	for _, p := range s.AllPassages("как отправить файл другу?", 12) {
+		if p.Guide && !aipack.HasCyrillic(p.Text) {
+			t.Fatalf("an English half for a Russian question: %q", p.Text)
+		}
+	}
+	s.Retain(reflection(), now)
+	if got := s.Block(questions[1]); !strings.HasPrefix(got, "Learned (") || !strings.Contains(got, "Guide pages:") {
+		t.Fatalf("learned memories first, then guide pages: %q", got)
+	}
+	// the server's viper-guides-kb is these same pages: importing it adds nothing, and it is never exported
+	f := File{Format: FormatKnowledge, Version: Version, Documents: guideDocs}
+	raw, _ := json.Marshal(f)
+	n, g, err := s.ImportKnowledgeFull(raw)
+	if err != nil || n != 0 || g != len(guideDocs) || len(s.Knowledge()) != 0 {
+		t.Fatal(n, g, err)
+	}
+	if e, _ := s.ExportKnowledge(); strings.Contains(string(e), "bluetooth:0") {
+		t.Fatal("guide pages exported")
+	}
+	if d := s.KnowledgeDocs(); len(d) != len(guideDocs) || d[0].ID != guideDocs[0].ID {
+		t.Fatal("documents")
 	}
 }
