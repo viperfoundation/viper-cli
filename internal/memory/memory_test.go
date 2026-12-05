@@ -289,3 +289,40 @@ func TestNeighbourhoodWalksTwoHopsAndFiltersTypes(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestBrowseAndDeleteForTheMemoryScreen(t *testing.T) {
+	s := New()
+	id := s.Retain(reflection(), now)
+	if d := s.Documents(); d[0].ID != id || d[0].Units != 1 || d[0].Guide || !d[len(d)-1].Guide {
+		t.Fatalf("documents: learned first, guides last: %+v", d[0])
+	}
+	if u := s.UnitsOfKind("experience"); len(u) != 1 || u[0].ID != id {
+		t.Fatal(unitIDs(u))
+	}
+	if len(s.UnitsOfKind("world")) < 50 || len(s.UnitsOfKind("observation")) != 0 {
+		t.Fatal("kinds")
+	}
+	nb := s.Neighbours(id)
+	if len(nb) != 3 || nb[0].Type != "derived" || !nb[0].Out {
+		t.Fatalf("%+v", nb)
+	}
+	if back := s.Neighbours("bluetooth:0"); len(back) != 1 || back[0].Out || back[0].ID != id {
+		t.Fatalf("%+v", back)
+	}
+	if err := s.DeleteDocument("bluetooth:0"); err == nil {
+		t.Fatal("a guide page must not be deletable")
+	}
+	if err := s.DeleteDocument(id); err != nil || len(s.Links()) != 0 || len(s.UnitsOfKind("experience")) != 0 {
+		t.Fatal("delete left traces", err)
+	}
+	if err := s.DeleteDocument(id); err == nil {
+		t.Fatal("deleting twice must fail")
+	}
+	k := s.AddKnowledge("one\n\ntwo")
+	if b, err := s.ExportKnowledgeDoc(k); err != nil || len(b) == 0 || len(s.KnowledgePassages()) != 2 {
+		t.Fatal(err)
+	}
+	if err := s.DeleteKnowledge(k); err != nil || len(s.Knowledge()) != 0 {
+		t.Fatal(err)
+	}
+}

@@ -136,6 +136,26 @@ func (m tuiModel) graphView(w, h int) string {
 		return ""
 	}
 	ch := max(h-3, 3)
+	cv := g.canvas(w, ch)
+	scope := "whole memory"
+	if g.center != "" {
+		scope = "around " + g.center
+	}
+	typ := g.types[g.ti]
+	if typ == "" {
+		typ = "all links"
+	}
+	head := dim.Render(fmt.Sprintf(" %s · %s · %d nodes, %d links · zoom %.1f", scope, typ, len(g.nodes), len(g.links), g.zoom))
+	sel := " " + m.st.mem().Label(g.nodes[g.sel])
+	if r := []rune(sel); len(r) > w {
+		sel = string(r[:w])
+	}
+	foot := dim.Render(" arrows pan · +/- zoom · Tab link type · n/p pick · Enter walk to it · q close")
+	return lipgloss.JoinVertical(lipgloss.Left, head, cv, sel, foot)
+}
+
+// canvas draws the layout on a braille canvas of w×ch cells: edges as dots, nodes as ● (the picked one ◉).
+func (g *graphState) canvas(w, ch int) string {
 	minX, maxX, minY, maxY := math.Inf(1), math.Inf(-1), math.Inf(1), math.Inf(-1)
 	for _, p := range g.pos {
 		minX, maxX, minY, maxY = math.Min(minX, p[0]), math.Max(maxX, p[0]), math.Min(minY, p[1]), math.Max(maxY, p[1])
@@ -162,21 +182,7 @@ func (m tuiModel) graphView(w, h int) string {
 		}
 		c.SetRuneWithStyle(canvas.Point{X: p.X / 2, Y: p.Y / 4}, r, st)
 	}
-	scope := "whole memory"
-	if g.center != "" {
-		scope = "around " + g.center
-	}
-	typ := g.types[g.ti]
-	if typ == "" {
-		typ = "all links"
-	}
-	head := dim.Render(fmt.Sprintf(" %s · %s · %d nodes, %d links · zoom %.1f", scope, typ, len(g.nodes), len(g.links), g.zoom))
-	sel := " " + m.st.mem().Label(g.nodes[g.sel])
-	if r := []rune(sel); len(r) > w {
-		sel = string(r[:w])
-	}
-	foot := dim.Render(" arrows pan · +/- zoom · Tab link type · n/p pick · Enter walk to it · q close")
-	return lipgloss.JoinVertical(lipgloss.Left, head, c.View(), sel, foot)
+	return c.View()
 }
 
 func iabs(x int) int {
