@@ -326,3 +326,18 @@ func TestBrowseAndDeleteForTheMemoryScreen(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestImportOfTheServerCopyOfTheGuidesChangesNothing(t *testing.T) {
+	var f File
+	f.Format, f.Version = FormatMemory, Version
+	for _, u := range guideUnits[:5] {
+		f.Documents = append(f.Documents, Doc{u.ID, u.Text + "\n", []string{"guide"}})
+		f.Units = append(f.Units, Unit{ID: u.ID, Text: u.Text, Kind: "world", DocumentID: u.ID, Tags: []string{"guide"}})
+	}
+	b, _ := json.Marshal(f)
+	s := New()
+	r, err := s.Import(b)
+	if err != nil || r.Guides != 5 || r.Units != 0 || r.Documents != 0 || r.Skipped != 0 || len(s.Units()) != len(guideUnits) {
+		t.Fatalf("%+v %v", r, err)
+	}
+}

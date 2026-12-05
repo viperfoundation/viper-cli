@@ -418,7 +418,8 @@ func (s *Store) Export(docID string) ([]byte, error) {
 	return json.MarshalIndent(f, "", " ")
 }
 
-type ImportResult struct{ Documents, Units, Entities, Links, Skipped int }
+// ImportResult: what a merge added; Guides = guide pages in the file that are the same as this client's own (not an import).
+type ImportResult struct{ Documents, Units, Entities, Links, Skipped, Guides int }
 
 const maxText = 20000
 
@@ -471,6 +472,10 @@ func (s *Store) Import(b []byte) (ImportResult, error) {
 	}
 	for _, d := range f.Documents {
 		d.ID = clean1(d.ID, 80)
+		if hasTag(d.Tags, "guide") && sameGuide(d.ID, d.Text) {
+			r.Guides++ // the bank starts from this client's own guide pages: the same ones in a file change nothing
+			continue
+		}
 		if d.ID == "" || docs[d.ID] || hasTag(d.Tags, "guide") {
 			r.Skipped++
 			continue
@@ -481,6 +486,9 @@ func (s *Store) Import(b []byte) (ImportResult, error) {
 	}
 	for _, u := range f.Units {
 		u.ID = clean1(u.ID, 80)
+		if hasTag(u.Tags, "guide") && sameGuide(u.ID, u.Text) {
+			continue
+		}
 		_, known := s.unit(u.ID)
 		if u.ID == "" || known || hasTag(u.Tags, "guide") || !docs[u.DocumentID] || !hasTag([]string{"world", "experience", "observation"}, u.Kind) {
 			r.Skipped++
@@ -572,4 +580,17 @@ func (s *Store) Unmarshal(b []byte) error {
 	}
 	s.docs, s.units, s.ents, s.links, s.know = v.Memory.Documents, v.Memory.Units, v.Memory.Entities, v.Memory.Links, v.Knowledge
 	return nil
+}
+
+// sameGuide: id is one of this client's guide pages and text is its text (white space aside).
+func sameGuide(id, text string) bool {
+	if !guideIDs[id] {
+		return false
+	}
+	for _, u := range guideUnits {
+		if u.ID == id {
+			return strings.Join(strings.Fields(u.Text), " ") == strings.Join(strings.Fields(text), " ")
+		}
+	}
+	return false
 }
