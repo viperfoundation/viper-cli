@@ -222,7 +222,12 @@ func (m tuiModel) askAI(text string) (tea.Model, tea.Cmd) {
 	withTools := append([]chatTurn{}, turns...) // the tool context rides on this question only, never stored
 	last := &withTools[len(withTools)-1]
 	last.Content += "\n\n" + aiToolContext(m.now(), m.toolContacts())
+	hs := hindsight
 	return m, func() tea.Msg {
+		if sec := hs.recall(text); sec != "" { // before the rest of the prompt; never stored
+			turns[0].Content = sec + "\n\n" + turns[0].Content
+			withTools[0].Content = sec + "\n\n" + withTools[0].Content
+		}
 		if callTools != nil {
 			text, calls, err := callTools(withTools)
 			if !errors.Is(err, errNoTools) {

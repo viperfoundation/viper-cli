@@ -477,6 +477,11 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, pollAfter(msg.id, d)
 	case aiReplyMsg:
 		return m.aiReply(msg)
+	case hindsightStatusMsg: // /hindsight (hindsight.go)
+		if msg.peer == aiPeer || m.st.aiConv(msg.peer) != nil {
+			m.addAI(msg.peer, msg.text, false)
+		}
+		return m, nil
 	case reactionMsg, reactDone:
 		return m.reactMsg(msg) // tui_react.go
 	case tea.KeyMsg:
@@ -773,6 +778,9 @@ func (m tuiModel) sendInput() (tea.Model, tea.Cmd) {
 		}
 		if text == "/voice" {
 			return m.openVoice()
+		}
+		if text == "/hindsight" {
+			return m.hindsightCmd()
 		}
 		return m.askAI(text)
 	}

@@ -313,6 +313,10 @@ Stored in `ai_chats.enc` next to `viper_chats.json.enc`, 0600, atomic writes. Fo
 
 The relay is reached over QUIC, as the app does (the relay's QUIC port is its ADNL port + 2, taken from `-addr` or the DHT), and over RLDP (ADNL/UDP) only as a fallback. `-transport quic|rldp|auto` (default `auto`): auto dials QUIC first and uses RLDP only when that dial fails; a failed QUIC dial sends the next two minutes of reconnects straight to RLDP. The log says which link is live (`[net] relay link: quic` or `rldp`). /register, /ping, sends, history, presence and incoming messages all use the live link; a dropped connection reconnects at once on either.
 
+### Hindsight memory (optional)
+
+`-hindsight http://127.0.0.1:8888` (empty = off) and `-hindsight-bank viper-guides-ollama` connect AI Chat to a local Hindsight server. Before each answer the question is recalled (`POST /v1/default/banks/<bank>/memories/recall`, `max_tokens` 2048, 5 s timeout) and up to 8 results go into the prompt as "From Hindsight memory:", ahead of the rest; they are not stored in the chat. If the server does not answer, the answer is made without them and one line is logged. `/hindsight` prints the server's `/health` and the ids of the last recall. The Qwen pack model does not use it.
+
 ## Encryption at rest
 
 `client_private.key` and `viper_chats.json` are stored only as `client_private.key.enc` and `viper_chats.json.enc` (0600, written via temp file + rename). The TON wallet derives from the private key, so it is covered. `client_key.txt` is public and stays plain. Not covered: `seen_messages.json`, `viper-cli.log` (public keys and message ids only, no text or key bytes), and anything the OS swaps to disk.
