@@ -23,6 +23,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/viperfoundation/viper-cli/internal/memory"
 )
 
 // useTUI: the full-screen UI only for a person at a terminal; -plain, -bot and pipes get the line interface.
@@ -46,6 +47,7 @@ const (
 	ovReact  // reactions picker (tui_react.go)
 	ovModels // AI Chat model picker (tui_ai_picker.go)
 	ovNearby // Bluetooth people in range (tui_nearby.go)
+	ovGraph  // the memory graph, full screen (tui_graph.go)
 )
 
 // Messages into the model.
@@ -163,6 +165,8 @@ type tuiModel struct {
 	nameEdit        bool
 	namePending     bool
 	nameErr         string
+	reflected       *memory.Result // the last checked /reflect, kept by /remember (tui_memory.go)
+	gv              *graphState    // the /graph overlay (tui_graph.go)
 }
 
 // p2pDone is the result of a /p2p connect run in the background.
@@ -477,6 +481,8 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, pollAfter(msg.id, d)
 	case aiReplyMsg:
 		return m.aiReply(msg)
+	case reflectMsg:
+		return m.reflectDone(msg)
 	case reactionMsg, reactDone:
 		return m.reactMsg(msg) // tui_react.go
 	case tea.KeyMsg:
@@ -689,6 +695,8 @@ func (m tuiModel) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.modelsKey(k)
 	case ovNearby:
 		return m.nearbyKey(k)
+	case ovGraph:
+		return m.graphKey(k)
 	}
 
 	switch m.tab {
@@ -773,6 +781,9 @@ func (m tuiModel) sendInput() (tea.Model, tea.Cmd) {
 		}
 		if text == "/voice" {
 			return m.openVoice()
+		}
+		if nm, cmd, ok := m.memCommand(text); ok {
+			return nm, cmd
 		}
 		return m.askAI(text)
 	}
@@ -978,6 +989,9 @@ func (m tuiModel) View() string {
 		body = m.profileView(w, bodyH)
 	default:
 		body = lipgloss.JoinHorizontal(lipgloss.Top, m.listView(lw, bodyH), m.chatView(rw, bodyH))
+	}
+	if m.ov == ovGraph {
+		return m.graphView(w, h)
 	}
 	switch m.ov {
 	case ovNewChat:

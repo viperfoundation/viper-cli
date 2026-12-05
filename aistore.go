@@ -132,6 +132,9 @@ func (s *chatStore) openAI(priv ed25519.PrivateKey) error {
 		}
 	}
 	s.ai.sum = sha256.Sum256(s.aiPayload())
+	if err := s.openMemory(priv); err != nil && loadErr == nil {
+		loadErr = err
+	}
 	if err := s.migrateLegacyAI(); err != nil && loadErr == nil {
 		loadErr = err
 	}

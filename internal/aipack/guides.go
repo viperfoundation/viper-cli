@@ -215,3 +215,41 @@ func orderedKeys(raw json.RawMessage) []string {
 	}
 	return keys
 }
+
+// Index is BM25 over any texts (the memory bank, user notes), content words only (stop words out).
+type Index struct{ b bm25 }
+
+func content(s string) []string {
+	var out []string
+	for _, w := range tokens(s) {
+		if !stopSet[w] {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+func NewIndex(texts []string) *Index {
+	docs := make([][]string, len(texts))
+	for i, t := range texts {
+		docs[i] = content(t)
+	}
+	return &Index{newBM25(docs)}
+}
+
+// Rank lists the indexes of the texts that contain a word of q, best first, ties to the earlier text.
+func (x *Index) Rank(q string) []int {
+	qt := content(q)
+	s := x.b.scores(qt)
+	var idx []int
+	for i := range s {
+		for _, w := range qt { // a word in common counts even when its idf is 0 (a tiny corpus)
+			if x.b.tf[i][w] > 0 {
+				idx = append(idx, i)
+				break
+			}
+		}
+	}
+	sort.SliceStable(idx, func(a, b int) bool { return s[idx[a]] > s[idx[b]] })
+	return idx
+}
