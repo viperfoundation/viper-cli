@@ -100,24 +100,3 @@ func (s *Store) label(id string) string {
 
 // Label for callers outside the package (overlay).
 func (s *Store) Label(id string) string { return s.label(id) }
-
-// Neighbour is one link of a node, seen from it.
-type Neighbour struct {
-	ID, Type string
-	Out      bool
-}
-
-// Neighbours lists a node's links, grouped by type, then id.
-func (s *Store) Neighbours(id string) []Neighbour {
-	var out []Neighbour
-	for _, e := range s.adjacency(nil)[id] {
-		out = append(out, Neighbour{e.To, e.Type, e.Out})
-	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Type != out[j].Type {
-			return out[i].Type < out[j].Type
-		}
-		return out[i].ID < out[j].ID
-	})
-	return out
-}

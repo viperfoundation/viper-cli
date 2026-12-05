@@ -71,7 +71,7 @@ func TestMemoryReflectRememberRecallInTheTUI(t *testing.T) {
 		t.Fatalf("a second /remember has nothing: %s", out)
 	}
 
-	m, out = memRun(t, m, "/memory stats")
+	m, out = memRun(t, m, "/memory")
 	if !strings.Contains(out, "1 experience") || !strings.Contains(out, "1 learned") || !strings.Contains(out, "derived") {
 		t.Fatalf("overview: %s", out)
 	}

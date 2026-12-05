@@ -115,7 +115,7 @@ func (m tuiModel) memCommands() []cmdSpec {
 	return []cmdSpec{
 		{Name: "/reflect", Usage: "/reflect <question>", Help: "think in other words, search the guides, answer from the pages, check every menu named"},
 		{Name: "/remember", Usage: "/remember", Help: "keep the last checked reflection as a learned memory"},
-		{Name: "/memory", Usage: "/memory [stats|export|import <file>]", Help: "open the Memory screen (Ctrl+O); stats = text overview; export [<file> [documentID]] / import <file>"},
+		{Name: "/memory", Usage: "/memory [export|import <file>]", Help: "bank overview; export [<file> [documentID]] / import <file>"},
 		{Name: "/recall", Usage: "/recall <question>", Help: "ranked memories and which ways found them"},
 		{Name: "/forget", Usage: "/forget <id>", Help: "delete one learned memory"},
 		{Name: "/graph", Usage: "/graph [id] [--text]", Help: "the memory graph: overlay (arrows pan, +/- zoom, tab link type, n/p pick, Enter walk, q close) or a text tree"},
@@ -129,13 +129,9 @@ func (m tuiModel) memCommand(text string) (tea.Model, tea.Cmd, bool) {
 	if len(f) == 0 || !memCommands[f[0]] {
 		return m, nil, false
 	}
-	rest := strings.TrimSpace(strings.TrimPrefix(text, f[0]))
-	if f[0] == "/memory" && rest == "" { // the Memory screen (tui_memscreen.go); /memory stats is the text overview
-		m.openMemory()
-		return m, nil, true
-	}
 	peer := m.current()
 	m.say(peer, text, true)
+	rest := strings.TrimSpace(strings.TrimPrefix(text, f[0]))
 	mem := m.st.mem()
 	reply := func(s string) (tea.Model, tea.Cmd, bool) {
 		m.say(peer, s, false)
@@ -209,7 +205,7 @@ func (m tuiModel) memoryCmd(rest string, reply func(string) (tea.Model, tea.Cmd,
 	mem := m.st.mem()
 	a := strings.Fields(rest)
 	switch {
-	case len(a) == 1 && a[0] == "stats":
+	case len(a) == 0:
 		c := mem.Counts()
 		return reply(fmt.Sprintf("Memory bank \"viper\": %d units (%d world: guide pages, %d experience, %d observation), %d learned\n%d documents, %d links (%s), %d entities\nKnowledge bank: %d documents",
 			c.World+c.Experience+c.Observation, c.World, c.Experience, c.Observation, c.Learned, c.Documents, c.Links, strings.Join(mem.LinkTypes(), ", "), c.Entities, c.Knowledge))
@@ -234,7 +230,7 @@ func (m tuiModel) memoryCmd(rest string, reply func(string) (tea.Model, tea.Cmd,
 		}
 		return reply(fmt.Sprintf("imported: %d documents, %d units, %d entities, %d links added; %d skipped (already here or invalid)", r.Documents, r.Units, r.Entities, r.Links, r.Skipped))
 	}
-	return reply("usage: /memory (the screen, Ctrl+O) | /memory stats | /memory export <file> [documentID] | /memory import <file>")
+	return reply("usage: /memory | /memory export <file> [documentID] | /memory import <file>")
 }
 
 func (m tuiModel) knowledgeCmd(rest string, reply func(string) (tea.Model, tea.Cmd, bool)) (tea.Model, tea.Cmd, bool) {

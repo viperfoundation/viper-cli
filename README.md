@@ -326,21 +326,6 @@ The app's Hindsight flow, in the AI Chat input. A command and its output are sho
 
 Answers carry the learned memories that recall ranks in the top 5 of the whole bank first ("Learned (from earlier questions, checked against the guide pages)"), then the best note passages. Both live in `memory.enc` next to `ai_chats.enc`, encrypted the same way (XChaCha20-Poly1305, key from the identity key); the guide pages are rebuilt from the build, not stored. An imported memory is trusted like a learned one: import only files you trust.
 
-### Memory screen
-
-Ctrl+O in AI Chat (or `/memory` with no argument) opens a full-screen Memory screen, laid out like the Hindsight web UI and the app's Memory screens. Left: the banks (`viper`, what AI Chat knows and learned; `knowledge`, your documents) with counts; `b` switches. Right: six tabs, Tab / Shift+Tab or 1-6. A footer always shows the keys. Esc leaves a text input, then closes the screen; the mouse wheel scrolls lists.
-
-| Tab | What it does | Keys |
-|---|---|---|
-| 1 Recall | type a query, Enter: ranked memories with rank, type (world / experience / observation), document, the ways that found it (words, graph), score and time; a learned memory is marked ★ | `/` edit the query, ↑↓ pick, Enter full text |
-| 2 Reflect | type a question, Enter: the steps appear as they land (phrases and guides, pages, answer, check of every menu named) | `r` Remember (only a checked answer), `g` jump to Recall with the same question (before and after, one key apart) |
-| 3 Documents | learned, imported and guide documents (or your knowledge documents) | Enter open, `a` add a text file, `e` export this document, `E` export the bank, `i` import, `d` delete (asks y; guide pages cannot be deleted) |
-| 4 Memories | every memory, filtered by type | `t` type filter, Enter open, `f` forget (asks y) |
-| 5 Graph | the braille graph with the selected node's links listed beside it | `n`/`p` pick a node, Enter walk to it, `t` link type, ←→ pan, `+` `-` zoom |
-| 6 Stats | counts by type, links by type, learned, knowledge | |
-
-Reflect and Graph belong to the `viper` bank; the knowledge bank has Recall (passages), Documents and Memories (passages). The mouse is on for the whole TUI now, so select text with Shift held.
-
 ### Notices (dependencies added for the graph)
 
 - [gonum](https://gonum.org/v1/gonum) (BSD-3-Clause): `graph/layout` EadesR2 force-directed layout over a `simple.UndirectedGraph`.

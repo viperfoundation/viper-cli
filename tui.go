@@ -48,7 +48,6 @@ const (
 	ovModels // AI Chat model picker (tui_ai_picker.go)
 	ovNearby // Bluetooth people in range (tui_nearby.go)
 	ovGraph  // the memory graph, full screen (tui_graph.go)
-	ovMemory // the Memory screen, full screen (tui_memscreen.go)
 )
 
 // Messages into the model.
@@ -168,7 +167,6 @@ type tuiModel struct {
 	nameErr         string
 	reflected       *memory.Result // the last checked /reflect, kept by /remember (tui_memory.go)
 	gv              *graphState    // the /graph overlay (tui_graph.go)
-	ms              *memScreen     // the Memory screen (tui_memscreen.go)
 }
 
 // p2pDone is the result of a /p2p connect run in the background.
@@ -485,11 +483,6 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.aiReply(msg)
 	case reflectMsg:
 		return m.reflectDone(msg)
-	case memStepMsg, memDoneMsg, tea.MouseMsg:
-		if nm, cmd, ok := m.memMsg(msg); ok {
-			return nm, cmd
-		}
-		return m, nil
 	case reactionMsg, reactDone:
 		return m.reactMsg(msg) // tui_react.go
 	case tea.KeyMsg:
@@ -644,9 +637,6 @@ func (m tuiModel) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if m.voice != nil { // voice mode takes every key (tui_voice.go)
 		return m.voiceKey(k)
 	}
-	if m.ov == ovMemory && m.ms != nil { // the Memory screen takes every key (tui_memscreen.go)
-		return m.memKey(k)
-	}
 	if m.aiDraft != nil && m.current() == m.aiDraft.conv { // the AI's draft message (tui_ai_tools.go)
 		if nm, cmd, ok := m.draftKey(k); ok {
 			return nm, cmd
@@ -674,11 +664,6 @@ func (m tuiModel) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch k.String() {
 	case "ctrl+c":
 		return m, tea.Quit
-	case "ctrl+o": // the Memory screen, from AI Chat
-		if m.tab == tabAI && m.ov == ovNone {
-			m.openMemory()
-			return m, nil
-		}
 	case "ctrl+n":
 		if m.tab == tabAI {
 			m.newAIConv()
@@ -1007,9 +992,6 @@ func (m tuiModel) View() string {
 	}
 	if m.ov == ovGraph {
 		return m.graphView(w, h)
-	}
-	if m.ov == ovMemory {
-		return m.memView(w, h)
 	}
 	switch m.ov {
 	case ovNewChat:
@@ -1364,7 +1346,7 @@ func runTUI(serverKey, addr string, temp bool, net string, cfg walletConfig, p2p
 	if loadErr != nil {
 		m.flash = loadErr.Error()
 	}
-	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseCellMotion(), tea.WithOutput(tty))
+	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithOutput(tty))
 	client.loadV3Peers(st.V3Peers)
 	client.loadAnnounced(st.Announced)
 	client.onPin = func(peer string) { p.Send(pinMsg{peer: peer}) }
