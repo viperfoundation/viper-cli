@@ -109,13 +109,13 @@ func newLocalAIChat(model string) (aiChat, *localModel) {
 		}
 		return g.ChatTools(msgs, aiToolSchemas, 800)
 	}
-	a.pack = func(question string, history []aipack.Turn, extra []aipack.Candidate) (aipack.Result, error) {
+	a.pack = func(question string, history []aipack.Turn) (aipack.Result, error) {
 		dir, _ := strings.CutPrefix(lm.get(), packPrefix)
 		eng, err := lm.pack.get(dir)
 		if err != nil {
 			return aipack.Result{}, err
 		}
-		return askPack(eng, question, history, extra)
+		return askPack(eng, question, history)
 	}
 	return a, lm
 }

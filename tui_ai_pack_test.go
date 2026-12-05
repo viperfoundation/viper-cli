@@ -123,7 +123,7 @@ func (f *fakeEngine) Close() { f.closed = true }
 
 func TestAskPackAnswersFromGuidePagesWithTheEngine(t *testing.T) {
 	e := &fakeEngine{}
-	r, err := askPack(e, "how do I turn on P2P?", nil, nil)
+	r, err := askPack(e, "how do I turn on P2P?", nil)
 	if err != nil || len(r.Sources) == 0 || !strings.Contains(r.Text, "\nИсточник: ") {
 		t.Fatalf("%+v %v", r, err)
 	}
@@ -149,12 +149,12 @@ func TestAIChatWithThePackShowsTheEngineError(t *testing.T) {
 	m := testTUI(t)
 	m.ai.model = packPrefix + "/nowhere"
 	lm := &localModel{model: m.ai.model}
-	m.ai.pack = func(q string, h []aipack.Turn, _ []aipack.Candidate) (aipack.Result, error) {
+	m.ai.pack = func(q string, h []aipack.Turn) (aipack.Result, error) {
 		eng, err := lm.pack.get("/nowhere")
 		if err != nil {
 			return aipack.Result{}, err
 		}
-		return askPack(eng, q, h, nil)
+		return askPack(eng, q, h)
 	}
 	m, _ = press(m, rn('3'))
 	m = typeText(m, "hi")
@@ -182,12 +182,12 @@ func TestAIChatWithThePackStoresTheViperFlag(t *testing.T) {
 	m := testTUI(t)
 	m.ai.model = packPrefix + "/x"
 	lm := &localModel{model: m.ai.model}
-	m.ai.pack = func(q string, h []aipack.Turn, _ []aipack.Candidate) (aipack.Result, error) {
+	m.ai.pack = func(q string, h []aipack.Turn) (aipack.Result, error) {
 		eng, err := lm.pack.get("/x")
 		if err != nil {
 			return aipack.Result{}, err
 		}
-		return askPack(eng, q, h, nil)
+		return askPack(eng, q, h)
 	}
 	m, _ = press(m, rn('3'))
 	m = typeText(m, "how do I turn on P2P?")

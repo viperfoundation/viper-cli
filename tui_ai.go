@@ -86,7 +86,7 @@ func (m tuiModel) aiTitle(peer string) string {
 		return snip(c.Title, 40)
 	}
 	for _, x := range m.st.chat(peer) {
-		if x.Mine && !x.Local {
+		if x.Mine {
 			return snip(strings.TrimSpace(firstLine(x.Text)), 28)
 		}
 	}
@@ -162,8 +162,8 @@ type aiChat struct {
 	call       func(msgs []chatTurn) (string, error)
 	callTools  func(msgs []chatTurn) (string, []aiToolCall, error) // with send_message (tui_ai_tools.go); errNoTools when the engine has none
 	url, model string
-	pack       func(question string, history []aipack.Turn, extra []aipack.Candidate) (aipack.Result, error) // Qwen Pack Light (tui_ai_pack.go); nil without a local server
-	busy       bool                                                                                          // a question is on the wire (one at a time; "thinking…" shows)
+	pack       func(question string, history []aipack.Turn) (aipack.Result, error) // Qwen Pack Light (tui_ai_pack.go); nil without a local server
+	busy       bool                                                                // a question is on the wire (one at a time; "thinking…" shows)
 }
 
 type aiReplyMsg struct {
@@ -199,14 +199,8 @@ func (m tuiModel) askAI(text string) (tea.Model, tea.Cmd) {
 	m.addAI(peer, text, true)
 	m.scroll = 0
 	m.ai.busy = true
-	know := m.st.mem().Block(text) // learned memories first, then the user's notes (internal/memory)
-	sys := aiSystem
-	if know != "" {
-		sys += "\n\n" + know
-	}
-	turns := []chatTurn{{"system", sys}}
+	turns := []chatTurn{{"system", aiSystem}}
 	chat := m.st.chat(peer) // this conversation only
-	chat = slicesDeleteLocal(chat)
 	if len(chat) > maxContext {
 		chat = chat[len(chat)-maxContext:]
 	}
@@ -220,7 +214,7 @@ func (m tuiModel) askAI(text string) (tea.Model, tea.Cmd) {
 	if pack := m.ai.pack; pack != nil && isPackModel(m.ai.model) {
 		history := packTurns(chat[:len(chat)-1])
 		return m, func() tea.Msg {
-			r, err := pack(text, history, memoryCands(m.st.mem(), text))
+			r, err := pack(text, history)
 			return aiReplyMsg{peer: peer, text: r.Text, viper: len(r.Sources) > 0, err: err}
 		}
 	}

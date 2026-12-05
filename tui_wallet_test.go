@@ -80,7 +80,7 @@ func TestTUIPaletteFilters(t *testing.T) {
 	}
 	m.gotoTab(tabAI)
 	m.focusTo(focusInput)
-	if got := m.palette(); len(got) != 9 || got[0].Name != "/forget" || got[4].Name != "/model" || got[8].Name != "/voice" {
+	if got := m.palette(); len(got) != 2 || got[0].Name != "/model" || got[1].Name != "/voice" {
 		t.Fatalf("palette in AI Chat: %+v", got)
 	}
 	m.gotoTab(tabChats)

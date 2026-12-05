@@ -9,8 +9,6 @@ import (
 	"os"
 	"strings"
 	"time"
-
-	"github.com/viperfoundation/viper-cli/internal/memory"
 )
 
 const chatsFile = "viper_chats.json"
@@ -44,7 +42,6 @@ type storedMsg struct {
 	At     int64  `json:"at"`
 	State  string `json:"state,omitempty"`
 	Edited bool   `json:"edited,omitempty"` // changed on this computer (tui_select.go)
-	Local  bool   `json:"local,omitempty"`  // an AI Chat command and its output (/memory, /reflect…): shown, never sent to the model
 	Viper  bool   `json:"viper,omitempty"`  // an AI Chat answer that cited Viper sources (tui_ai_pack.go)
 	P2P    bool   `json:"p2p,omitempty"`    // went over a direct link, either way: green border (bubbles.go)
 	BLE    bool   `json:"ble,omitempty"`    // went over Bluetooth, either way: "via Bluetooth" under the bubble (ble_client.go)
@@ -66,8 +63,6 @@ type chatStore struct {
 	// (Peer "ai:<id>") while running and filtered out of the chats file on save.
 	AIConvs []aiConv `json:"-"`
 	ai      aiFile
-	Mem     *memory.Store `json:"-"` // the AI memory bank and notes, memory.enc (tui_memory.go)
-	memFile aiFile
 }
 
 // loadStore reads path; a missing file is an empty store. An unreadable file is moved aside, never deleted.

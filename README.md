@@ -309,28 +309,6 @@ An answer lands in the conversation that asked, even if you opened another one m
 
 Stored in `ai_chats.enc` next to `viper_chats.json.enc`, 0600, atomic writes. Format: `VIPERAI1\n`, version byte (1), 32-byte random salt, 24-byte random nonce, XChaCha20-Poly1305 of the JSON. Key = HKDF-SHA256(identity Ed25519 seed, salt, "viper-cli ai-chats v1"); magic, version and salt are authenticated (AAD); salt and nonce are new on every write. The identity key is itself in the password vault, so both the password and the identity are needed to read them. AI text is never written in plain, not to the log either. With `-temp` nothing is written. A file that does not open (changed, or written by another identity) is renamed `ai_chats.enc.bad-<time>`, an error is shown and it is never overwritten or deleted; with a new identity the old chats stay in that file.
 
-### Memory (reflect, remember, recall)
-
-The app's Hindsight flow, in the AI Chat input. A command and its output are shown in the conversation but never sent to the model.
-
-| Command | Does |
-|---|---|
-| `/reflect <question>` | the model thinks in other words (guides + 6 search phrases), the guide pages are found, it answers only from them, code checks every «menu» it names against the pages (one fix retry). Shows the 4 steps. |
-| `/remember` | keeps the last checked reflection as one learned memory, linked to the pages it was checked against |
-| `/memory` | overview: counts by kind, documents, links, learned, knowledge documents |
-| `/recall <question>` | ranked hits and which ways found them (words, graph) |
-| `/forget <id>` | deletes one learned memory (guide pages cannot be deleted) |
-| `/graph [id]` | full-screen graph (force-directed layout, braille drawing): arrows pan, `+` `-` zoom, Tab cycles the link type, `n`/`p` pick a node, Enter walks to it, `q` closes. `/graph <id> --text` prints the neighbours as a text tree with degrees |
-| `/memory export <file> [documentID]`, `/memory import <file>` | the shared `viper-memory-bank` JSON (version 1); import merges: ids that are new are added, known ones skipped, counts are reported. Guide pages are never exported. An export is plain JSON and never overwrites a file |
-| `/knowledge add <file>`, `/knowledge export <file>`, `/knowledge import <file>` | your own text files as a knowledge bank (`viper-knowledge-bank`): passages by paragraph, found by BM25, used in answers like guide pages |
-
-Answers carry the learned memories that recall ranks in the top 5 of the whole bank first ("Learned (from earlier questions, checked against the guide pages)"), then the best note passages. Both live in `memory.enc` next to `ai_chats.enc`, encrypted the same way (XChaCha20-Poly1305, key from the identity key); the guide pages are rebuilt from the build, not stored. An imported memory is trusted like a learned one: import only files you trust.
-
-### Notices (dependencies added for the graph)
-
-- [gonum](https://gonum.org/v1/gonum) (BSD-3-Clause): `graph/layout` EadesR2 force-directed layout over a `simple.UndirectedGraph`.
-- [ntcharts](https://github.com/NimbleMarkets/ntcharts) v0.5.2 (MIT): braille canvas for the graph overlay. v2 needs Bubble Tea v2 and is not used.
-
 ## Relay transport
 
 The relay is reached over QUIC, as the app does (the relay's QUIC port is its ADNL port + 2, taken from `-addr` or the DHT), and over RLDP (ADNL/UDP) only as a fallback. `-transport quic|rldp|auto` (default `auto`): auto dials QUIC first and uses RLDP only when that dial fails; a failed QUIC dial sends the next two minutes of reconnects straight to RLDP. The log says which link is live (`[net] relay link: quic` or `rldp`). /register, /ping, sends, history, presence and incoming messages all use the live link; a dropped connection reconnects at once on either.

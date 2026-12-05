@@ -92,9 +92,9 @@ func packTurns(msgs []storedMsg) []aipack.Turn {
 
 // askPack answers one question with the pack: the chat's related turns, the candidates for the enriched query,
 // then the decision flow. Guide pages only; the app's own knowledge items and switches do not exist here.
-func askPack(eng packEngine, question string, history []aipack.Turn, extra []aipack.Candidate) (aipack.Result, error) {
+func askPack(eng packEngine, question string, history []aipack.Turn) (aipack.Result, error) {
 	chat := aipack.ChatChain(question, history)
-	cands := append(append([]aipack.Candidate{}, extra...), aipack.Candidates(aipack.Query(question, chat))...) // learned memories and notes first
+	cands := aipack.Candidates(aipack.Query(question, chat))
 	return aipack.Answer(question, chat, history, cands, eng.Score, func(system, user string) (string, error) {
 		return eng.Retell(system, user, aipack.RetellTokens)
 	})
