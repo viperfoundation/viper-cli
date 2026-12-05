@@ -253,13 +253,18 @@ type ClientRelay struct {
 	serverPubKey ed25519.PublicKey
 	// mu guards gateway, peer, rldp, kickCh, pingFails and serverAddr (keepalive, reconnect and TUI goroutines share them).
 	mu        sync.RWMutex
-	peer      adnl.Peer
+	peer      relayPeer
 	rldp      relayTransport
 	pingFails int
 	kickCh    chan struct{} // a signal to the reconnect loop; see kick
 	loopOnce  sync.Once
 	// dial opens a connection to addr (nil = the real relay); tests swap in a fake.
-	dial func(addr string) (adnl.Peer, relayTransport, error)
+	dial func(addr string) (relayPeer, relayTransport, error)
+	// -transport: quic, rldp or auto (relay_quic.go). dialRLDP and dialQUICFn are test seams (nil = the real dials).
+	transportMode string
+	dialRLDP      func(addr string) (relayPeer, relayTransport, error)
+	dialQUICFn    func(addr string) (relayPeer, relayTransport, error)
+	quicSkipUntil time.Time
 	// onConnected, if set, runs after every successful reconnect (the TUI re-subscribes and resends).
 	onConnected func()
 	// Output synchronization
@@ -503,6 +508,7 @@ func NewClientRelay(serverKey string, useTemp bool) (*ClientRelay, error) {
 		serverPubKey:     serverPubKey,
 		x25519PrivateKey: x25519Priv,
 		x25519PublicKey:  x25519Pub,
+		transportMode:    relayTransportMode,
 	}
 	if useTemp {
 		client.seen = loadSeenSet("") // -temp writes nothing to disk
@@ -614,15 +620,15 @@ func (c *ClientRelay) Connect(serverAddr string) error {
 }
 
 // dialer is the connection function: the test seam c.dial, else the real relay.
-func (c *ClientRelay) dialer() func(addr string) (adnl.Peer, relayTransport, error) {
+func (c *ClientRelay) dialer() func(addr string) (relayPeer, relayTransport, error) {
 	if c.dial != nil {
 		return c.dial
 	}
-	return c.dialRelay
+	return c.dialAuto
 }
 
 // dialRelay opens the ADNL peer to addr on the client's gateway (a new one after teardown) and wraps it in RLDP.
-func (c *ClientRelay) dialRelay(addr string) (adnl.Peer, relayTransport, error) {
+func (c *ClientRelay) dialRelay(addr string) (relayPeer, relayTransport, error) {
 	c.mu.Lock()
 	if c.gateway == nil {
 		gw := newClientGateway(c.privateKey)
@@ -642,7 +648,7 @@ func (c *ClientRelay) dialRelay(addr string) (adnl.Peer, relayTransport, error) 
 }
 
 // setConn makes peer and rl the live connection and arms the disconnect handler: a closed socket kicks a reconnect at once.
-func (c *ClientRelay) setConn(peer adnl.Peer, rl relayTransport) {
+func (c *ClientRelay) setConn(peer relayPeer, rl relayTransport) {
 	c.mu.Lock()
 	c.peer, c.rldp = peer, rl
 	c.mu.Unlock()
@@ -788,7 +794,7 @@ func (c *ClientRelay) registerWithServer() error {
 }
 
 // getPeer and transport read the live connection under the lock; the keepalive and reconnect goroutines swap it.
-func (c *ClientRelay) getPeer() adnl.Peer {
+func (c *ClientRelay) getPeer() relayPeer {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return c.peer
@@ -1502,6 +1508,7 @@ func main() {
 	plain := flag.Bool("plain", false, "line interface with explicit commands (for AI agents and scripts); automatic when not a terminal and with -bot")
 	enc := flag.String("enc", map[bool]string{false: "auto", true: "v3"}[modernEncryption.Load()],
 		"record format for messages you send: auto (v1 + a capability marker until the peer is known to read v3, then v3), v1 (force legacy, no marker) or v3 (force v3 to everyone; app builds with ton-whisper e0f6c87+ only). Default v3 when VIPER_MSG_V2=1. Reading: all formats")
+	transportFlag := flag.String("transport", transportAuto, "relay link: quic (as the app), rldp (ADNL/UDP), or auto = QUIC first, RLDP only when the QUIC dial fails")
 	flag.BoolVar(&bleEnabled, "ble", bleBuilt, "talk to Viper phones and computers nearby over Bluetooth LE, no internet; on by default in builds with -tags ble (off in -bot unless given), -ble=false turns it off; /nearby and /ble connect")
 	p2pAllow := flag.String("p2p-allow", "", "comma-separated public keys whose P2P offers are accepted (keys used with /p2p are added too)")
 	netFlag := flag.String("net", "mainnet", "TON network for /wallet: mainnet (default) or testnet")
@@ -1521,6 +1528,11 @@ func main() {
 
 	// Parse flags
 	flag.Parse()
+	mode, err := parseTransportMode(*transportFlag)
+	if err != nil {
+		log.Fatal(err)
+	}
+	relayTransportMode = mode
 	bleEnabled = bleWanted(bleEnabled, *botFile != "", flagGiven("ble"))
 
 	// Relay key: the argument, or the default Viper relay

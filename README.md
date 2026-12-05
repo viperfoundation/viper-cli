@@ -331,6 +331,10 @@ Answers carry the learned memories that recall ranks in the top 5 of the whole b
 - [gonum](https://gonum.org/v1/gonum) (BSD-3-Clause): `graph/layout` EadesR2 force-directed layout over a `simple.UndirectedGraph`.
 - [ntcharts](https://github.com/NimbleMarkets/ntcharts) v0.5.2 (MIT): braille canvas for the graph overlay. v2 needs Bubble Tea v2 and is not used.
 
+## Relay transport
+
+The relay is reached over QUIC, as the app does (the relay's QUIC port is its ADNL port + 2, taken from `-addr` or the DHT), and over RLDP (ADNL/UDP) only as a fallback. `-transport quic|rldp|auto` (default `auto`): auto dials QUIC first and uses RLDP only when that dial fails; a failed QUIC dial sends the next two minutes of reconnects straight to RLDP. The log says which link is live (`[net] relay link: quic` or `rldp`). /register, /ping, sends, history, presence and incoming messages all use the live link; a dropped connection reconnects at once on either.
+
 ## Encryption at rest
 
 `client_private.key` and `viper_chats.json` are stored only as `client_private.key.enc` and `viper_chats.json.enc` (0600, written via temp file + rename). The TON wallet derives from the private key, so it is covered. `client_key.txt` is public and stays plain. Not covered: `seen_messages.json`, `viper-cli.log` (public keys and message ids only, no text or key bytes), and anything the OS swaps to disk.

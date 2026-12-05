@@ -55,7 +55,7 @@ type dialed struct {
 func recoveryClient(t *testing.T) (*ClientRelay, chan dialed) {
 	c := newParty(t).client()
 	conns := make(chan dialed, 8)
-	c.dial = func(string) (adnl.Peer, relayTransport, error) {
+	c.dial = func(string) (relayPeer, relayTransport, error) {
 		d := dialed{&dropPeer{}, &fakeRelay{sent: make(chan struct{}, 32)}}
 		conns <- d
 		return d.p, d.f, nil
