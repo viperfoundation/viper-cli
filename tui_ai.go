@@ -162,8 +162,8 @@ type aiChat struct {
 	call       func(msgs []chatTurn) (string, error)
 	callTools  func(msgs []chatTurn) (string, []aiToolCall, error) // with send_message (tui_ai_tools.go); errNoTools when the engine has none
 	url, model string
-	pack       func(question string, history []aipack.Turn) (aipack.Result, error) // Qwen Pack Light (tui_ai_pack.go); nil without a local server
-	busy       bool                                                                // a question is on the wire (one at a time; "thinking…" shows)
+	pack       func(question string, history []aipack.Turn, off map[string]bool) (aipack.Result, error) // Qwen Pack Light (tui_ai_pack.go); nil without a local server
+	busy       bool                                                                                     // a question is on the wire (one at a time; "thinking…" shows)
 }
 
 type aiReplyMsg struct {
@@ -199,7 +199,7 @@ func (m tuiModel) askAI(text string) (tea.Model, tea.Cmd) {
 	m.addAI(peer, text, true)
 	m.scroll = 0
 	m.ai.busy = true
-	turns := []chatTurn{{"system", aiSystem}}
+	turns := []chatTurn{{"system", aiSystem + knowledgeSection(text, m.st.Know)}}
 	chat := m.st.chat(peer) // this conversation only
 	if len(chat) > maxContext {
 		chat = chat[len(chat)-maxContext:]
@@ -212,9 +212,9 @@ func (m tuiModel) askAI(text string) (tea.Model, tea.Cmd) {
 		turns = append(turns, chatTurn{role, s.Text})
 	}
 	if pack := m.ai.pack; pack != nil && isPackModel(m.ai.model) {
-		history := packTurns(chat[:len(chat)-1])
+		history, off := packTurns(chat[:len(chat)-1]), m.st.Know.off()
 		return m, func() tea.Msg {
-			r, err := pack(text, history)
+			r, err := pack(text, history, off)
 			return aiReplyMsg{peer: peer, text: r.Text, viper: len(r.Sources) > 0, err: err}
 		}
 	}

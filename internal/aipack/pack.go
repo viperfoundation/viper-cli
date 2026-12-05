@@ -64,9 +64,12 @@ func (c Candidate) Retold(ru bool) string {
 func pageCandidate(p Page) Candidate { return Candidate{ID: p.ID, Text: p.Text(), EN: p.EN, RU: p.RU} }
 
 // Candidates is the BM25 top-8 guide pages for the (enriched) query, then About Viper.
-func Candidates(query string) []Candidate {
+func Candidates(query string) []Candidate { return CandidatesOff(query, nil) }
+
+// CandidatesOff is Candidates without the guides switched off.
+func CandidatesOff(query string, off map[string]bool) []Candidate {
 	var out []Candidate
-	for _, p := range TopPages(query, 8) {
+	for _, p := range TopPagesOff(query, 8, off) {
 		out = append(out, pageCandidate(p))
 	}
 	return append(out, Candidate{ID: "about", Text: "About Viper: " + Facts})

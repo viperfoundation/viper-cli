@@ -47,14 +47,19 @@ type aiPayload struct {
 	Messages []storedMsg `json:"messages"`
 }
 
-func aiSeal(seed, plain []byte) ([]byte, error) {
+func aiSeal(seed, plain []byte) ([]byte, error) { return sealFile(aiMagic, aiInfo, seed, plain) }
+
+func aiOpen(seed, file []byte) ([]byte, error) { return openFile(aiMagic, aiInfo, seed, file) }
+
+// sealFile / openFile: the layout above for any file with a 9-byte magic (knowledge.enc shares it, knowledge.go).
+func sealFile(magic, info string, seed, plain []byte) ([]byte, error) {
 	hdr := make([]byte, aiHdrLen)
-	copy(hdr, aiMagic)
-	hdr[len(aiMagic)] = aiVersion
-	if _, err := rand.Read(hdr[len(aiMagic)+1:]); err != nil {
+	copy(hdr, magic)
+	hdr[len(magic)] = aiVersion
+	if _, err := rand.Read(hdr[len(magic)+1:]); err != nil {
 		return nil, err
 	}
-	a, err := aiAEAD(seed, hdr[len(aiMagic)+1:])
+	a, err := aiAEAD(info, seed, hdr[len(magic)+1:])
 	if err != nil {
 		return nil, err
 	}
@@ -65,12 +70,12 @@ func aiSeal(seed, plain []byte) ([]byte, error) {
 	return a.Seal(append(hdr, nonce...), nonce, plain, hdr), nil
 }
 
-func aiOpen(seed, file []byte) ([]byte, error) {
-	if len(file) < aiHdrLen+chacha20poly1305.NonceSizeX+chacha20poly1305.Overhead || !bytes.HasPrefix(file, []byte(aiMagic)) || file[len(aiMagic)] != aiVersion {
-		return nil, errors.New("not an AI chats file")
+func openFile(magic, info string, seed, file []byte) ([]byte, error) {
+	if len(file) < aiHdrLen+chacha20poly1305.NonceSizeX+chacha20poly1305.Overhead || !bytes.HasPrefix(file, []byte(magic)) || file[len(magic)] != aiVersion {
+		return nil, errors.New("not a " + strings.TrimSpace(magic) + " file")
 	}
 	hdr := file[:aiHdrLen]
-	a, err := aiAEAD(seed, hdr[len(aiMagic)+1:])
+	a, err := aiAEAD(info, seed, hdr[len(magic)+1:])
 	if err != nil {
 		return nil, err
 	}
@@ -78,9 +83,9 @@ func aiOpen(seed, file []byte) ([]byte, error) {
 	return a.Open(nil, rest[:a.NonceSize()], rest[a.NonceSize():], hdr)
 }
 
-func aiAEAD(seed, salt []byte) (cipherAEAD, error) {
+func aiAEAD(info string, seed, salt []byte) (cipherAEAD, error) {
 	key := make([]byte, chacha20poly1305.KeySize)
-	if _, err := io.ReadFull(hkdf.New(sha256.New, seed, salt, []byte(aiInfo)), key); err != nil {
+	if _, err := io.ReadFull(hkdf.New(sha256.New, seed, salt, []byte(info)), key); err != nil {
 		return nil, err
 	}
 	return chacha20poly1305.NewX(key)
@@ -135,6 +140,9 @@ func (s *chatStore) openAI(priv ed25519.PrivateKey) error {
 	if err := s.migrateLegacyAI(); err != nil && loadErr == nil {
 		loadErr = err
 	}
+	if err := s.openKnow(); err != nil && loadErr == nil { // knowledge.go
+		loadErr = err
+	}
 	return loadErr
 }
 
@@ -144,10 +152,12 @@ func (s *chatStore) saveAI() error {
 		return nil
 	}
 	plain := s.aiPayload()
-	if sum := sha256.Sum256(plain); sum == s.ai.sum {
-		return nil
+	if sum := sha256.Sum256(plain); sum != s.ai.sum {
+		if err := s.writeAI(plain); err != nil {
+			return err
+		}
 	}
-	return s.writeAI(plain)
+	return s.saveKnow()
 }
 
 func (s *chatStore) writeAI(plain []byte) error {

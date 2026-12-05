@@ -185,11 +185,16 @@ func (b bm25) scores(q []string) []float64 {
 }
 
 // TopPages is the `k` best pages for a question (BM25 top-8 in the app), ties to the earlier page.
-func TopPages(question string, k int) []Page {
+func TopPages(question string, k int) []Page { return TopPagesOff(question, k, nil) }
+
+// TopPagesOff is TopPages without the guides in off (the part of a page id before ":"), as the Knowledge switches.
+func TopPagesOff(question string, k int, off map[string]bool) []Page {
 	s := bm.scores(tokens(question))
-	idx := make([]int, len(pages))
-	for i := range idx {
-		idx[i] = i
+	var idx []int
+	for i, p := range pages {
+		if !off[group(p.ID)] {
+			idx = append(idx, i)
+		}
 	}
 	sort.SliceStable(idx, func(a, b int) bool { return s[idx[a]] > s[idx[b]] })
 	if k > len(idx) {

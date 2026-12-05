@@ -63,6 +63,9 @@ type chatStore struct {
 	// (Peer "ai:<id>") while running and filtered out of the chats file on save.
 	AIConvs []aiConv `json:"-"`
 	ai      aiFile
+
+	Know  knowData `json:"-"` // the Knowledge screen's data: knowledge.enc (knowledge.go)
+	kfile aiFile
 }
 
 // loadStore reads path; a missing file is an empty store. An unreadable file is moved aside, never deleted.
