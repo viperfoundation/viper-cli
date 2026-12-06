@@ -291,13 +291,13 @@ func (m tuiModel) readView() string {
 	head := lipgloss.NewStyle().Foreground(accent).Bold(true).Render("✦ Read chat")
 	var body, hint string
 	if r.problem != "" {
-		body, hint = red.Render(r.problem), "Enter or Esc closes"
+		body, hint = red.Render(r.problem), "[ Enter  Close ]"
 	} else {
 		body = fmt.Sprintf("Read %d message%s from the chat with %s?", r.count, map[bool]string{true: "", false: "s"}[r.count == 1], lipgloss.NewStyle().Bold(true).Render(m.name(r.to.key)))
 		if r.truncated {
 			body += "\n" + dim.Render(fmt.Sprintf("(the newest %d; older ones are left out)", r.count))
 		}
-		hint = "y reads · n cancels"
+		hint = "[ y  Read ]  [ n  Cancel ]"
 	}
 	return lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(accent).Padding(1, 2).
 		Render(head + "\n\n" + body + "\n\n" + dim.Render(hint))

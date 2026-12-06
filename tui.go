@@ -154,6 +154,7 @@ type tuiModel struct {
 	kn              knowScreen                                   // the Knowledge screen (tui_knowledge.go)
 	ble             nearbySource                                 // nil = Bluetooth off (tui_nearby.go)
 	nsel            string                                       // key selected in the Nearby overlay
+	hits            *hitMap                                      // what the last View drew that can be clicked (tui_mouse.go)
 	mediaPut        mediaPutFn                                   // uploads a file for a peer (tui_media.go)
 	rec             *recState                                    // a voice message being recorded (tui_media.go)
 	mediaGet        mediaGetFn                                   // downloads a RELAY_FILE transfer (tui_media.go)
@@ -195,7 +196,7 @@ func newTUI(st *chatStore, me, relayKey string) tuiModel {
 	nm.Placeholder = "4-32 letters, digits, _ . -; empty removes"
 	nm.Prompt = "@"
 	nm.CharLimit = 32
-	return tuiModel{tab: tabChats, nameIn: nm, st: st, me: me, relayKey: relayKey, relay: "connecting", w: 100, h: 30, input: in, newKey: k,
+	return tuiModel{hits: &hitMap{}, tab: tabChats, nameIn: nm, st: st, me: me, relayKey: relayKey, relay: "connecting", w: 100, h: 30, input: in, newKey: k,
 		newName: n, online: map[string]bool{}, polls: map[string]pollState{}, inflight: map[string]bool{}, tries: map[string]int{}, copy: clipboard.WriteAll, now: time.Now, wal: newWalletWin(), am: newAIModels()}
 }
 
@@ -496,6 +497,8 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.aiReply(msg)
 	case reactionMsg, reactDone:
 		return m.reactMsg(msg) // tui_react.go
+	case tea.MouseMsg:
+		return m.mouse(msg)
 	case tea.KeyMsg:
 		return m.key(msg)
 	}
@@ -1006,6 +1009,7 @@ func spread(l, r string, w int) string {
 
 func (m tuiModel) View() string {
 	w, h := max(m.w, 60), max(m.h, 16)
+	m.hits.reset()
 	lw := min(36, w/3)
 	rw := w - lw
 	bodyH := h - 3 // header, tab bar, footer
@@ -1047,14 +1051,24 @@ func (m tuiModel) View() string {
 	if m.voice != nil {
 		body = place(body, m.voiceView(), w)
 	} else if m.aiRead != nil && m.current() == m.aiRead.conv {
-		body = place(body, m.readView(), w)
+		card := m.readView()
+		x, y := cardAt(card, bodyH, w)
+		m.hits.addButtons(card, x, y, []string{"[ y  Read ]", "[ n  Cancel ]", "[ Enter  Close ]"}, []string{"y", "n", "enter"})
+		body = place(body, card, w)
 	} else if m.aiDraft != nil && m.current() == m.aiDraft.conv {
-		body = place(body, m.draftView(), w)
+		card := m.draftView()
+		x, y := cardAt(card, bodyH, w)
+		m.hits.addButtons(card, x, y, []string{"[ Enter  Send ]", "[ Esc  Cancel ]", "[ Enter  Close ]"}, []string{"enter", "esc", "enter"})
+		body = place(body, card, w)
 	}
 	body = m.selOverlay(body, lw, bodyH, w) // tui_select.go
 	if items := m.palette(); len(items) > 0 {
 		pv := m.paletteView(items, min(rw-4, 80))
-		body = placeAt(body, pv, lw+2, bodyH-4-lipgloss.Height(pv), w)
+		py := bodyH - 4 - lipgloss.Height(pv)
+		for i := range items {
+			m.hits.add("pal", "", i, lw+3, bodyTop+py+1+i, lipgloss.Width(pv)-2, 1)
+		}
+		body = placeAt(body, pv, lw+2, py, w)
 	}
 
 	tabHint := "↑↓ chats"
@@ -1064,12 +1078,14 @@ func (m tuiModel) View() string {
 	foot := dim.Render(" 1-5 tabs · " + tabHint + " · Enter open/send · Tab focus · Ctrl+N new chat · Ctrl+P profile · Ctrl+W wallet · / commands · ? help · Ctrl+C quit")
 	if m.delAI != "" {
 		foot = " " + warn.Render("Delete \""+snip(m.name(m.delAI), 30)+"\" and its messages? y confirms, any other key cancels")
+		foot += m.footButtons(foot, h-1)
 	} else if m.rmPeer != "" {
 		foot = " " + warn.Render("Remove "+m.name(m.rmPeer)+" from contacts? Messages stay. y confirms, any other key cancels")
+		foot += m.footButtons(foot, h-1)
 	} else if m.flash != "" {
 		foot = " " + warn.Render(m.flash)
 	}
-	foot = m.selFoot(foot) // tui_select.go
+	foot = m.selFoot(foot, h-1) // tui_select.go
 	return header + "\n" + m.tabBar(w) + "\n" + body + "\n" + ansi.Truncate(foot, w, "…")
 }
 
@@ -1120,6 +1136,13 @@ func (m tuiModel) listView(w, h int) string {
 	start := 0
 	if selLine := *m.sp()*3 + 2; selLine >= inner-1 {
 		start = selLine - inner + 2
+	}
+	if m.ov == ovNone {
+		for r := range m.rows() {
+			if top := r*3 - start; top >= 0 && top+1 < inner-1 {
+				m.hits.add("row", "", r, 1, bodyTop+1+top, iw, 2)
+			}
+		}
 	}
 	lines = lines[min(start, len(lines)):]
 	if len(lines) > inner-1 {
@@ -1203,8 +1226,22 @@ func (m tuiModel) chatView(w, h int) string {
 	end := m.selEnd(msgs, iw, len(lines), areaH)
 	start := max(0, end-areaH)
 	view := lines[start:end]
+	pad := max(0, areaH-len(view))
 	for len(view) < areaH {
 		view = append([]string{""}, view...)
+	}
+	if m.ov == ovNone && !m.msel.menu && !m.msel.forward && !m.msel.confirm { // clickable messages (tui_mouse.go)
+		n := 0
+		for i, msg := range msgs {
+			if i > 0 && !sameGroup(msgs[i-1], msg) {
+				n++
+			}
+			ht := len(m.bubble(msg, iw, i == len(msgs)-1 || !sameGroup(msg, msgs[i+1])))
+			if top, bot := max(n, start), min(n+ht, end); bot > top {
+				m.hits.add("msg", msg.ID, i, m.lw(), bodyTop+1+len(head)+pad+top-start, iw, bot-top)
+			}
+			n += ht
+		}
 	}
 
 	in := m.input
@@ -1302,6 +1339,8 @@ func helpView() string {
 		{"/wallet send 0.1", "pay this chat's person (never sent as a message)"},
 		{"/p2p", "toggle the direct P2P link with this chat's person (green bubbles while it is up)"},
 		{"/contact [name]", "toggle this chat's person as a contact (removing asks y; messages stay)"},
+		{"/voice /play", "record / play a voice message; Enter on a selected one plays it; /transcribe, /analyze"},
+		{"Mouse", "click a tab, chat, message (a voice message plays; click again stops), menu entry or [ y ] [ n ]; wheel scrolls. Shift+drag selects text (-no-mouse off)"},
 		{"?", "this help (from the list)"},
 		{"Ctrl+C", "quit"},
 	}
@@ -1398,7 +1437,11 @@ func runTUI(serverKey, addr string, temp bool, net string, cfg walletConfig, p2p
 	if loadErr != nil {
 		m.flash = loadErr.Error()
 	}
-	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithOutput(tty))
+	opts := []tea.ProgramOption{tea.WithAltScreen(), tea.WithOutput(tty)}
+	if !mouseOff {
+		opts = append(opts, tea.WithMouseCellMotion()) // clicks and the wheel (tui_mouse.go)
+	}
+	p := tea.NewProgram(m, opts...)
 	client.loadV3Peers(st.V3Peers)
 	client.loadAnnounced(st.Announced)
 	client.onPin = func(peer string) { p.Send(pinMsg{peer: peer}) }

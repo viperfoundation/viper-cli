@@ -220,10 +220,10 @@ func (m tuiModel) draftView(keys ...string) string {
 	var body, hint string
 	if d.problem != "" {
 		body = red.Render(d.problem)
-		hint = "Enter or Esc closes"
+		hint = "[ Enter  Close ]"
 	} else {
 		body = "To: " + lipgloss.NewStyle().Bold(true).Render(m.name(d.to.key)) + "\n\n" + lipgloss.NewStyle().Width(56).Render(d.text)
-		hint = "Enter sends · Esc cancels"
+		hint = "[ Enter  Send ]  [ Esc  Cancel ]"
 	}
 	if len(keys) > 0 {
 		hint = keys[0]

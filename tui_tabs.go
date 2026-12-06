@@ -187,12 +187,15 @@ func (m tuiModel) tabBar(w int) string {
 	}
 	cur := m.activeTab()
 	var parts []string
+	x := 1
 	for i, n := range tabNames {
 		l := fmt.Sprintf(" %d %s", i+1, n)
 		if tabID(i) == tabChats && unread > 0 {
 			l += fmt.Sprintf(" (%d)", unread)
 		}
 		l += " "
+		m.hits.add("tab", "", i, x, 1, lipgloss.Width(l), 1)
+		x += lipgloss.Width(l) + 1
 		if tabID(i) == cur {
 			parts = append(parts, lipgloss.NewStyle().Foreground(lipgloss.Color("#000000")).Background(accent).Bold(true).Render(l))
 		} else {
@@ -245,6 +248,7 @@ func (m tuiModel) contactsView(w, h int) string {
 			name = "(no name)"
 		}
 		l := spread(dot+bold.Render(name), dim.Render(c.Key), w-2)
+		m.hits.add("contact", "", i, 1, bodyTop+1+i, w-2, 1)
 		if i == m.csel {
 			l = selStyle.Width(w - 2).Render(ansi.Strip(l))
 		}

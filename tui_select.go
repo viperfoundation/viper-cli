@@ -445,9 +445,10 @@ func selHelpRows() [][2]string {
 }
 
 // selFoot: the delete question replaces the footer until y or another key answers it.
-func (m tuiModel) selFoot(foot string) string {
+func (m tuiModel) selFoot(foot string, row int) string {
 	if m.msel.confirm {
-		return " " + warn.Render(fmt.Sprintf("Delete %d message(s) for me? Only on this computer. y confirms, any other key cancels", len(m.msel.delIDs)))
+		f := " " + warn.Render(fmt.Sprintf("Delete %d message(s) for me? Only on this computer. y confirms, any other key cancels", len(m.msel.delIDs)))
+		return f + m.footButtons(f, row)
 	}
 	switch { // what the keys do right now, so nobody has to guess
 	case !m.selOn() || m.msel.menu || m.msel.forward:
@@ -478,7 +479,11 @@ func (m tuiModel) selOverlay(body string, lw, bodyH, w int) string {
 			ls = append(ls, l)
 		}
 		mv := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(accent).Render(strings.Join(ls, "\n"))
-		return placeAt(body, mv, lw+2, bodyH-4-lipgloss.Height(mv), w)
+		my := bodyH - 4 - lipgloss.Height(mv)
+		for i := range items {
+			m.hits.add("menu", "", i, lw+3, bodyTop+my+1+i, lipgloss.Width(mv)-2, 1)
+		}
+		return placeAt(body, mv, lw+2, my, w)
 	}
 	return body
 }

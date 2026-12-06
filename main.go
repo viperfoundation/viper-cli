@@ -1510,6 +1510,7 @@ func main() {
 	enc := flag.String("enc", map[bool]string{false: "auto", true: "v3"}[modernEncryption.Load()],
 		"record format for messages you send: auto (v1 + a capability marker until the peer is known to read v3, then v3), v1 (force legacy, no marker) or v3 (force v3 to everyone; app builds with ton-whisper e0f6c87+ only). Default v3 when VIPER_MSG_V2=1. Reading: all formats")
 	transportFlag := flag.String("transport", transportAuto, "relay link: quic (as the app), rldp (ADNL/UDP), or auto = QUIC first, RLDP only when the QUIC dial fails")
+	flag.BoolVar(&mouseOff, "no-mouse", false, "TUI: do not capture the mouse (clicks, wheel), so the terminal selects text as usual")
 	flag.BoolVar(&bleEnabled, "ble", bleBuilt, "talk to Viper phones and computers nearby over Bluetooth LE, no internet; on by default in builds with -tags ble (off in -bot unless given), -ble=false turns it off; /nearby and /ble connect")
 	p2pAllow := flag.String("p2p-allow", "", "comma-separated public keys whose P2P offers are accepted (keys used with /p2p are added too)")
 	netFlag := flag.String("net", "mainnet", "TON network for /wallet: mainnet (default) or testnet")
