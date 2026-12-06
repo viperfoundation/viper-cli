@@ -45,6 +45,8 @@ type storedMsg struct {
 	Viper  bool   `json:"viper,omitempty"`  // an AI Chat answer that cited Viper sources (tui_ai_pack.go)
 	P2P    bool   `json:"p2p,omitempty"`    // went over a direct link, either way: green border (bubbles.go)
 	BLE    bool   `json:"ble,omitempty"`    // went over Bluetooth, either way: "via Bluetooth" under the bubble (ble_client.go)
+	// Media: a voice message, video circle or file (RELAY_FILE offer); Text is its chat line (media.go).
+	Media *mediaRef `json:"media,omitempty"`
 	// Reactions: one emoji per person (key = their hex key; mine = my key). reaction.go, tui_react.go.
 	Reactions map[string]string `json:"reactions,omitempty"`
 }

@@ -41,8 +41,8 @@ type menuItem struct{ label, key string }
 
 // selMenuItems: the app's order; Edit only on my own message.
 func selMenuItems(msg storedMsg) []menuItem {
-	items := []menuItem{{"Reply", "r"}, {"Reactions", "a"}, {"Copy", "c"}, {"Forward", "f"}}
-	if msg.Mine {
+	items := append(mediaMenuItems(msg), menuItem{"Reply", "r"}, menuItem{"Reactions", "a"}, menuItem{"Copy", "c"}, menuItem{"Forward", "f"})
+	if msg.Mine && msg.Media == nil {
 		items = append(items, menuItem{"Edit", "e"})
 	}
 	return append(items, menuItem{"Select", "s"}, menuItem{"Select up to this message", "u"}, menuItem{"Delete for me", "d"})
@@ -109,6 +109,11 @@ func (m tuiModel) selectKey(s string) (tuiModel, tea.Cmd, bool) {
 	case "enter", " ":
 		if m.msel.multi {
 			m.toggle(msgs[m.msel.idx].ID)
+		} else if s == "enter" && msgs[m.msel.idx].Media != nil { // Enter plays, Space opens the menu
+			m.msel.exit()
+			m.focusTo(focusInput)
+			nm, cmd := m.mediaOpen(msgs[m.msel.idx])
+			return nm, cmd, true
 		} else {
 			m.msel.menu, m.msel.menuSel = true, 0
 		}
@@ -170,6 +175,10 @@ func (m tuiModel) menuKey(s string) (tuiModel, tea.Cmd, bool) {
 func (m tuiModel) act(key string) (tuiModel, tea.Cmd) {
 	msg := m.st.chat(m.current())[m.msel.idx]
 	switch key {
+	case "p", "t", "i":
+		m.msel.exit()
+		m.focusTo(focusInput)
+		return m.mediaAct(key, msg)
 	case "r":
 		m.msel.replyTo = msg.ID
 		m.msel.exit()
@@ -286,6 +295,8 @@ func (m *tuiModel) deleteFor(ids []string) {
 	for _, msg := range m.st.Messages {
 		if !(msg.Peer == peer && drop[msg.ID]) {
 			kept = append(kept, msg)
+		} else if msg.Media != nil && msg.Media.File != "" { // the file goes with its message
+			media.remove(msg.Media.ID)
 		}
 	}
 	m.st.Messages = kept

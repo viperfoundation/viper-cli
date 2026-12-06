@@ -586,6 +586,7 @@ func registerTLTypes() {
 	tl.Register(ChatMessageReaction{}, "chat.reaction from:string to:string message_id:int256 emoji:string = chat.Reaction") // reaction.go
 	registerP2PTL()
 	tl.Register(MessageHistorySizeResponse{}, "chat.message_history_size_response success:bool message_count:int total_size:int message_id:int256 = chat.MessageHistorySizeResponse")
+	registerFileTL() // relayfile.go
 }
 
 func (c *ClientRelay) Connect(serverAddr string) error {

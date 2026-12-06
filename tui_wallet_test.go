@@ -71,11 +71,11 @@ func TestTUIPaletteFilters(t *testing.T) {
 			t.Fatalf("palette lists %s:\n%s", no, v)
 		}
 	}
-	if got := m.palette(); len(got) != 5 || got[0].Name != "/contact" || got[1].Name != "/nearby" || got[2].Name != "/p2p" || got[3].Name != "/password" || got[4].Name != "/wallet" {
+	if got := m.palette(); names(got) != "/analyze /contact /nearby /p2p /password /play /transcribe /voice /wallet" {
 		t.Fatalf("palette in a chat: %+v", got)
 	}
 	m.selectRow(0)
-	if got := m.palette(); len(got) != 3 || got[0].Name != "/nearby" || got[1].Name != "/password" || got[2].Name != "/wallet" {
+	if got := m.palette(); names(got) != "/analyze /nearby /password /play /transcribe /voice /wallet" {
 		t.Fatalf("palette in Saved Messages: %+v", got)
 	}
 	m.gotoTab(tabAI)
@@ -498,4 +498,13 @@ func TestTUIWalletFormKeepsAddressCase(t *testing.T) {
 	if m.wal.state != wsConfirm || !strings.Contains(m.wal.prompt, "Anna") {
 		t.Fatalf("upper-case key must still name the person: %q %q", m.wal.prompt, m.wal.msg)
 	}
+}
+
+// names lists palette entries as "/a /b".
+func names(cs []cmdSpec) string {
+	var ns []string
+	for _, c := range cs {
+		ns = append(ns, c.Name)
+	}
+	return strings.Join(ns, " ")
 }

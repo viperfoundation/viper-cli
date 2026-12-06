@@ -2,6 +2,7 @@
 // (argmaxinc, MIT; CoreML on the Neural Engine, so it does not take the GPU from the chat model). The same model and
 // end-of-phrase rule as the app's orb (Viper/AIOrbWhisper.swift). Audio never leaves the Mac. See include/viperllm.h.
 @preconcurrency import AVFoundation
+import CoreMedia
 import Foundation
 @preconcurrency import WhisperKit
 
@@ -119,7 +120,7 @@ private final class Listener: @unchecked Sendable {
     func cancel() { lock.withLock { cancelled = true; finishLocked() } }
     var currentLevel: Float { lock.withLock { level } }
 
-    private static func micAllowed() -> Bool {
+    fileprivate static func micAllowed() -> Bool {
         switch AVCaptureDevice.authorizationStatus(for: .audio) {
         case .authorized: return true
         case .notDetermined:
@@ -174,3 +175,133 @@ public func vlk_listen_cancel() { Listener.shared.cancel() }
 /// The microphone's loudness now (RMS of the last chunk, 0 when not listening): the orb pulses with it.
 @_cdecl("vlk_mic_level")
 public func vlk_mic_level() -> Float { Listener.shared.currentLevel }
+
+// MARK: - Files and voice messages (viper-cli /play, /transcribe, /voice)
+
+/// An audio file (m4a, or the audio track of an mp4) as 16 kHz mono floats, the format Whisper takes.
+private func decodeAudio16k(_ path: String) throws -> [Float] {
+    let asset = AVURLAsset(url: URL(fileURLWithPath: path))
+    guard let track = asset.tracks(withMediaType: .audio).first else {
+        throw NSError(domain: "voice", code: 3, userInfo: [NSLocalizedDescriptionKey: "no audio in this file"])
+    }
+    let reader = try AVAssetReader(asset: asset)
+    let out = AVAssetReaderTrackOutput(track: track, outputSettings: [
+        AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 16_000, AVNumberOfChannelsKey: 1,
+        AVLinearPCMBitDepthKey: 32, AVLinearPCMIsFloatKey: true, AVLinearPCMIsBigEndianKey: false,
+        AVLinearPCMIsNonInterleaved: false])
+    reader.add(out)
+    guard reader.startReading() else {
+        throw reader.error ?? NSError(domain: "voice", code: 4, userInfo: [NSLocalizedDescriptionKey: "cannot read this audio"])
+    }
+    var samples: [Float] = []
+    while let sb = out.copyNextSampleBuffer() {
+        guard let block = CMSampleBufferGetDataBuffer(sb) else { continue }
+        let n = CMBlockBufferGetDataLength(block) / MemoryLayout<Float>.size
+        var chunk = [Float](repeating: 0, count: n)
+        chunk.withUnsafeMutableBytes { _ = CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: n * MemoryLayout<Float>.size, destination: $0.baseAddress!) }
+        samples += chunk
+    }
+    if reader.status == .failed { throw reader.error ?? NSError(domain: "voice", code: 4, userInfo: nil) }
+    return samples
+}
+
+/// Seconds of audio in a file, decoded the way vlk_transcribe_file decodes it; -1 + err on failure.
+@_cdecl("vlk_audio_seconds")
+public func vlk_audio_seconds(_ path: UnsafePointer<CChar>?, _ err: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?) -> Double {
+    do { return Double(try decodeAudio16k(String(cString: path!)).count) / 16_000 }
+    catch { setVoiceErr(err, "\(error.localizedDescription)"); return -1 }
+}
+
+/// Transcribes a recorded file (voice message, video circle): "" when nothing was said.
+@_cdecl("vlk_transcribe_file")
+public func vlk_transcribe_file(_ h: UnsafeMutableRawPointer?, _ path: UnsafePointer<CChar>?,
+                                _ err: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?) -> UnsafeMutablePointer<CChar>? {
+    guard let h else { setVoiceErr(err, "bad handle"); return nil }
+    let box = Unmanaged<VoiceBox>.fromOpaque(h).takeUnretainedValue()
+    do {
+        let audio = try decodeAudio16k(String(cString: path!))
+        if audio.count < 1600 { return strdup("") }
+        let options = DecodingOptions(task: .transcribe, language: nil, temperature: 0, usePrefillPrompt: false,
+                                      detectLanguage: true, skipSpecialTokens: true, withoutTimestamps: true)
+        let text = try blocking { try await box.kit.transcribe(audioArray: audio, decodeOptions: options) }
+            .map(\.text).joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        return strdup(text)
+    } catch { setVoiceErr(err, "\(error.localizedDescription)"); return nil }
+}
+
+/// Records the microphone to an m4a the way the app's voice messages are made (Viper/VoiceMessage.swift):
+/// AAC, 44.1 kHz, mono, 32 kbit/s. One recording at a time.
+private final class Recorder: @unchecked Sendable {
+    static let shared = Recorder()
+    private let lock = NSLock()
+    private var engine: AVAudioEngine?
+    private var file: AVAudioFile?
+    private var frames: Int64 = 0
+    private(set) var level: Float = 0
+
+    func start(_ path: String) throws {
+        guard Listener.micAllowed() else { throw NSError(domain: "voice", code: 1, userInfo: [NSLocalizedDescriptionKey:
+            "microphone access denied: System Settings > Privacy & Security > Microphone, allow your terminal"]) }
+        if lock.withLock({ self.engine != nil }) { throw NSError(domain: "voice", code: 5, userInfo: [NSLocalizedDescriptionKey: "already recording"]) }
+        let engine = AVAudioEngine()
+        let input = engine.inputNode
+        let format = input.outputFormat(forBus: 0)
+        let file = try AVAudioFile(forWriting: URL(fileURLWithPath: path), settings: [
+            AVFormatIDKey: Int(kAudioFormatMPEG4AAC), AVSampleRateKey: 44100, AVNumberOfChannelsKey: 1,
+            AVEncoderBitRateKey: 32000, AVEncoderAudioQualityKey: AVAudioQuality.medium.rawValue])
+        guard format.sampleRate > 0, format.channelCount > 0,
+              let converter = AVAudioConverter(from: format, to: file.processingFormat) else {
+            throw NSError(domain: "voice", code: 2, userInfo: [NSLocalizedDescriptionKey: "no microphone input"])
+        }
+        let target = file.processingFormat
+        lock.withLock { self.engine = engine; self.file = file; frames = 0; level = 0 }
+        input.installTap(onBus: 0, bufferSize: 4096, format: format) { [self] buffer, _ in
+            let capacity = AVAudioFrameCount((Double(buffer.frameLength) * target.sampleRate / format.sampleRate).rounded(.up)) + 64
+            guard let out = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: capacity) else { return }
+            var supplied = false
+            var error: NSError?
+            converter.convert(to: out, error: &error) { _, status in
+                if supplied { status.pointee = .noDataNow; return nil }
+                supplied = true; status.pointee = .haveData; return buffer
+            }
+            guard error == nil, out.frameLength > 0, let ch = out.floatChannelData?[0] else { return }
+            let r = Utterance.rms(Array(UnsafeBufferPointer(start: ch, count: Int(out.frameLength))))
+            lock.withLock {
+                guard let f = self.file else { return }
+                try? f.write(from: out)
+                frames += Int64(out.frameLength)
+                level = r
+            }
+        }
+        engine.prepare()
+        do { try engine.start() } catch { input.removeTap(onBus: 0); lock.withLock { self.engine = nil; self.file = nil }; throw error }
+    }
+
+    /// Ends the recording and closes the file (the m4a is only complete after this); the length in seconds.
+    func stop() -> Double {
+        let (e, rate) = lock.withLock { () -> (AVAudioEngine?, Double) in (engine, file?.processingFormat.sampleRate ?? 44100) }
+        guard let e else { return -1 }
+        e.inputNode.removeTap(onBus: 0)
+        e.stop()
+        return lock.withLock {
+            let s = Double(frames) / rate
+            file = nil; engine = nil; level = 0
+            return s
+        }
+    }
+
+    var currentLevel: Float { lock.withLock { level } }
+}
+
+@_cdecl("vlk_rec_start")
+public func vlk_rec_start(_ path: UnsafePointer<CChar>?, _ err: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?) -> Int32 {
+    do { try Recorder.shared.start(String(cString: path!)); return 0 }
+    catch { setVoiceErr(err, "\(error.localizedDescription)"); return -1 }
+}
+
+/// Stops the recording and closes the file; seconds recorded, -1 when none was running.
+@_cdecl("vlk_rec_stop")
+public func vlk_rec_stop() -> Double { Recorder.shared.stop() }
+
+@_cdecl("vlk_rec_level")
+public func vlk_rec_level() -> Float { Recorder.shared.currentLevel }

@@ -251,6 +251,12 @@ func (m tuiModel) aiReply(msg aiReplyMsg) (tea.Model, tea.Cmd) {
 			text = "Draft below."
 		}
 	}
+	if r := m.readFrom(msg.peer, msg.calls); r != nil && m.voice == nil && m.aiDraft == nil { // read_chat (tui_readchat.go)
+		m.aiRead = r
+		if strings.TrimSpace(text) == "" {
+			text = "Read request below."
+		}
+	}
 	m.addAI(msg.peer, text, false)
 	if msg.viper {
 		m.st.Messages[len(m.st.Messages)-1].Viper = true

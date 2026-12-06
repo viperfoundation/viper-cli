@@ -19,5 +19,13 @@ char* vlk_listen(void* h, char** err);
 void vlk_listen_stop(void);
 void vlk_listen_cancel(void);
 float vlk_mic_level(void);
+// Voice messages: the text of an audio file (m4a, or the audio of an mp4; "" if silent), its length in seconds as
+// Whisper gets it (-1 + err on failure), and a microphone recording to m4a (AAC 44.1 kHz mono 32 kbit/s, like the app):
+// vlk_rec_start returns 0 / -1 + err, vlk_rec_stop closes the file and returns the seconds (-1: none running).
+char* vlk_transcribe_file(void* h, const char* path, char** err);
+double vlk_audio_seconds(const char* path, char** err);
+int vlk_rec_start(const char* path, char** err);
+double vlk_rec_stop(void);
+float vlk_rec_level(void);
 void vlk_free(char* s);
 #endif

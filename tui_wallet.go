@@ -373,6 +373,11 @@ func (m tuiModel) tuiCmds() []cmdSpec {
 	cs := []cmdSpec{{Name: "/wallet", Usage: "/wallet", Help: "open the Wallet window (Ctrl+W); /wallet send <amount> pays this chat's person"},
 		{Name: "/password", Usage: "/password", Help: "change the password of the encrypted key and chats"},
 		{Name: "/nearby", Usage: "/nearby", Help: "Viper people in Bluetooth range: connect or disconnect"}}
+	cs = append(cs,
+		cmdSpec{Name: "/voice", Usage: "/voice", Help: "record a voice message from the microphone: Enter sends, Esc cancels"},
+		cmdSpec{Name: "/play", Usage: "/play", Help: "play the selected (or newest) voice message, circle or video; Enter on it does the same"},
+		cmdSpec{Name: "/transcribe", Usage: "/transcribe", Help: "voice message or video to text (Whisper, on this Mac)"},
+		cmdSpec{Name: "/analyze", Usage: "/analyze", Help: "transcript + a short analysis by the AI Chat model (opens in AI Chat)"})
 	if m.current() != m.me {
 		cs = append(cs,
 			cmdSpec{Name: "/p2p", Usage: "/p2p", Help: "toggle the direct P2P link with this person (green bubbles while it is up)"},
@@ -485,6 +490,10 @@ func (m tuiModel) command(line string) (tea.Model, tea.Cmd) {
 			}
 		}
 		return m, cmd
+	case "/voice":
+		return m.startRecording()
+	case "/play", "/transcribe", "/analyze":
+		return m.mediaCommand(name)
 	case "/nearby":
 		return m.openNearby()
 	case "/password":

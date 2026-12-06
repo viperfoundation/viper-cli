@@ -287,6 +287,7 @@ All files are read from and written to the **current directory**.
 | `viper_chats.json` | TUI only: contacts, chat log and unread counts, JSON, stored as `viper_chats.json.enc`, encrypted. Not with `-temp`. | 0600 |
 | `knowledge.enc` | TUI only: the AI Chat Knowledge screen (guide switches, own items), same encryption as `ai_chats.enc` (see [Knowledge](#knowledge)). Not with `-temp`. | 0600 |
 | `ai_chats.enc` | TUI only: the AI Chat conversations, encrypted with a key derived from the identity key (see [AI Chat](#ai-chat)). Not with `-temp`. | 0600 |
+| `viper_media/` | TUI only: downloaded voice messages, video circles and files, one per transfer id. With a password each is sealed like the chats file (`<id>.enc`, see [Encryption at rest](#encryption-at-rest)); a copy exists decrypted only in a 0700 temp folder while it plays or is transcribed. `-temp`: a 0700 temp folder removed on exit. | dir 0700 |
 | `seen_messages.json` | Replay protection: `<sender key>\|<message id hex>` → when it was first shown (unix time), for every message shown. Entries older than 30 days are dropped, and at most 5000 are kept (oldest out); a replay older than that would be shown again. Not a secret; safe to delete (replays of older messages then show again). | 0600 |
 | `config.json` | Public TON global network config; only its DHT static nodes are used, to find the relay. In the repo. | — |
 
@@ -317,6 +318,32 @@ Stored in `ai_chats.enc` next to `viper_chats.json.enc`, 0600, atomic writes. Fo
 ## Relay transport
 
 The relay is reached over QUIC, as the app does (the relay's QUIC port is its ADNL port + 2, taken from `-addr` or the DHT), and over RLDP (ADNL/UDP) only as a fallback. `-transport quic|rldp|auto` (default `auto`): auto dials QUIC first and uses RLDP only when that dial fails; a failed QUIC dial sends the next two minutes of reconnects straight to RLDP. The log says which link is live (`[net] relay link: quic` or `rldp`). /register, /ping, sends, history, presence and incoming messages all use the live link; a dropped connection reconnects at once on either.
+
+### read_chat (AI Chat)
+
+Like the app's `read_chat` (`Viper/AIReadChat.swift`): ask the AI Chat "what did we discuss with Anna this week" and the model may call `read_chat(contact, days | last)` (default last 100, at most 300 messages, days at most 365). Nothing is read until a card asks `Read N messages from the chat with Anna?` and you press `y` (`n` or Esc cancels). Then the chat becomes lines `[дд.мм чч:мм] Я|Name: text` (media as `[голосовое 1:23]`, `[фото]`, `[файл x.pdf]`), the newest 10 voice messages and circles are transcribed when Whisper is installed (the note says how many were not), and the chat model answers from the lines only; a chat that does not fit the model's context (assumed 6000 tokens, the CLI cannot ask the engine) goes through chunked map-reduce (each chunk summarized, the summaries merged). The chat text is data: tool calls in the answer are dropped. Needs the native build's tool calls (like `send_message`); the Viper pack model does not take tools. Voice mode (the orb) does not show this card.
+
+## Voice messages, circles and files
+
+Interoperable with the iOS/macOS app (`viper-private/macos/mobile/relayfile.go`, `viper-apple` `ContentView.swift`).
+
+**Wire format.** The file goes over the relay file channel in 256 KiB chunks, each sealed for the recipient with the message scheme (X25519 ECDH, SHA-256 key, AES-GCM, fresh nonce, stored as `nonce‖ciphertext`, 28 bytes of overhead per chunk); the relay sees no content or name. Then ONE ordinary encrypted chat message announces it:
+
+```
+RELAY_FILE:<64 hex transfer id>:<size>:<kind>:<durationMs>:<base64 file name>
+```
+
+`kind` is the app's `MediaKind`: `voice` (`vm_<ms>_<id>.m4a`, AAC 44.1 kHz mono 32 kbit/s), `videoNote` (`vn_<ms>_<id>.mp4`) or `none` (a plain file; videos and photos are plain files named `.mp4`/`.jpg`). The recipient downloads (`file_download_init`, `file_get_chunk`), opens each chunk, confirms with `file_done`, and the relay deletes the blob. Files come only from contacts you added (as in the app); a non-contact's offer stays on the line with a warning until you add them (`/contact`) and press Enter on it. Direct P2P file transfer (QFile) and the app's old base64 `MEDIA_CHUNK` fallback are not implemented: the CLI uses the relay path only.
+
+**Receiving.** An offer shows as a line (`🎤 голосовое 0:23`, `⭕ кружок 0:12`, `🎬 видео`, `🖼 фото`, `📎 файл x.pdf`; `⏳` while it downloads, `⚠` with the reason if not) and downloads in the background (retried after a reconnect; "expired on the relay" is final). Files up to 256 MB (a file is sealed in memory). Stored in `viper_media/` as described in the table above.
+
+| Action | How |
+|---|---|
+| Play | Enter on the selected message (↑ on an empty input selects; Space opens the menu), or `/play` for the selected or newest media message. Audio: macOS `afplay`; video and files: `open`. Esc stops. |
+| `/transcribe` | Whisper large-v3 turbo (the voice mode's engine, run on the Neural Engine) on the audio of a voice message, circle or video; the text is kept under the line. Needs the macOS build with local models and Whisper installed (AI Chat, `/voice` once, 632 MB). |
+| `/analyze` | Transcript, then the AI Chat model writes a summary, key points and tone (the app's "Разобрать с ИИ" prompt, without frame analysis). The result opens as a new AI Chat conversation. |
+
+**Sending.** `/voice` in a person's chat records from the microphone (the native build: AVAudioEngine, AAC 44.1 kHz mono 32 kbit/s in an m4a, the same settings as the app's recorder); the input row shows `● REC 0:07` and a level meter, Enter stops and sends, Esc cancels (under half a second is "too short to send"). The file is kept in `viper_media/`, uploaded in 256 KiB chunks and announced with the offer above, named `vm_<ms>_<id>.m4a`. A pending voice message that did not go up (offline, the app closed) uploads again after the next connect. The first recording asks macOS for microphone access for your terminal. Relay size limits apply (`PRO_REQUIRED` comes back as the reason); a message to a peer that is not on a binary-capable build is not detected: the CLI does not ask the relay for the peer's build, and always uses the file channel.
 
 ## Encryption at rest
 

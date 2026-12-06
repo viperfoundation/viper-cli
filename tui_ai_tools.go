@@ -24,13 +24,20 @@ type aiToolCall struct {
 
 var errNoTools = errors.New("this engine takes no tools")
 
-// aiToolSchemas: send_message only (the app also has create_event and send_note), OpenAI function format.
+// aiToolSchemas: send_message and read_chat (the app also has create_event and send_note), OpenAI function format.
 const aiToolSchemas = `[{"type":"function","function":{"name":"send_message",` +
 	`"description":"Propose a text message to a contact. The user reviews it and decides whether to send it.",` +
 	`"parameters":{"type":"object","properties":{` +
 	`"to":{"type":"string","description":"Contact name exactly as listed, or public key"},` +
 	`"text":{"type":"string","description":"The message text: the user's own words VERBATIM (his style, swearing included); rewrite only if he asked to soften, shorten or translate, or asked you to write it yourself"}},` +
-	`"required":["to","text"]}}}]`
+	`"required":["to","text"]}},` +
+	`{"type":"function","function":{"name":"read_chat",` +
+	`"description":"Propose reading a chat with a contact to answer what was discussed (a week, the last N messages). The user confirms before anything is read; you then get the answer's text from the app.",` +
+	`"parameters":{"type":"object","properties":{` +
+	`"contact":{"type":"string","description":"Contact name exactly as listed, or public key"},` +
+	`"days":{"type":"string","description":"Optional: read the messages of the last N days (a week = 7)"},` +
+	`"last":{"type":"string","description":"Optional: read the last N messages (default 100, at most 300)"}},` +
+	`"required":["contact"]}}}]`
 
 // aiToolContext follows the question in the user turn (AITools.context): the date, the contacts, the rules.
 func aiToolContext(now time.Time, contacts []string) string {
@@ -38,7 +45,8 @@ func aiToolContext(now time.Time, contacts []string) string {
 	if len(contacts) > 0 {
 		list = "put the contact's name in `to` exactly as listed; the user's contacts:\n" + strings.Join(contacts, "\n") + "\n"
 	}
-	return "[Tools] Now: " + now.Format("Monday 2006-01-02 15:04 -07:00") + ". Call a tool only when the user asks to send a message; " +
+	return "[Tools] Now: " + now.Format("Monday 2006-01-02 15:04 -07:00") + ". Call a tool only when the user asks to send a message, or to read/analyze/summarize a chat with a contact " +
+		"(read_chat: \"what did we discuss with X\", \"проанализируй чат с X за неделю\"; put days or last, the app asks the user before reading); " +
 		"\"Write <name> that ...\", \"Tell <name> ...\" and \"Напиши <name>, что ...\" are send_message requests, never questions; " +
 		list +
 		"call it at once with the values as the user wrote them, the app shows the user a draft first. " +

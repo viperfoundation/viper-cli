@@ -154,7 +154,11 @@ type tuiModel struct {
 	kn              knowScreen                                   // the Knowledge screen (tui_knowledge.go)
 	ble             nearbySource                                 // nil = Bluetooth off (tui_nearby.go)
 	nsel            string                                       // key selected in the Nearby overlay
+	mediaPut        mediaPutFn                                   // uploads a file for a peer (tui_media.go)
+	rec             *recState                                    // a voice message being recorded (tui_media.go)
+	mediaGet        mediaGetFn                                   // downloads a RELAY_FILE transfer (tui_media.go)
 	voice           *voiceState                                  // AI Chat voice mode, nil when off (tui_voice.go)
+	aiRead          *aiRead                                      // a read_chat request waiting for y or n (tui_readchat.go)
 	aiDraft         *aiDraft                                     // a message the model proposed, waiting for Enter (tui_ai_tools.go)
 	tab             tabID                                        // Contacts, Chats or AI Chat (tui_tabs.go); Wallet and Profile follow m.ov
 	csel            int                                          // selected row of the Contacts tab
@@ -305,6 +309,9 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if nm, ok := m.nameMsgs(msg); ok { // username answers (tui_tabs.go)
 		return nm, nil
 	}
+	if nm, cmd, ok := m.mediaMsgs(msg); ok { // voice messages and files (tui_media.go)
+		return nm, cmd
+	}
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.w, m.h = msg.Width, msg.Height
@@ -325,6 +332,9 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if msg.status == "online" && was != "online" { // (re)connected: the relay forgot the watch list; queued sends go now
 				cmds := []tea.Cmd{tick, m.subscribe()}
 				for _, s := range m.st.Messages {
+					if s.Media != nil && !s.Mine && s.Media.File == "" && !s.Media.Gone { // a file that did not land yet
+						cmds = append(cmds, m.fetchCmd(s.ID))
+					}
 					if s.Mine && s.State == statePending {
 						cmds = append(cmds, m.resend(s.ID))
 					}
@@ -390,10 +400,15 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.save()
 		return m, nil
 	case incomingMsg:
-		if m.receive(msg) {
-			return m, m.subscribe()
+		added := m.receive(msg)
+		var cmds []tea.Cmd
+		if n := len(m.st.Messages); n > 0 && !m.st.Messages[n-1].Mine && m.st.Messages[n-1].Peer == msg.from { // a media offer just stored
+			cmds = append(cmds, m.fetchCmd(m.st.Messages[n-1].ID))
 		}
-		return m, nil
+		if added {
+			cmds = append(cmds, m.subscribe())
+		}
+		return m, tea.Batch(cmds...)
 	case sentMsg:
 		delete(m.inflight, msg.id)
 		if errors.Is(msg.err, errTransient) { // the connection, not the message: stays pending, retried with backoff
@@ -521,8 +536,15 @@ func deliveryDelay(n int) time.Duration {
 func (m tuiModel) resend(id string) tea.Cmd {
 	for _, s := range m.st.Messages {
 		if s.ID == id && s.Mine && s.State == statePending && m.send != nil && !m.inflight[id] {
+			if s.Media != nil && s.Media.Offer == "" { // my voice message: the file goes up first, then its offer
+				msg := s
+				return m.uploadCmd(msg)
+			}
 			m.inflight[id] = true
 			send, peer, text := m.send, s.Peer, s.Text
+			if s.Media != nil {
+				text = s.Media.Offer // what the peer receives is the offer, never the chat line
+			}
 			return func() tea.Msg { return sentMsg{id: id, err: send(peer, text, id)} }
 		}
 	}
@@ -568,6 +590,16 @@ func (m *tuiModel) receive(in incomingMsg) bool {
 			}
 		}
 	}
+	var ref *mediaRef
+	if o, ok := parseRelayOffer(strings.TrimSpace(in.text)); ok { // a voice message, circle or file (relayfile.go)
+		for _, s := range m.st.Messages {
+			if s.Media != nil && s.Media.ID == o.ID && s.Peer == in.from {
+				return false // the same offer again
+			}
+		}
+		ref = refFromOffer(o)
+		in.text = ref.line()
+	}
 	cur := m.chatCur()
 	added := m.st.addIncoming(in.from)
 	m.seq++
@@ -575,7 +607,7 @@ func (m *tuiModel) receive(in incomingMsg) bool {
 	if id == "" {
 		id = fmt.Sprintf("in-%d-%d", in.at.UnixNano(), m.seq)
 	}
-	m.st.Messages = append(m.st.Messages, storedMsg{ID: id, Peer: in.from, Text: in.text, At: in.at.Unix(), P2P: m.p2p != nil && m.p2p.isDirect(id), BLE: bleCarried(id)})
+	m.st.Messages = append(m.st.Messages, storedMsg{ID: id, Peer: in.from, Text: in.text, At: in.at.Unix(), P2P: m.p2p != nil && m.p2p.isDirect(id), BLE: bleCarried(id), Media: ref})
 	if in.from != cur || m.ov != ovNone || m.tab == tabAI {
 		m.st.Unread[in.from]++
 	}
@@ -630,8 +662,20 @@ func (m *tuiModel) openNaming() {
 
 func (m tuiModel) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	m.flash = ""
+	if m.rec != nil { // recording takes every key (tui_media.go)
+		return m.recKey(k)
+	}
+	if k.String() == "esc" && player.stop() {
+		m.flash = "stopped"
+		return m, nil
+	}
 	if m.voice != nil { // voice mode takes every key (tui_voice.go)
 		return m.voiceKey(k)
+	}
+	if m.aiRead != nil && m.current() == m.aiRead.conv { // the AI's read_chat request (tui_readchat.go)
+		if nm, cmd, ok := m.readKey(k); ok {
+			return nm, cmd
+		}
 	}
 	if m.aiDraft != nil && m.current() == m.aiDraft.conv { // the AI's draft message (tui_ai_tools.go)
 		if nm, cmd, ok := m.draftKey(k); ok {
@@ -1002,6 +1046,8 @@ func (m tuiModel) View() string {
 	}
 	if m.voice != nil {
 		body = place(body, m.voiceView(), w)
+	} else if m.aiRead != nil && m.current() == m.aiRead.conv {
+		body = place(body, m.readView(), w)
 	} else if m.aiDraft != nil && m.current() == m.aiDraft.conv {
 		body = place(body, m.draftView(), w)
 	}
@@ -1167,7 +1213,7 @@ func (m tuiModel) chatView(w, h int) string {
 	if m.focus == focusInput && m.ov == ovNone {
 		box = box.BorderForeground(accent)
 	}
-	all := append(append(head, view...), append(bar, box.Render(in.View()))...)
+	all := append(append(head, view...), append(bar, box.Render(m.inputRow(in)))...)
 	return pane(w, h, false, true, strings.Join(all, "\n"))
 }
 
@@ -1332,6 +1378,17 @@ func runTUI(serverKey, addr string, temp bool, net string, cfg walletConfig, p2p
 	}
 	m.myName, m.setName = client.MyUsername, client.SetUsername // tui_tabs.go
 	m.react = client.SendReaction                               // tui_react.go
+	m.mediaPut = func(peer, path string) (string, error) { return client.uploadRelayFile(peer, path, nil) }
+	m.mediaGet = func(id, peer string, contact bool, save func([]byte) error) error { // tui_media.go
+		_, err := client.downloadRelayFile(id, func(sender string) bool { return contact && strings.EqualFold(sender, peer) }, save, nil)
+		return err
+	}
+	if temp { // nothing is written: files live in a private temp folder for this run
+		if d, err := os.MkdirTemp("", "viper-media-"); err == nil {
+			media = &mediaStore{dir: d}
+			defer os.RemoveAll(d)
+		}
+	}
 	// Registry commands run here with their output captured; confirm always says no, so only the Wallet window's `y` can move money.
 	m.run = func(line string) string {
 		var out strings.Builder
