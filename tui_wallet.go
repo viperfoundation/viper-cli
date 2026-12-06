@@ -57,11 +57,11 @@ type cmdDone struct{ line, out string }
 
 func newWalletWin() walletWin {
 	a := textinput.New()
-	a.Placeholder = "amount in TON, e.g. 0.1"
+	a.Placeholder = tr("amount in TON, e.g. 0.1")
 	a.Prompt = ""
 	a.CharLimit = 24
 	t := textinput.New()
-	t.Placeholder = "recipient: public key (64 hex) or TON address"
+	t.Placeholder = tr("recipient: public key (64 hex) or TON address")
 	t.Prompt = ""
 	t.CharLimit = 80
 	return walletWin{amt: a, to: t, bal: "…", active: "…"}
@@ -217,16 +217,16 @@ func (m tuiModel) walletKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.tab = tabChats
 	case "c":
 		if err := m.copy(m.walletAddr()); err != nil {
-			m.flash = "copy failed; select the address with the mouse"
+			m.flash = tr("copy failed; select the address with the mouse")
 		} else {
-			m.flash = "Wallet address is copied"
+			m.flash = tr("Wallet address is copied")
 		}
 	case "t":
 		if a := m.theirAddr(); a != "" {
 			if err := m.copy(a); err != nil {
-				m.flash = "copy failed; select the address with the mouse"
+				m.flash = tr("copy failed; select the address with the mouse")
 			} else {
-				m.flash = "Their wallet address is copied"
+				m.flash = tr("Their wallet address is copied")
 			}
 		}
 	case "r":
@@ -275,7 +275,7 @@ func (m *tuiModel) walletField(f int) {
 
 func (m tuiModel) walletView(tw, th int) string {
 	if m.wallet == nil {
-		return centerTab(tw, th, "💎", "", "The wallet is not available in this session.", "", dim.Render("Esc back to Chats"))
+		return centerTab(tw, th, "💎", "", tr("The wallet is not available in this session."), "", dim.Render(tr("Esc back to Chats")))
 	}
 	w := m.wal
 	bal := w.bal
@@ -296,7 +296,7 @@ func (m tuiModel) walletView(tw, th int) string {
 		status = dim.Render("…")
 	}
 	if w.loading {
-		status += dim.Render("  refreshing…")
+		status += dim.Render(tr("  refreshing…"))
 	}
 	var lines []string
 	if w.state == wsMain {
@@ -306,9 +306,9 @@ func (m tuiModel) walletView(tw, th int) string {
 	}
 	lines = append(lines, status, "")
 	addr := m.walletAddr()
-	info := []string{dim.Render("Network        ") + m.wallet.net + " · " + strings.ToUpper(m.wallet.ver)}
+	info := []string{dim.Render(tr("Network        ")) + m.wallet.net + " · " + strings.ToUpper(m.wallet.ver)}
 	if len(w.rows) == 0 { // before the first read: the address alone
-		info = append(info, dim.Render("Address        ")+bold.Render(middle(addr, 8, 6)))
+		info = append(info, dim.Render(tr("Address        "))+bold.Render(middle(addr, 8, 6)))
 	}
 	for _, r := range w.rows {
 		mark, st := "  ", dim.Render(r.Info.Status)
@@ -316,7 +316,7 @@ func (m tuiModel) walletView(tw, th int) string {
 			mark = green.Render("▸ ")
 		}
 		if r.Err != nil {
-			st = red.Render("error")
+			st = red.Render(tr("error"))
 		}
 		info = append(info, mark+dim.Render(fmt.Sprintf("%-5s", strings.ToUpper(r.Ver)))+bold.Render(middle(r.Addr, 8, 6))+" "+st+" "+r.Info.Balance.String())
 	}
@@ -340,13 +340,13 @@ func (m tuiModel) walletView(tw, th int) string {
 		lines = append(lines, field(0, "Amount (TON)", w.amt), field(1, "To (public key; default: the open chat)", w.to))
 		actions = "Enter next / review · Tab switch field · Esc back"
 	case wsConfirm:
-		lines = append(lines, bold.Render(w.prompt), "", warn.Render("Press y to confirm. Any other key cancels."))
+		lines = append(lines, bold.Render(w.prompt), "", warn.Render(tr("Press y to confirm. Any other key cancels.")))
 		actions = "y confirm · any other key cancels"
 	default:
 		if th < 20 { // small screen: the key hints matter more
 			break
 		}
-		lines = append(lines, dim.Render("Activate sends a small amount to the first bouncer (it is returned)."))
+		lines = append(lines, dim.Render(tr("Activate sends a small amount to the first bouncer (it is returned).")))
 	}
 	if w.msg != "" {
 		st := green
@@ -414,7 +414,7 @@ func (m tuiModel) paletteView(items []cmdSpec, w int) string {
 		}
 		ls = append(ls, l)
 	}
-	ls = append(ls, dim.Render("Tab/Enter complete · ↑↓ choose"))
+	ls = append(ls, dim.Render(tr("Tab/Enter complete · ↑↓ choose")))
 	return lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(accent).Width(w - 2).Render(strings.Join(ls, "\n"))
 }
 
@@ -464,7 +464,7 @@ func (m tuiModel) command(line string) (tea.Model, tea.Cmd) {
 		known = known || c.Name == name
 	}
 	if !known {
-		m.flash = "unknown command " + name + " (type / to list them)"
+		m.flash = tr("unknown command ") + name + tr(" (type / to list them)")
 		return m, nil
 	}
 	peer := m.current()
@@ -502,26 +502,26 @@ func (m tuiModel) command(line string) (tea.Model, tea.Cmd) {
 		return m.openNearby()
 	case "/password":
 		if vlt == nil {
-			m.flash = "no encrypted identity in -temp mode"
+			m.flash = tr("no encrypted identity in -temp mode")
 			return m, nil
 		}
 		return m, tea.Exec(&passwordExec{}, func(err error) tea.Msg { return passwordDoneMsg{err} })
 	case "/p2p":
 		if rest != "" {
-			m.flash = "/p2p takes no key: it uses this chat's person"
+			m.flash = tr("/p2p takes no key: it uses this chat's person")
 			return m, nil
 		}
 		if m.p2p == nil || m.p2pConnect == nil {
-			m.flash = "not connected to the relay yet"
+			m.flash = tr("not connected to the relay yet")
 			return m, nil
 		}
 		if m.p2p.status(peer) != "" {
 			m.p2p.forget(peer)
-			m.flash = "P2P off for " + m.name(peer)
+			m.flash = tr("P2P off for ") + m.name(peer)
 			return m, nil
 		}
 		connect := m.p2pConnect
-		m.flash = "P2P: asking for a link to " + m.name(peer) + "…"
+		m.flash = tr("P2P: asking for a link to ") + m.name(peer) + "…"
 		return m, func() tea.Msg { a, err := connect(peer); return p2pDone{peer, a, err} }
 	case "/contact":
 		if m.st.isContact(peer) {
@@ -533,7 +533,7 @@ func (m tuiModel) command(line string) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if _, isKey := normP2PKey(rest); isKey {
-			m.flash = "/contact takes a name, not a key: it uses this chat's person"
+			m.flash = tr("/contact takes a name, not a key: it uses this chat's person")
 			return m, nil
 		}
 		m.st.addContact(peer, rest)

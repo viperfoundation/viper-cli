@@ -152,9 +152,9 @@ func (m tuiModel) profileKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, cmd
 	case "enter", "c":
 		if err := m.copy(m.me); err != nil {
-			m.flash = "copy failed; select the key with the mouse"
+			m.flash = tr("copy failed; select the key with the mouse")
 		} else {
-			m.flash = "Your public key is copied"
+			m.flash = tr("Your public key is copied")
 		}
 	}
 	return m, nil
@@ -173,9 +173,9 @@ func (m tuiModel) nameMsgs(msg tea.Msg) (tea.Model, bool) {
 			m.nameErr = msg.err.Error()
 		} else {
 			m.username, m.nameEdit, m.nameErr = msg.name, false, ""
-			m.flash = "Username saved"
+			m.flash = tr("Username saved")
 			if msg.name == "" {
-				m.flash = "Username removed"
+				m.flash = tr("Username removed")
 			}
 		}
 	default:

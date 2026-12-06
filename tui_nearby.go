@@ -101,23 +101,23 @@ func (m tuiModel) nearbyKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.nsel = n.Key
 		if n.Linked || n.Asked { // a link, or a request still open: hang up / withdraw
 			m.ble.Disconnect(n.Key)
-			m.flash = "Bluetooth: disconnected from " + m.name(n.Key)
+			m.flash = tr("Bluetooth: disconnected from ") + m.name(n.Key)
 		} else {
 			m.ble.Request(n.Key)
-			m.flash = "Bluetooth: asked " + m.name(n.Key) + " for a link; they have to tap Allow (up to 60 s)"
+			m.flash = tr("Bluetooth: asked ") + m.name(n.Key) + tr(" for a link; they have to tap Allow (up to 60 s)")
 		}
 	}
 	return m, nil
 }
 
 func (m tuiModel) nearbyView() string {
-	hint := dim.Render("↑↓ choose · Enter connect / disconnect · Esc close")
+	hint := dim.Render(tr("↑↓ choose · Enter connect / disconnect · Esc close"))
 	if off := m.nearbyOff(); off != "" {
-		return card("Nearby", warn.Render(off), "", dim.Render("Esc close"))
+		return card(tr("Nearby"), warn.Render(off), "", dim.Render(tr("Esc close")))
 	}
 	list := m.nearbyList()
 	if len(list) == 0 {
-		return card("Nearby", dim.Render("Nobody in range. They must be visible (Settings, Visible to people nearby)."), "", dim.Render("Esc close"))
+		return card(tr("Nearby"), dim.Render(tr("Nobody in range. They must be visible (Settings, Visible to people nearby).")), "", dim.Render(tr("Esc close")))
 	}
 	sel := m.nearbyIndex(list)
 	var rows []string
@@ -139,5 +139,5 @@ func (m tuiModel) nearbyView() string {
 		}
 		rows = append(rows, l)
 	}
-	return card("Nearby", strings.Join(rows, "\n"), "", hint)
+	return card(tr("Nearby"), strings.Join(rows, "\n"), "", hint)
 }

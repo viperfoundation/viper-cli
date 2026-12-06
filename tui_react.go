@@ -46,11 +46,11 @@ func (m tuiModel) msgAt(id string) int {
 func (m *tuiModel) openReactions(id string) {
 	i := m.msgAt(id)
 	if i < 0 {
-		m.flash = "message not found"
+		m.flash = tr("message not found")
 		return
 	}
 	if isAIPeer(m.st.Messages[i].Peer) { // AI Chat is local: a reaction would go to the relay
-		m.flash = "no reactions in AI Chat"
+		m.flash = tr("no reactions in AI Chat")
 		return
 	}
 	m.ov = ovReact
@@ -81,7 +81,7 @@ func (m tuiModel) choose(emoji string) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	if m.react == nil {
-		m.flash = "reactions need the relay"
+		m.flash = tr("reactions need the relay")
 		return m, nil
 	}
 	prev := m.st.Messages[i].Reactions[m.me]
@@ -110,13 +110,13 @@ func (m tuiModel) reactLast() (tea.Model, tea.Cmd) {
 			continue
 		}
 		if id, err := hex.DecodeString(msg.ID); err != nil || len(id) != 32 {
-			m.flash = "this message has no relay id, so it cannot be reacted to"
+			m.flash = tr("this message has no relay id, so it cannot be reacted to")
 			return m, nil
 		}
 		m.openReactions(msg.ID)
 		return m, nil
 	}
-	m.flash = "no message from them to react to"
+	m.flash = tr("no message from them to react to")
 	return m, nil
 }
 
@@ -135,7 +135,7 @@ func (m tuiModel) reactMsg(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.st.setReaction(msg.id, m.me, msg.prev)
 			m.save()
 		}
-		m.flash = "reaction not sent: " + msg.err.Error()
+		m.flash = tr("reaction not sent: ") + msg.err.Error()
 	}
 	return m, nil
 }
@@ -175,5 +175,5 @@ func (m tuiModel) reactView() string {
 			row = append(row, " "+e+" ")
 		}
 	}
-	return card("React", strings.Join(row, " "), "", dim.Render("←/→ choose · Enter send · Esc close"))
+	return card(tr("React"), strings.Join(row, " "), "", dim.Render(tr("←/→ choose · Enter send · Esc close")))
 }

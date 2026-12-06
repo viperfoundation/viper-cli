@@ -181,11 +181,11 @@ type p2pDone struct {
 
 func newTUI(st *chatStore, me, relayKey string) tuiModel {
 	in := textinput.New()
-	in.Placeholder = "Message"
+	in.Placeholder = tr("Message")
 	in.Prompt = ""
 	in.CharLimit = 4000
 	k := textinput.New()
-	k.Placeholder = "public key or @username"
+	k.Placeholder = tr("public key or @username")
 	k.Prompt = ""
 	k.CharLimit = 64
 	n := textinput.New()
@@ -264,7 +264,7 @@ func shortKey(k string) string {
 
 func (m tuiModel) name(key string) string {
 	if key == m.me {
-		return "Saved Messages"
+		return tr("Saved Messages")
 	}
 	if isAIPeer(key) {
 		return m.aiTitle(key)
@@ -425,7 +425,7 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if msg.err != nil {
 			state = stateFailed
-			m.flash = "not sent: " + msg.err.Error()
+			m.flash = tr("not sent: ") + msg.err.Error()
 		}
 		m.st.setBLE(msg.id, bleCarried(msg.id)) // ble_client.go
 		m.st.setState(msg.id, state)
@@ -1012,20 +1012,21 @@ func spread(l, r string, w int) string {
 }
 
 func (m tuiModel) View() string {
+	m.input.Placeholder = tr("Message") // the language can change while running
 	w, h := max(m.w, 60), max(m.h, 16)
 	m.hits.reset()
 	lw := min(36, w/3)
 	rw := w - lw
 	bodyH := h - 3 // header, tab bar, footer
 
-	relay := green.Render("● relay online")
+	relay := green.Render(tr("● relay online"))
 	switch {
 	case m.relay == "connecting" || m.relay == "reconnecting":
-		relay = warn.Render("◌ " + m.relay + "…")
+		relay = warn.Render("◌ " + tr(m.relay) + "…")
 	case m.relay != "online":
-		relay = red.Render("○ " + m.relay)
+		relay = red.Render("○ " + tr(m.relay))
 	}
-	header := spread(" "+lipgloss.NewStyle().Foreground(accent).Bold(true).Render("Viper")+dim.Render("  you ")+shortKey(m.me), relay+" ", w)
+	header := spread(" "+lipgloss.NewStyle().Foreground(accent).Bold(true).Render("Viper")+dim.Render(tr("  you "))+shortKey(m.me), relay+" ", w)
 
 	var body string
 	switch m.tab {
@@ -1109,13 +1110,13 @@ func (m tuiModel) listView(w, h int) string {
 			if msg := m.st.Messages[i]; msg.Peer == key {
 				lastText, when = previewText(msg.Text), m.clock(msg.At) // forward.go: no marker characters in the list
 				if msg.Mine && key != m.me {
-					lastText = "You: " + lastText
+					lastText = tr("You: ") + lastText
 				}
 				break
 			}
 		}
 		if lastText == "" && key == m.me {
-			lastText = "notes to yourself"
+			lastText = tr("notes to yourself")
 		}
 		if c := m.st.aiConv(key); c != nil && when == "" {
 			when = m.clock(c.Created)
@@ -1157,9 +1158,9 @@ func (m tuiModel) listView(w, h int) string {
 	for len(lines) < inner-1 {
 		lines = append(lines, "")
 	}
-	add := " + Ctrl+N  new chat"
+	add := tr(" + Ctrl+N  new chat")
 	if m.tab == tabAI {
-		add = " n new  d del  r rename"
+		add = tr(" n new  d del  r rename")
 	}
 	lines = append(lines, dim.Render(add))
 	return pane(w, h, m.focus == focusList && m.ov == ovNone, false, strings.Join(lines, "\n"))
@@ -1174,7 +1175,7 @@ func stateMark(s string) string {
 	case stateRead:
 		return " ✓✓"
 	case stateFailed:
-		return red.Render(" ! not sent")
+		return red.Render(tr(" ! not sent"))
 	}
 	return ""
 }
@@ -1184,11 +1185,11 @@ func (m tuiModel) chatView(w, h int) string {
 	peer := m.current()
 	sub := dim.Render(shortKey(peer))
 	if peer == m.me {
-		sub = dim.Render("your notes, encrypted to your own key")
+		sub = dim.Render(tr("your notes, encrypted to your own key"))
 	} else if isAIPeer(peer) {
-		sub = dim.Render("local model")
+		sub = "" // the line below already says "local model"
 	} else if m.online[peer] {
-		sub = green.Render("online")
+		sub = green.Render(tr("online"))
 	}
 	if peer != m.me && m.p2p != nil {
 		if s := m.p2p.status(peer); s != "" {
@@ -1197,11 +1198,11 @@ func (m tuiModel) chatView(w, h int) string {
 	}
 	head := []string{
 		spread(" "+bold.Render(m.name(peer))+"  "+sub, m.selHeader(), iw),
-		" " + dim.Render("[e2e] encrypted end to end · the relay only carries ciphertext"),
+		" " + dim.Render(tr("[e2e] encrypted end to end · the relay only carries ciphertext")),
 		dim.Render(strings.Repeat("─", iw)),
 	}
 	if isAIPeer(peer) {
-		head[1] = " " + dim.Render("local model · nothing leaves this computer")
+		head[1] = " " + dim.Render(tr("local model · nothing leaves this computer"))
 		if l := m.dlLine(); l != "" {
 			head[1] = " " + warn.Render(l)
 		}
@@ -1210,12 +1211,12 @@ func (m tuiModel) chatView(w, h int) string {
 	msgs := m.st.chat(peer)
 	lines := m.chatLines(msgs, iw)
 	if isAIPeer(peer) && m.ai.busy {
-		lines = append(lines, dim.Render("thinking…"))
+		lines = append(lines, dim.Render(tr("thinking…")))
 	}
 	if len(msgs) == 0 {
-		hint := "No messages here yet. Type below and press Enter."
+		hint := tr("No messages here yet. Type below and press Enter.")
 		if peer == m.me {
-			hint = "Saved Messages: notes to yourself, encrypted to your own key."
+			hint = tr("Saved Messages: notes to yourself, encrypted to your own key.")
 		}
 		if isAIPeer(peer) {
 			hint = m.ai.hint()
@@ -1223,7 +1224,7 @@ func (m tuiModel) chatView(w, h int) string {
 		lines = append(lines, "", lipgloss.PlaceHorizontal(iw, lipgloss.Center, dim.Render(hint)))
 		if len(m.rows()) == 1 {
 			lines = append(lines, "", lipgloss.PlaceHorizontal(iw, lipgloss.Center,
-				dim.Render("Your account is a key. Ctrl+N starts a chat with a friend's key.")))
+				dim.Render(tr("Your account is a key. Ctrl+N starts a chat with a friend's key."))))
 		}
 	}
 
@@ -1298,7 +1299,7 @@ func (m tuiModel) profileView(w, h int) string {
 	if m.username != "" {
 		uname = lipgloss.NewStyle().Foreground(accent).Bold(true).Render("@" + m.username)
 	}
-	net := "relay " + shortKey(m.relayKey) + " · " + m.relay
+	net := tr("relay ") + shortKey(m.relayKey) + " · " + m.relay
 	if m.wallet != nil {
 		net = m.wallet.net + " · " + net
 	}

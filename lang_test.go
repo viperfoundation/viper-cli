@@ -102,3 +102,33 @@ func TestSettingsScreenPaletteAndClick(t *testing.T) {
 		t.Fatal("/settings did not open Settings")
 	}
 }
+
+// AI Chat header, hints, placeholder and the voice screen are Russian in RU and unchanged in EN; "local model" shows once.
+func TestRussianAIChatAndVoiceScreens(t *testing.T) {
+	m, _ := langTUI(t)
+	m.tab = tabAI
+	m.newAIConv()
+	m.w, m.h = 100, 30
+	en := m.View()
+	if strings.Count(en, "local model") != 1 || !strings.Contains(en, "Message") || !strings.Contains(en, "n new  d del  r rename") {
+		t.Fatalf("EN header/placeholder/hints:\n%s", en)
+	}
+	uiRU.Store(true)
+	ru := m.View()
+	for _, w := range []string{"локальная модель · ничего не покидает этот компьютер", "Сообщение", "n новый  d удалить  r имя"} {
+		if !strings.Contains(ru, w) {
+			t.Errorf("RU lacks %q:\n%s", w, ru)
+		}
+	}
+	if strings.Contains(ru, "local model") {
+		t.Errorf("RU still English:\n%s", ru)
+	}
+	m.voice = &voiceState{peer: m.current(), phase: vSpeak}
+	if v := m.View(); !strings.Contains(v, "Говорю…") || !strings.Contains(v, "Enter прерывает") || !strings.Contains(v, "Esc выход из голосового режима") {
+		t.Errorf("RU voice screen:\n%s", v)
+	}
+	uiRU.Store(false)
+	if v := m.View(); !strings.Contains(v, "Speaking…") || !strings.Contains(v, "Enter interrupts") {
+		t.Errorf("EN voice screen:\n%s", v)
+	}
+}

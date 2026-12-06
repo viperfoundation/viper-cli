@@ -45,8 +45,8 @@ func TestShots(t *testing.T) {
 	defer uiRU.Store(false)
 	client := &http.Client{Timeout: 10 * time.Minute}
 	questions := map[string][2]string{
-		"en": {"How do I share my public key with a friend nearby without internet?", "Who created Viper Messenger?"},
-		"ru": {"Как передать свой публичный ключ другу рядом без интернета?", "Кто создал Viper Messenger?"},
+		"en": {"What is Viper Messenger?", "Who created Viper Messenger?"},
+		"ru": {"Что такое Viper Messenger?", "Кто создал Viper Messenger?"},
 	}
 	for _, lang := range []string{"en", "ru"} {
 		dir := filepath.Join(out, lang)
@@ -66,7 +66,7 @@ func TestShots(t *testing.T) {
 
 		m := testTUI(t)
 		m.w, m.h, m.relay = 110, 38, "online" // relay shown as up, as in a normal session
-		m.ai = aiChat{url: "this computer", model: "gpt-oss:20b"}
+		m.ai = aiChat{url: "this computer", model: "gpt-oss-20b"}
 		m.tab = tabAI
 		m.newAIConv()
 		var answers []shotAnswer

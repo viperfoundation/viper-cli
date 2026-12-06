@@ -27,7 +27,7 @@ type (
 // openModels opens the picker on the active choice and asks for the file lists it still lacks.
 func (m tuiModel) openModels() (tea.Model, tea.Cmd) {
 	if m.am == nil {
-		m.flash = "no model picker here"
+		m.flash = tr("no model picker here")
 		return m, nil
 	}
 	m.ov = ovModels
@@ -79,9 +79,9 @@ func (m tuiModel) modelsKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	case "x":
 		if m.am.busy && m.am.id == s.ID {
-			m.flash = "downloading this model: c cancels first"
+			m.flash = tr("downloading this model: c cancels first")
 		} else if st, _ := m.am.state(s); st == notDownloaded {
-			m.flash = "nothing downloaded to delete"
+			m.flash = tr("nothing downloaded to delete")
 		} else {
 			m.mp.confirm = true
 		}
@@ -115,7 +115,7 @@ func (m *tuiModel) deleteModel(s aiModelSpec) {
 		return
 	}
 	if err := m.am.remove(s); err != nil {
-		m.flash = "delete failed: " + err.Error()
+		m.flash = tr("delete failed: ") + err.Error()
 		return
 	}
 	m.flash = s.Name + " deleted"
@@ -131,7 +131,7 @@ func (m tuiModel) activeChoice() string {
 
 func (m tuiModel) startDownload(s aiModelSpec, choice string) (tea.Model, tea.Cmd) {
 	if m.am.busy {
-		m.flash = "a download is running: /model, then c cancels it"
+		m.flash = tr("a download is running: /model, then c cancels it")
 		return m, nil
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -162,9 +162,9 @@ func (m tuiModel) modelMsg(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 			m.applyChoice(am.pending)
 			m.flash = am.name + " downloaded: AI Chat uses it"
 		case errors.Is(msg.err, context.Canceled):
-			m.flash = "download cancelled"
+			m.flash = tr("download cancelled")
 		default:
-			m.flash = "download failed: " + msg.err.Error()
+			m.flash = tr("download failed: ") + msg.err.Error()
 		}
 		return m, nil, true
 	}
@@ -223,7 +223,7 @@ func (m tuiModel) modelsView() string {
 	}
 	foot := "↑↓ choose · Enter use · x delete · c cancel download · Esc close"
 	if m.mp.confirm {
-		foot = warn.Render("Delete the downloaded files? y confirms, any other key cancels")
+		foot = warn.Render(tr("Delete the downloaded files? y confirms, any other key cancels"))
 	}
 	return card("AI model  ("+fmt.Sprint(ram)+" GB RAM on this Mac)", strings.Join(rows, "\n"), "", dim.Render(foot))
 }

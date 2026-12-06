@@ -1,6 +1,6 @@
 package main
 
-// The Knowledge screen (/knowledge in AI Chat), as the app's: the guides with an on/off switch each and "My knowledge",
+// The Knowledge screen (/knowledge in AI Chat), as the app's: the guides with an on/off switch each and tr("My knowledge"),
 // the user's own items (add, edit, delete, on/off). Data and storage: knowledge.go.
 
 import (
@@ -76,7 +76,7 @@ func (m tuiModel) knowKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			m.save()
 			m.kn.form = false
-			m.flash = "Knowledge saved"
+			m.flash = tr("Knowledge saved")
 		default:
 			var cmd tea.Cmd
 			if m.kn.field == 0 {
@@ -93,7 +93,7 @@ func (m tuiModel) knowKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			d.remove(m.kn.confirm)
 			m.save()
 			m.kn.sel = min(m.kn.sel, len(guides)+len(d.Items))
-			m.flash = "Item deleted"
+			m.flash = tr("Item deleted")
 		}
 		m.kn.confirm = ""
 		return m, nil
@@ -173,7 +173,7 @@ func (m tuiModel) knowView() string {
 		if m.kn.err != "" {
 			lines = append(lines, "", red.Render(m.kn.err))
 		}
-		return card("Knowledge: "+head, strings.Join(lines, "\n"), "", dim.Render("Tab next field · Enter save · Esc cancel"))
+		return card(tr("Knowledge: ")+head, strings.Join(lines, "\n"), "", dim.Render(tr("Tab next field · Enter save · Esc cancel")))
 	}
 	off := d.off()
 	guides := knowGuides()
@@ -191,13 +191,13 @@ func (m tuiModel) knowView() string {
 		}
 		return "[ ] "
 	}
-	rows = append(rows, dim.Render("Viper guides (a switched-off guide is never sent)"))
+	rows = append(rows, dim.Render(tr("Viper guides (a switched-off guide is never sent)")))
 	first := len(rows)
 	for i, g := range guides {
 		row(i, onOff(!off[g.ID])+g.ID+dim.Render(" · "+g.About))
 	}
 	guideEnd := len(rows)
-	rows = append(rows, "", dim.Render("My knowledge"))
+	rows = append(rows, "", dim.Render(tr("My knowledge")))
 	for i, it := range d.Items {
 		row(len(guides)+i, onOff(!it.Off)+snip(it.Title, 60))
 	}
@@ -212,7 +212,7 @@ func (m tuiModel) knowView() string {
 	rows = rows[from:min(from+room, len(rows))]
 	foot := "↑↓ choose · Space on/off · Enter edit · a add · d delete · Esc close"
 	if m.kn.confirm != "" {
-		foot = warn.Render("Delete this item? y confirms, any other key cancels")
+		foot = warn.Render(tr("Delete this item? y confirms, any other key cancels"))
 	}
 	return card("Knowledge", strings.Join(rows, "\n"), "", dim.Render(foot))
 }

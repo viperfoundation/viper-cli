@@ -69,7 +69,7 @@ func (m tuiModel) selKey(k tea.KeyMsg) (tuiModel, tea.Cmd, bool) {
 		if s == "y" {
 			m.deleteFor(m.msel.delIDs)
 		} else {
-			m.flash = "Kept"
+			m.flash = tr("Kept")
 		}
 		return m, nil, true
 	case m.msel.forward:
@@ -85,7 +85,7 @@ func (m tuiModel) selKey(k tea.KeyMsg) (tuiModel, tea.Cmd, bool) {
 	if s == "esc" && (m.msel.replyTo != "" || m.msel.editing != "") {
 		m.msel.replyTo, m.msel.editing = "", ""
 		m.input.SetValue("")
-		m.flash = "Cancelled"
+		m.flash = tr("Cancelled")
 		return m, nil, true
 	}
 	if msgs := m.st.chat(m.current()); len(msgs) > 0 && (s == "ctrl+up" || (s == "up" && m.input.Value() == "")) {
@@ -124,7 +124,7 @@ func (m tuiModel) selectKey(s string) (tuiModel, tea.Cmd, bool) {
 				texts = append(texts, msg.Text)
 			}
 			if len(texts) == 0 {
-				m.flash = "Select messages first: Space"
+				m.flash = tr("Select messages first: Space")
 			} else {
 				m.copyText(strings.Join(texts, "\n"))
 			}
@@ -136,7 +136,7 @@ func (m tuiModel) selectKey(s string) (tuiModel, tea.Cmd, bool) {
 	case "f":
 		if m.msel.multi {
 			if len(m.pickedMsgs()) == 0 {
-				m.flash = "Select messages first: Space"
+				m.flash = tr("Select messages first: Space")
 			} else {
 				m.msel.forward, m.msel.pickSel = true, 0
 			}
@@ -226,7 +226,7 @@ func (m tuiModel) forwardKey(s string) (tuiModel, tea.Cmd, bool) {
 		}
 		texts := forwardTexts(src, m.name(src), msgs) // forward.go: the app's "Forwarded from" header
 		if len(texts) == 0 {
-			m.flash = "Nothing to forward"
+			m.flash = tr("Nothing to forward")
 			return m, nil, true
 		}
 		var cmds []tea.Cmd
@@ -235,7 +235,7 @@ func (m tuiModel) forwardKey(s string) (tuiModel, tea.Cmd, bool) {
 		}
 		m.msel.exit()
 		m.focusTo(focusInput)
-		m.flash = "Forwarded"
+		m.flash = tr("Forwarded")
 		if len(texts) > 1 {
 			m.flash = fmt.Sprintf("Forwarded %d messages", len(texts))
 		}
@@ -271,14 +271,14 @@ func (m tuiModel) selSend(text string) (tuiModel, tea.Cmd, bool) {
 // queue stores text as my pending message to peer and sends it: the send path of sendInput, without the command check.
 func (m *tuiModel) queue(peer, text string) tea.Cmd {
 	if isAIPeer(peer) { // AI Chat is local: nothing addressed to it may reach the relay
-		m.flash = "AI Chat is local; open it and type to ask the model"
+		m.flash = tr("AI Chat is local; open it and type to ask the model")
 		return nil
 	}
 	m.seq++
 	id := hex.EncodeToString(newChatMessageID(chatTail(m.st.Messages, peer)))
 	m.st.Messages = append(m.st.Messages, storedMsg{ID: id, Peer: peer, Mine: true, Text: text, At: m.now().Unix(), State: statePending})
 	if m.send == nil {
-		m.flash = "not connected to the relay yet: the message waits"
+		m.flash = tr("not connected to the relay yet: the message waits")
 	}
 	m.save()
 	return m.resend(id)
@@ -303,12 +303,12 @@ func (m *tuiModel) deleteFor(ids []string) {
 	m.save()
 	m.msel.exit()
 	m.focusTo(focusInput)
-	m.flash = "Deleted for me"
+	m.flash = tr("Deleted for me")
 }
 
 func (m *tuiModel) askDelete(ids []string) {
 	if len(ids) == 0 {
-		m.flash = "Select messages first: Space"
+		m.flash = tr("Select messages first: Space")
 		return
 	}
 	m.msel.confirm, m.msel.delIDs = true, ids
@@ -316,9 +316,9 @@ func (m *tuiModel) askDelete(ids []string) {
 
 func (m *tuiModel) copyText(s string) {
 	if err := m.copy(s); err != nil {
-		m.flash = "copy failed; select the text with the mouse"
+		m.flash = tr("copy failed; select the text with the mouse")
 	} else {
-		m.flash = "Copied"
+		m.flash = tr("Copied")
 	}
 }
 
@@ -364,12 +364,12 @@ func (m tuiModel) msgByID(id string) (storedMsg, bool) {
 // selBar: the one-line bar above the input while replying or editing.
 func (m tuiModel) selBar() []string {
 	if msg, ok := m.msgByID(m.msel.editing); ok {
-		return []string{dim.Render(" ✎ editing: " + snip(firstLine(msg.Text), 40))}
+		return []string{dim.Render(tr(" ✎ editing: ") + snip(firstLine(msg.Text), 40))}
 	}
 	if msg, ok := m.msgByID(m.msel.replyTo); ok {
 		who := m.name(msg.Peer)
 		if msg.Mine {
-			who = "You"
+			who = tr("You")
 		}
 		return []string{green.Render(" ↩ " + who + ": " + snip(firstLine(msg.Text), 40))}
 	}
@@ -384,7 +384,7 @@ func (m tuiModel) selHeader() string {
 	case m.msel.multi:
 		return green.Render(fmt.Sprintf("%d selected", len(m.msel.picked)))
 	}
-	return dim.Render("select: ↑↓ move · Enter actions · Esc back")
+	return dim.Render(tr("select: ↑↓ move · Enter actions · Esc back"))
 }
 
 // selMark: the cursor (▶) on the selected bubble and a ✓ on each multi-selected one (bubble lines start with a space).
@@ -447,15 +447,15 @@ func selHelpRows() [][2]string {
 // selFoot: the delete question replaces the footer until y or another key answers it.
 func (m tuiModel) selFoot(foot string, row int) string {
 	if m.msel.confirm {
-		f := " " + warn.Render(fmt.Sprintf("Delete %d message(s) for me? Only on this computer. y confirms, any other key cancels", len(m.msel.delIDs)))
+		f := " " + warn.Render(fmt.Sprintf(tr("Delete %d message(s) for me? Only on this computer. y confirms, any other key cancels"), len(m.msel.delIDs)))
 		return f + m.footButtons(f, row)
 	}
 	switch { // what the keys do right now, so nobody has to guess
 	case !m.selOn() || m.msel.menu || m.msel.forward:
 	case m.msel.multi:
-		return " " + dim.Render(fmt.Sprintf("%d selected · Space pick · f forward · c copy · d delete · Esc exit", len(m.pickedMsgs())))
+		return " " + dim.Render(fmt.Sprintf(tr("%d selected · Space pick · f forward · c copy · d delete · Esc exit"), len(m.pickedMsgs())))
 	default:
-		return " " + dim.Render("↑ ↓ move · Enter actions (Reply, Forward, Copy…) · Esc back")
+		return " " + dim.Render(tr("↑ ↓ move · Enter actions (Reply, Forward, Copy…) · Esc back"))
 	}
 	return foot
 }
@@ -497,7 +497,7 @@ func (m tuiModel) pickView() string {
 		}
 		ls = append(ls, l)
 	}
-	ls = append(ls, dim.Render("Enter forward · Esc cancel"))
+	ls = append(ls, dim.Render(tr("Enter forward · Esc cancel")))
 	return lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(accent).Padding(0, 1).Render(strings.Join(ls, "\n"))
 }
 

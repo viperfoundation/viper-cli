@@ -80,7 +80,7 @@ func (m tuiModel) aiRows() []string {
 	return keys
 }
 
-// aiTitle: a renamed title, else the first question trimmed, else "New chat".
+// aiTitle: a renamed title, else the first question trimmed, else tr("New chat").
 func (m tuiModel) aiTitle(peer string) string {
 	if c := m.st.aiConv(peer); c != nil && c.Title != "" {
 		return snip(c.Title, 40)
@@ -91,9 +91,9 @@ func (m tuiModel) aiTitle(peer string) string {
 		}
 	}
 	if peer == aiPeer {
-		return "AI Chat"
+		return tr("AI Chat")
 	}
-	return "New chat"
+	return tr("New chat")
 }
 
 // newAIConv adds an empty conversation on top and opens it.
@@ -124,9 +124,9 @@ func (m tuiModel) aiKey(k tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
 			m.save()
 			m.selectRow(m.aiSel)
 			m.focusTo(focusList)
-			m.flash = "Conversation deleted"
+			m.flash = tr("Conversation deleted")
 		} else {
-			m.flash = "Conversation kept"
+			m.flash = tr("Conversation kept")
 		}
 		return m, nil, true
 	}
@@ -175,8 +175,8 @@ type aiReplyMsg struct {
 }
 
 func (a aiChat) hint() string {
-	h := fmt.Sprintf("Local model on %s (%s). Nothing leaves this computer.", a.url, a.model)
-	h += " /model picks the model."
+	h := fmt.Sprintf(tr("Local model on %s (%s). Nothing leaves this computer."), a.url, a.model)
+	h += tr(" /model picks the model.")
 	return h
 }
 
@@ -192,7 +192,7 @@ func (m *tuiModel) addAI(peer, text string, mine bool) {
 // askAI stores my question and asks the model in a Cmd, so Update never waits on the network.
 func (m tuiModel) askAI(text string) (tea.Model, tea.Cmd) {
 	if m.ai.busy {
-		m.flash = "still answering the last question"
+		m.flash = tr("still answering the last question")
 		return m, nil
 	}
 	peer := m.current()
@@ -238,7 +238,7 @@ func (m tuiModel) askAI(text string) (tea.Model, tea.Cmd) {
 func (m tuiModel) aiReply(msg aiReplyMsg) (tea.Model, tea.Cmd) {
 	m.ai.busy = false
 	if msg.err != nil {
-		m.flash = "AI Chat: " + msg.err.Error()
+		m.flash = tr("AI Chat: ") + msg.err.Error()
 		return m, nil
 	}
 	if msg.peer != aiPeer && m.st.aiConv(msg.peer) == nil { // deleted while the model was thinking

@@ -7,6 +7,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -31,7 +32,7 @@ type voiceEngine interface {
 }
 
 var loadVoice = func(modelDir, tokDir string) (voiceEngine, error) {
-	return nil, fmt.Errorf("voice needs the macOS build with local models (make build-native)")
+	return nil, errors.New(tr("voice needs the macOS build with local models (make build-native)"))
 }
 
 const (
@@ -98,7 +99,7 @@ func downloadWhisper(ctx context.Context, am *aiModels) error {
 	am.total.Store(whisperTotal())
 	am.got.Store(0)
 	if free, err := am.freeSpace(dir); err == nil && free < whisperTotal()+aiHeadroom {
-		return fmt.Errorf("Needs %s free, %s available", fmtBytes(whisperTotal()+aiHeadroom), fmtBytes(free))
+		return fmt.Errorf(tr("Needs %s free, %s available"), fmtBytes(whisperTotal()+aiHeadroom), fmtBytes(free))
 	}
 	model := aiModelSpec{Repo: whisperRepo, Rev: whisperRev}
 	for _, f := range whisperFiles {
@@ -307,7 +308,7 @@ func (m tuiModel) voiceMsg(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 			return m, nil, true
 		}
 		if msg.err != nil {
-			v.phase, v.err = vError, "Whisper download: "+msg.err.Error()
+			v.phase, v.err = vError, tr("Whisper download: ")+msg.err.Error()
 			return m, nil, true
 		}
 		return m, m.loadVoiceCmd(), true
@@ -548,35 +549,35 @@ func (m tuiModel) voiceView() string {
 	switch v.phase {
 	case vInstall:
 		got, total := v.am.got.Load(), v.am.total.Load()
-		title = "Downloading Whisper (speech model, once)"
+		title = tr("Downloading Whisper (speech model, once)")
 		sub = fmt.Sprintf("%s of %s · from Hugging Face, checked by SHA-256", fmtBytes(got), fmtBytes(max(total, whisperTotal())))
 	case vLoading:
-		title = "Loading Whisper…"
-		sub = "the first time macOS prepares it for this chip: a few minutes"
+		title = tr("Loading Whisper…")
+		sub = tr("the first time macOS prepares it for this chip: a few minutes")
 	case vListen:
-		title = "Listening…"
-		sub = "speak; a pause sends it · Enter sends now"
+		title = tr("Listening…")
+		sub = tr("speak; a pause sends it · Enter sends now")
 	case vThink:
-		title = "Thinking…"
+		title = tr("Thinking…")
 		if v.fixing {
-			title = "Checking what I heard…"
+			title = tr("Checking what I heard…")
 		}
-		sub = "you: " + v.heard
+		sub = tr("you: ") + v.heard
 	case vSpeak:
-		title = "Speaking…"
-		sub = "Enter interrupts"
+		title = tr("Speaking…")
+		sub = tr("Enter interrupts")
 	case vError:
-		title = "Voice stopped"
-		sub = v.err + " · Enter retries"
+		title = tr("Voice stopped")
+		sub = v.err + tr(" · Enter retries")
 	}
 	tstyle := lipgloss.NewStyle().Foreground(accent).Bold(true)
 	if v.phase == vError {
 		tstyle = red
 	}
 	body := lipgloss.JoinVertical(lipgloss.Center, orb, "", tstyle.Render(title), dim.Render(snip(sub, orbW+16)), "",
-		dim.Render("Esc leaves voice mode · audio stays on this Mac"))
+		dim.Render(tr("Esc leaves voice mode · audio stays on this Mac")))
 	if d := m.aiDraft; d != nil && d.conv == v.peer && d.problem == "" {
-		body = lipgloss.JoinVertical(lipgloss.Center, body, "", m.draftView("say \"да\" / \"yes\" or press y to send · \"нет\" or n cancels"))
+		body = lipgloss.JoinVertical(lipgloss.Center, body, "", m.draftView(tr("say \"да\" / \"yes\" or press y to send · \"нет\" or n cancels")))
 	}
 	return lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(accent).Padding(1, 3).Render(body)
 }
