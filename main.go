@@ -1515,6 +1515,7 @@ func main() {
 	p2pAllow := flag.String("p2p-allow", "", "comma-separated public keys whose P2P offers are accepted (keys used with /p2p are added too)")
 	netFlag := flag.String("net", "mainnet", "TON network for /wallet: mainnet (default) or testnet")
 	walletVer := flag.String("wallet-version", "", "TON wallet version for /wallet: v3r2 (default, the app's), v4r2 or v5r1; saved in wallet.json when switched in the app or with /wallet version")
+	langFlag := flag.String("lang", "", "interface language for this run: en (default) or ru; the choice made in Settings is saved in viper_settings.json")
 	pwFile := flag.String("password-file", "", "file holding the password of the encrypted key and chats (for -bot and scripts; must not be group/world readable)")
 	flag.CommandLine.SetOutput(os.Stdout)
 	flag.Usage = func() {
@@ -1579,6 +1580,13 @@ func main() {
 			fmt.Println(tag("warn") + " " + err.Error())
 			os.Exit(1)
 		}
+	}
+	if *tempMode {
+		settingsPath = "" // -temp: the language lives in memory only
+	}
+	if err := initLang(*langFlag, settingsPath); err != nil {
+		fmt.Println(tag("warn") + " " + err.Error())
+		os.Exit(1)
 	}
 	if !*tempMode { // -temp reads and writes nothing
 		if err := startVault(ask, os.Stdout); err != nil {

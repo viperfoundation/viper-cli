@@ -95,7 +95,7 @@ func TestMouseClickPlaysAndStopsAVoiceMessage(t *testing.T) {
 	x0, cmd := m.Update(incomingMsg{from: peer, id: "w1", text: appOffer("voice", 23000, "a.m4a"), at: time.Unix(5, 0)})
 	m = drain(x0.(tuiModel), cmd)
 	m.View()
-	x, y := findRight(t, m, "голосовое 0:23")
+	x, y := findRight(t, m, "voice 0:23")
 	m, cmd = click(m, x, y)
 	if cmd == nil || !strings.Contains(m.flash, "playing") {
 		t.Fatalf("a click on the voice message must play it: flash=%q", m.flash)
@@ -110,7 +110,7 @@ func TestMouseClickPlaysAndStopsAVoiceMessage(t *testing.T) {
 	player.cmd = sleeper
 	player.mu.Unlock()
 	m.View()
-	x, y = findRight(t, m, "голосовое 0:23")
+	x, y = findRight(t, m, "voice 0:23")
 	m, cmd = click(m, x, y)
 	if cmd != nil || m.flash != "stopped" || player.playing() {
 		t.Fatalf("a second click stops playback: flash=%q playing=%v", m.flash, player.playing())
@@ -119,7 +119,7 @@ func TestMouseClickPlaysAndStopsAVoiceMessage(t *testing.T) {
 	m.st.chat(peer)[0].Media.File = ""
 	m.mediaMsg(m.st.chat(peer)[0].ID).Media.File = ""
 	m.View()
-	x, y = findRight(t, m, "голосовое 0:23")
+	x, y = findRight(t, m, "voice 0:23")
 	m, cmd = click(m, x, y)
 	if cmd == nil || !strings.Contains(m.flash, "downloading") {
 		t.Fatalf("a click on a missing file downloads it: %q", m.flash)

@@ -223,7 +223,7 @@ func (m tuiModel) analyzeCmd(msg storedMsg) (tea.Model, tea.Cmd) {
 		m.flash = "AI Chat is still answering"
 		return m, nil
 	}
-	peer := m.newAIConvQuiet("Разбор: " + strings.SplitN(msg.Media.line(), "\n", 2)[0])
+	peer := m.newAIConvQuiet(tr("Analysis: ") + strings.SplitN(msg.Media.line(), "\n", 2)[0])
 	prompt := mediaAnalysisPrompt(msg.Media.Text)
 	m.addAI(peer, prompt, true)
 	m.ai.busy = true

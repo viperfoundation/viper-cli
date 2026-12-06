@@ -368,11 +368,13 @@ func (m tuiModel) tuiCmds() []cmdSpec {
 	if isAIPeer(m.current()) { // AI Chat: local only, no wallet, P2P or contact
 		return []cmdSpec{{Name: "/knowledge", Usage: "/knowledge", Help: "guides on/off and your own knowledge items the model may use"},
 			{Name: "/model", Usage: "/model", Help: "choose the model (and download it from Hugging Face)"},
-			{Name: "/voice", Usage: "/voice", Help: "talk to the model: Whisper listens, macOS speaks (on this Mac)"}}
+			{Name: "/voice", Usage: "/voice", Help: "talk to the model: Whisper listens, macOS speaks (on this Mac)"},
+			{Name: "/settings", Usage: "/settings", Help: "open Settings: language (English / Русский)"}}
 	}
 	cs := []cmdSpec{{Name: "/wallet", Usage: "/wallet", Help: "open the Wallet window (Ctrl+W); /wallet send <amount> pays this chat's person"},
 		{Name: "/password", Usage: "/password", Help: "change the password of the encrypted key and chats"},
-		{Name: "/nearby", Usage: "/nearby", Help: "Viper people in Bluetooth range: connect or disconnect"}}
+		{Name: "/nearby", Usage: "/nearby", Help: "Viper people in Bluetooth range: connect or disconnect"},
+		{Name: "/settings", Usage: "/settings", Help: "open Settings: language (English / Русский)"}}
 	cs = append(cs,
 		cmdSpec{Name: "/voice", Usage: "/voice", Help: "record a voice message from the microphone: Enter sends, Esc cancels"},
 		cmdSpec{Name: "/play", Usage: "/play", Help: "play the selected (or newest) voice message, circle or video; Enter on it does the same"},
@@ -405,7 +407,7 @@ func (m tuiModel) palette() []cmdSpec {
 func (m tuiModel) paletteView(items []cmdSpec, w int) string {
 	var ls []string
 	for i, c := range items {
-		l := lipgloss.NewStyle().Foreground(accent).Render(c.Usage) + dim.Render("  "+c.Help)
+		l := lipgloss.NewStyle().Foreground(accent).Render(c.Usage) + dim.Render("  "+tr(c.Help))
 		l = ansi.Truncate(l, w-2, "…")
 		if i == m.palSel {
 			l = lipgloss.NewStyle().Background(lipgloss.Color("23")).Width(w - 2).Render(ansi.Strip(l))
@@ -490,6 +492,8 @@ func (m tuiModel) command(line string) (tea.Model, tea.Cmd) {
 			}
 		}
 		return m, cmd
+	case "/settings":
+		return m, m.gotoTab(tabSettings)
 	case "/voice":
 		return m.startRecording()
 	case "/play", "/transcribe", "/analyze":

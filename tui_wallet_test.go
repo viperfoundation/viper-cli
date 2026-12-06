@@ -71,16 +71,16 @@ func TestTUIPaletteFilters(t *testing.T) {
 			t.Fatalf("palette lists %s:\n%s", no, v)
 		}
 	}
-	if got := m.palette(); names(got) != "/analyze /contact /nearby /p2p /password /play /transcribe /voice /wallet" {
+	if got := m.palette(); names(got) != "/analyze /contact /nearby /p2p /password /play /settings /transcribe /voice /wallet" {
 		t.Fatalf("palette in a chat: %+v", got)
 	}
 	m.selectRow(0)
-	if got := m.palette(); names(got) != "/analyze /nearby /password /play /transcribe /voice /wallet" {
+	if got := m.palette(); names(got) != "/analyze /nearby /password /play /settings /transcribe /voice /wallet" {
 		t.Fatalf("palette in Saved Messages: %+v", got)
 	}
 	m.gotoTab(tabAI)
 	m.focusTo(focusInput)
-	if got := m.palette(); len(got) != 3 || got[0].Name != "/knowledge" || got[1].Name != "/model" || got[2].Name != "/voice" {
+	if got := m.palette(); names(got) != "/knowledge /model /settings /voice" {
 		t.Fatalf("palette in AI Chat: %+v", got)
 	}
 	m.gotoTab(tabChats)

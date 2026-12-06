@@ -5,7 +5,7 @@ package main
 //   - with a password (the normal start) each file is sealed like the chats file (vault.go: VIPERENC1, XChaCha20-
 //     Poly1305, key from the password) as <id>.enc; playing opens it into a 0700 temp folder and removes the copy after;
 //   - with -temp (no password, nothing written) it is a 0600 file in a fresh 0700 temp folder, removed on exit.
-// The chat line shows what it is ("🎤 голосовое 0:23"); the message carries a mediaRef.
+// The chat line shows what it is ("🎤 voice 0:23"); the message carries a mediaRef.
 
 import (
 	"fmt"
@@ -67,20 +67,20 @@ func (r *mediaRef) transcribable() bool {
 	return r.Kind == kindVoice || r.Kind == kindVideoNote || r.isVideo()
 }
 
-// line is the chat line: "🎤 голосовое 0:23", "⭕ кружок 0:12", "🎬 видео", "📎 файл x.pdf", then the state and the transcript.
+// line is the chat line: "🎤 voice 0:23", "⭕ circle 0:12", "🎬 video", "📎 file x.pdf" (голосовое, кружок, видео, файл when the UI is Russian), then the state and the transcript.
 func (r *mediaRef) line() string {
 	var s string
 	switch {
 	case r.Kind == kindVoice:
-		s = "🎤 голосовое " + fmtDur(r.DurMs)
+		s = "🎤 " + tr("voice") + " " + fmtDur(r.DurMs)
 	case r.Kind == kindVideoNote:
-		s = "⭕ кружок " + fmtDur(r.DurMs)
+		s = "⭕ " + tr("circle") + " " + fmtDur(r.DurMs)
 	case r.isVideo():
-		s = "🎬 видео"
+		s = "🎬 " + tr("video")
 	case r.isPhoto():
-		s = "🖼 фото"
+		s = "🖼 " + tr("photo")
 	default:
-		s = "📎 файл " + r.Name
+		s = "📎 " + tr("file") + " " + r.Name
 	}
 	switch {
 	case r.File != "":

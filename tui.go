@@ -718,6 +718,8 @@ func (m tuiModel) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.gotoTab(tabProfile)
 	case "ctrl+w":
 		return m, m.gotoTab(tabWallet)
+	case "ctrl+s":
+		return m, m.gotoTab(tabSettings)
 	case "ctrl+r": // react to the last message from them (tui_react.go)
 		return m.reactLast()
 	}
@@ -749,6 +751,8 @@ func (m tuiModel) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.walletKey(k)
 	case tabProfile:
 		return m.profileKey(k)
+	case tabSettings:
+		return m.settingsKey(k)
 	}
 	if nm, cmd, ok := m.selKey(k); ok { // message selection (tui_select.go)
 		return nm, cmd
@@ -1031,6 +1035,8 @@ func (m tuiModel) View() string {
 		body = m.walletView(w, bodyH)
 	case tabProfile:
 		body = m.profileView(w, bodyH)
+	case tabSettings:
+		body = m.settingsView(w, bodyH)
 	default:
 		body = lipgloss.JoinHorizontal(lipgloss.Top, m.listView(lw, bodyH), m.chatView(rw, bodyH))
 	}
@@ -1071,11 +1077,11 @@ func (m tuiModel) View() string {
 		body = placeAt(body, pv, lw+2, py, w)
 	}
 
-	tabHint := "↑↓ chats"
+	tabHint := tr("↑↓ chats")
 	if m.tab == tabAI {
-		tabHint = "↑↓ conversations"
+		tabHint = tr("↑↓ conversations")
 	}
-	foot := dim.Render(" 1-5 tabs · " + tabHint + " · Enter open/send · Tab focus · Ctrl+N new chat · Ctrl+P profile · Ctrl+W wallet · / commands · ? help · Ctrl+C quit")
+	foot := dim.Render(" 1-6 " + tr("tabs") + " · " + tabHint + " · " + tr("Enter open/send · Tab focus · Ctrl+N new chat · Ctrl+P profile · Ctrl+W wallet · Ctrl+S settings · / commands · ? help · Ctrl+C quit"))
 	if m.delAI != "" {
 		foot = " " + warn.Render("Delete \""+snip(m.name(m.delAI), 30)+"\" and its messages? y confirms, any other key cancels")
 		foot += m.footButtons(foot, h-1)
@@ -1297,25 +1303,25 @@ func (m tuiModel) profileView(w, h int) string {
 		net = m.wallet.net + " · " + net
 	}
 	lines := []string{"👤", "", uname}
-	hint := "u username · c copy key · w wallet · Esc back"
+	hint := tr("u username · c copy key · w wallet · Esc back")
 	if m.nameEdit {
 		lines = []string{"👤", "", "Username: " + m.nameIn.View()}
-		hint = "Enter save (empty removes) · Esc cancel"
+		hint = tr("Enter save (empty removes) · Esc cancel")
 		if m.namePending {
-			hint = "saving…"
+			hint = tr("saving…")
 		}
 		if m.nameErr != "" {
 			lines = append(lines, red.Render(m.nameErr))
 		}
 	}
-	info := []string{dim.Render("Public key  ") + bold.Render(middle(m.me, 10, 8)) + dim.Render("  c copies all 64")}
+	info := []string{dim.Render(tr("Public key  ")) + bold.Render(middle(m.me, 10, 8)) + dim.Render("  c copies all 64")}
 	if a := m.walletAddr(); a != "" {
-		info = append(info, dim.Render("Wallet      ")+bold.Render(middle(a, 8, 6)))
+		info = append(info, dim.Render(tr("Wallet      "))+bold.Render(middle(a, 8, 6)))
 	}
-	info = append(info, dim.Render("Network     ")+net)
+	info = append(info, dim.Render(tr("Network     "))+net)
 	lines = append(lines, "", block(info...), "",
-		dim.Render("Anyone with the key can write to you. No phone, no email:"),
-		dim.Render("your account is the key; the private half never leaves this computer."))
+		dim.Render(tr("Anyone with the key can write to you. No phone, no email:")),
+		dim.Render(tr("your account is the key; the private half never leaves this computer.")))
 	if m.flash != "" {
 		lines = append(lines, "", green.Render(m.flash))
 	}
@@ -1331,10 +1337,11 @@ func helpView() string {
 		{"Esc", "back to the list · close a window"},
 		{"PgUp / PgDn", "scroll the chat"},
 		{"Ctrl+N", "new chat: paste a public key or @username; in a chat: name this person (save as contact)"},
-		{"1-5 / Alt+1-5", "tabs: Contacts, Chats, AI Chat, Wallet, Profile (digits where no text is typed; Alt+digit and Ctrl+←/→ anywhere)"},
+		{"1-6 / Alt+1-6", "tabs: Contacts, Chats, AI Chat, Wallet, Profile, Settings (digits where no text is typed; Alt+digit and Ctrl+←/→ anywhere)"},
 		{"Ctrl+P", "my profile: show and copy my key; u sets my @username"},
 		{"Ctrl+R", "react to their last message (empty input): pick an emoji; ←/→ and Enter"},
 		{"Ctrl+W", "wallet: balance, activate, send (asks y to confirm)"},
+		{"Ctrl+S", "settings: language English / Русский"},
 		{"/", "in a chat: commands list; Tab/Enter completes"},
 		{"/wallet send 0.1", "pay this chat's person (never sent as a message)"},
 		{"/p2p", "toggle the direct P2P link with this chat's person (green bubbles while it is up)"},
@@ -1347,10 +1354,10 @@ func helpView() string {
 	rows = append(rows, selHelpRows()...) // tui_select.go
 	var ls []string
 	for _, r := range rows {
-		ls = append(ls, lipgloss.NewStyle().Foreground(accent).Width(17).Render(r[0])+r[1])
+		ls = append(ls, lipgloss.NewStyle().Foreground(accent).Width(17).Render(tr(r[0]))+tr(r[1]))
 	}
-	ls = append(ls, "", dim.Render("For scripts and AI agents: viper-cli -plain (/msg, /history, /online, /wallet, /p2p, /password, exit)."))
-	return card("Keys", ls...)
+	ls = append(ls, "", dim.Render(tr("For scripts and AI agents: viper-cli -plain (/msg, /history, /online, /wallet, /p2p, /password, exit).")))
+	return card(tr("Keys"), ls...)
 }
 
 // place draws fg centred over bg (bg is w cells wide).

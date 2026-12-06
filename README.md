@@ -235,6 +235,7 @@ viper-cli [flags] [relay_public_key_hex]
 | `-addr host:port` | Relay address; the DHT is not asked, and reconnects reuse it. Default: `$VIPER_RELAY_ADDR`. |
 | `-plain` | Line interface with explicit commands, for AI agents and scripts ([Two modes](#two-modes)). Automatic when stdin or stdout is not a terminal, and with `-bot`. |
 | `-no-mouse` | TUI: do not capture the mouse. By default clicks and the wheel work ([Mouse](#mouse)); mouse mode stops the terminal's own text selection, so with it on, hold Shift (Option in iTerm2) and drag to select and copy text as usual. |
+| `-lang en\|ru` | Interface language for this run (default English; the saved choice is used without it). See [Settings](#settings-and-language). |
 | `-temp` | Fresh in-memory identity: nothing is read from or written to disk. Without it the identity in the current directory is loaded or created (see [Files](#files-and-identity)). |
 | `-enc auto\|v1\|v3` | Record format for the messages you **send** (reading always accepts v1, v2 and v3). `auto` (default): v1 plus a one-time announce until the peer is known to read v3, then v3, see [Encryption upgrade](#encryption-upgrade-vcap). `v1`: force legacy to everyone, never announce (testing). `v3`: force v3 to everyone (a fresh ephemeral key per message; read only by app builds with Go framework commit `e0f6c87` or later, including App Store 1.5.34 (358); **older builds cannot open it**). Default `v3` when `VIPER_MSG_V2=1` is set (an alias). Anything else: `[warn] -enc "x": want auto, v1 or v3`, exit code 1. See [Protocol](#protocol). |
 | `-net testnet\|mainnet` | TON network for `/wallet`. Default `mainnet`; testnet only with `-net testnet`. Anything else: `[warn] -net "x": want testnet or mainnet`, exit code 1. |
@@ -327,6 +328,10 @@ Like the app's `read_chat` (`Viper/AIReadChat.swift`): ask the AI Chat "what did
 ### Mouse
 
 On by default in the TUI (`-no-mouse` turns it off). Left click: a tab name switches tabs; a chat in the list opens it, so does a person in Contacts; a voice message or other media plays (click again stops it; a file that has not downloaded yet is fetched); any other message is selected (then Space or Enter work as with the keyboard); a `/` command in the palette and an entry in a message's action menu run; `[ y ]` `[ n ]` (delete, remove contact, `read_chat`) and the `[ Enter  Send ]` / `[ Esc  Cancel ]` buttons of AI drafts answer. The wheel scrolls the open chat (moves the selection in Contacts). Clicks are matched against the screen as last drawn (`tui_mouse.go`, a hit map recorded by `View`). Voice mode and recording are keyboard only. Mouse mode stops the terminal's native text selection: Shift+drag (Option+drag in iTerm2) still selects text in Terminal.app and iTerm2.
+
+## Settings and language
+
+The TUI is English by default; Russian is the second language. Open **Settings** with the 6th tab (`6`, `Alt+6`), `Ctrl+S` or `/settings`, and switch "Language: English / Русский" with `←`/`→`/Space/Enter or a click on the row. It applies at once, with no restart: tabs, help, footer hints, the `/` palette and the media lines of chats ("🎤 voice 0:23" / "🎤 голосовое 0:23") all follow it. The choice is saved in `viper_settings.json` next to the chats (not secret, mode 0600); `-temp` keeps it in memory only; `-lang en|ru` overrides it for one run without saving. Text sent to the model (prompts, `read_chat` lines, the knowledge rules) is not UI and follows the language of the question. Strings live in one table, `ruTable` in `lang.go`: `tr("English text")` returns the Russian entry or, if there is none, the English text.
 
 ## Voice messages, circles and files
 

@@ -1,8 +1,8 @@
 package main
 
-// Tabs: Contacts, Chats, AI Chat, Wallet, Profile. Chats is the original two-pane screen; AI Chat is a conversation list and the open
+// Tabs: Contacts, Chats, AI Chat, Wallet, Profile, Settings. Chats is the original two-pane screen; AI Chat is a conversation list and the open
 // conversation, the same two panes; Wallet and Profile are the existing windows (Ctrl+W, Ctrl+P), so the bar follows m.ov for those two.
-// Switching: alt+1..5 and Ctrl+←/→ everywhere; plain 1..5 where no text is typed (chat list, Contacts, Profile, Wallet menu).
+// Switching: alt+1..6 and Ctrl+←/→ everywhere; plain 1..6 where no text is typed (chat list, Contacts, Profile, Wallet menu).
 
 import (
 	"fmt"
@@ -21,10 +21,11 @@ const (
 	tabAI
 	tabWallet
 	tabProfile
+	tabSettings
 	tabCount
 )
 
-var tabNames = [tabCount]string{"Contacts", "Chats", "AI Chat", "Wallet", "Profile"}
+var tabNames = [tabCount]string{"Contacts", "Chats", "AI Chat", "Wallet", "Profile", "Settings"}
 
 type myNameMsg struct {
 	name string
@@ -58,6 +59,9 @@ func (m *tuiModel) gotoTab(t tabID) tea.Cmd {
 		return m.openWallet()
 	case tabProfile:
 		return m.openProfile()
+	case tabSettings:
+		m.tab = tabSettings
+		m.focusTo(focusList)
 	}
 	return nil
 }
@@ -189,7 +193,7 @@ func (m tuiModel) tabBar(w int) string {
 	var parts []string
 	x := 1
 	for i, n := range tabNames {
-		l := fmt.Sprintf(" %d %s", i+1, n)
+		l := fmt.Sprintf(" %d %s", i+1, tr(n))
 		if tabID(i) == tabChats && unread > 0 {
 			l += fmt.Sprintf(" (%d)", unread)
 		}
@@ -255,12 +259,12 @@ func (m tuiModel) contactsView(w, h int) string {
 		ls = append(ls, l)
 	}
 	if len(cs) == 0 {
-		ls = append(ls, dim.Render(" No contacts yet. Ctrl+N: paste a public key or @username and name the person."))
+		ls = append(ls, dim.Render(tr(" No contacts yet. Ctrl+N: paste a public key or @username and name the person.")))
 	}
 	for len(ls) < h-3 {
 		ls = append(ls, "")
 	}
-	ls = append(ls[:min(len(ls), h-3)], dim.Render(" ↑↓ select · Enter open the chat · Ctrl+N add a contact"))
+	ls = append(ls[:min(len(ls), h-3)], dim.Render(tr(" ↑↓ select · Enter open the chat · Ctrl+N add a contact")))
 	return fullPane(w, h, strings.Join(ls, "\n"))
 }
 

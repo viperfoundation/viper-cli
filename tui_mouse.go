@@ -154,6 +154,8 @@ func (m tuiModel) mouse(ev tea.MouseMsg) (tea.Model, tea.Cmd) {
 			nm, cmd, _ := m.menuKey("enter")
 			return nm, cmd
 		}
+	case "lang": // Settings: the language row
+		m.setLang(!uiRU.Load())
 	case "key":
 		return m.key(keyFor(h.arg))
 	}

@@ -18,14 +18,14 @@ func TestMediaLines(t *testing.T) {
 		r    mediaRef
 		want string
 	}{
-		{mediaRef{Kind: kindVoice, DurMs: 23600, File: "x"}, "🎤 голосовое 0:23"},
-		{mediaRef{Kind: kindVideoNote, DurMs: 12000, File: "x"}, "⭕ кружок 0:12"},
-		{mediaRef{Kind: kindFile, Name: "clip.MP4", File: "x"}, "🎬 видео"},
-		{mediaRef{Kind: kindFile, Name: "x.pdf", File: "x"}, "📎 файл x.pdf"},
-		{mediaRef{Kind: kindFile, Name: "a.jpg", File: "x"}, "🖼 фото"},
-		{mediaRef{Kind: kindVoice, DurMs: 83000}, "🎤 голосовое 1:23 ⏳"},
-		{mediaRef{Kind: kindVoice, DurMs: 5000, Err: "expired on the relay"}, "🎤 голосовое 0:05 ⚠ expired on the relay"},
-		{mediaRef{Kind: kindVoice, DurMs: 5000, File: "x", Text: "привет"}, "🎤 голосовое 0:05\n“привет”"},
+		{mediaRef{Kind: kindVoice, DurMs: 23600, File: "x"}, "🎤 voice 0:23"},
+		{mediaRef{Kind: kindVideoNote, DurMs: 12000, File: "x"}, "⭕ circle 0:12"},
+		{mediaRef{Kind: kindFile, Name: "clip.MP4", File: "x"}, "🎬 video"},
+		{mediaRef{Kind: kindFile, Name: "x.pdf", File: "x"}, "📎 file x.pdf"},
+		{mediaRef{Kind: kindFile, Name: "a.jpg", File: "x"}, "🖼 photo"},
+		{mediaRef{Kind: kindVoice, DurMs: 83000}, "🎤 voice 1:23 ⏳"},
+		{mediaRef{Kind: kindVoice, DurMs: 5000, Err: "expired on the relay"}, "🎤 voice 0:05 ⚠ expired on the relay"},
+		{mediaRef{Kind: kindVoice, DurMs: 5000, File: "x", Text: "привет"}, "🎤 voice 0:05\n“привет”"},
 	}
 	for _, c := range cases {
 		if got := c.r.line(); got != c.want {
@@ -85,7 +85,7 @@ func TestIncomingOfferStoresLineAndDownloads(t *testing.T) {
 	x, cmd := m.Update(incomingMsg{from: peer, id: "w1", text: offer, at: time.Unix(100, 0)})
 	m = x.(tuiModel)
 	last := m.st.Messages[len(m.st.Messages)-1]
-	if last.Media == nil || last.Text != "🎤 голосовое 0:23 ⏳" || last.Mine {
+	if last.Media == nil || last.Text != "🎤 voice 0:23 ⏳" || last.Mine {
 		t.Fatalf("stored %+v", last)
 	}
 	if strings.Contains(last.Text, "RELAY_FILE") {
@@ -98,7 +98,7 @@ func TestIncomingOfferStoresLineAndDownloads(t *testing.T) {
 	}
 	m = drain(m, cmd)
 	got := m.st.chat(peer)[0]
-	if len(*calls) != 1 || got.Media.File != fixtureID || got.Text != "🎤 голосовое 0:23" {
+	if len(*calls) != 1 || got.Media.File != fixtureID || got.Text != "🎤 voice 0:23" {
 		t.Fatalf("after the download: calls=%v %+v", *calls, got)
 	}
 	if b, err := media.load(fixtureID); err != nil || !bytes.Equal(b, []byte("RIFFfake-audio")) {
@@ -201,7 +201,7 @@ func TestMediaEnterPlaysTranscribeAndAnalyze(t *testing.T) {
 	m.input.SetValue("/analyze")
 	x2, cmd = m.Update(kEnter)
 	m = drain(x2.(tuiModel), cmd)
-	if len(m.st.AIConvs) == 0 || !strings.HasPrefix(m.st.AIConvs[len(m.st.AIConvs)-1].Title, "Разбор: 🎤 голосовое 0:04") || m.current() != peer {
+	if len(m.st.AIConvs) == 0 || !strings.HasPrefix(m.st.AIConvs[len(m.st.AIConvs)-1].Title, "Analysis: 🎤 voice 0:04") || m.current() != peer {
 		t.Fatalf("analysis conversation: %+v current=%s", m.st.AIConvs, m.current())
 	}
 	conv := aiPrefix + m.st.AIConvs[len(m.st.AIConvs)-1].ID
@@ -291,7 +291,7 @@ func TestVoiceRecordAndSend(t *testing.T) {
 		t.Fatal("Enter ends the recording")
 	}
 	msgs := m.st.chat(peer)
-	if len(msgs) != 1 || !msgs[0].Mine || msgs[0].Media == nil || msgs[0].Text != "🎤 голосовое 0:07" || msgs[0].Media.DurMs != 7400 {
+	if len(msgs) != 1 || !msgs[0].Mine || msgs[0].Media == nil || msgs[0].Text != "🎤 voice 0:07" || msgs[0].Media.DurMs != 7400 {
 		t.Fatalf("%+v", msgs)
 	}
 	if string(uploaded) != "m4a-bytes" {
