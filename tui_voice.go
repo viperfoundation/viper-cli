@@ -486,7 +486,7 @@ var (
 	}
 )
 
-// orbFrame draws a lit, swirling sphere: per cell the light on the sphere's normal, plus slow bands that turn
+// orbFrame draws a lit sphere: per cell the light on the sphere's normal, plus soft horizontal waves that drift
 // with time. Radius breathes; while listening it swells with the microphone's level. Pure: tested by shape.
 func orbFrame(t, level float64, phase voicePhase) []string {
 	r := 0.78 + 0.04*math.Sin(t*2)
@@ -527,7 +527,7 @@ func orbFrame(t, level float64, phase voicePhase) []string {
 			z := math.Sqrt(r*r - d2)
 			nx, ny, nz := x/r, y/r, z/r
 			light := math.Max(0, nx*lx+ny*ly+nz*lz)
-			band := 0.18 * math.Sin(math.Atan2(ny, nx)*3+nz*5-t*speed*2)
+			band := 0.10 * math.Sin(ny*7+nz*2-t*speed*2)
 			v := math.Max(0, math.Min(0.999, 0.12+light*0.85+band))
 			ch := orbRamp[1+int(v*float64(len(orbRamp)-1))%(len(orbRamp)-1)]
 			b.WriteString(styles[int(v*float64(len(styles)))].Render(string(ch)))
