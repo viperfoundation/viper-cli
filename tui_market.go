@@ -664,7 +664,9 @@ func (m tuiModel) marketView(w, h int) string {
 			if !ch.Fixed {
 				head += "  " + dim.Render(tr("(takes offers: you may set your own price)"))
 			}
-			lines = append(lines, head, "")
+			lines = append(lines, head,
+				green.Render("✓ ")+dim.Render(fmt.Sprintf(tr("@vipermarketplacebot checked in Telegram: the payout wallet %s was added by the channel's creator, and the bot is its admin and posts there itself."), middle(ch.Wallet.String(), 6, 4))),
+				dim.Render(tr("If the post does not appear in time or is taken down, the money (or the unearned part) comes back to you.")), "")
 		case formOffer:
 			o := mk.offers[mk.target.i]
 			lines = append(lines, fmt.Sprintf(tr("Offer #%d from %s: %s TON/h for %s = %s TON"), o.ID, m.channelName(o.ChannelID), nanoTON(o.Price), hoursText(o.Hours), nanoTON(rateTimes(o.Price, o.Hours))),
@@ -710,6 +712,10 @@ func (m tuiModel) marketView(w, h int) string {
 				l := fmt.Sprintf("  @%-28s %s TON/h", c.Username, nanoTON(c.Price))
 				if !c.Fixed {
 					l += "  " + tr("(offers)")
+				}
+				l += "  " + green.Render("✓ "+tr("owner checked")) // only verified listings get here: see refreshMarket
+				if me != nil && c.Wallet.Equals(me) {
+					l += "  " + dim.Render(tr("(yours)"))
 				}
 				lines = append(lines, at(l, i))
 			case rowCampaign, rowOffer:
@@ -770,5 +776,5 @@ func (m tuiModel) marketView(w, h int) string {
 		}
 		lines = append(lines, "", st.Render(mk.msg))
 	}
-	return fullTab(w, h, tr("Market")+" · "+m.walletAddr(), lines...)
+	return fullTab(w, h, tr("Market")+" · "+tr("you")+" "+m.walletAddr(), lines...)
 }

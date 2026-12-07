@@ -219,6 +219,14 @@ func TestTUIMarketMyChannelOffersToACampaign(t *testing.T) {
 	f.listings = []mkListing{{ChannelID: -7, Wallet: me, Price: big.NewInt(50000000), Fixed: true, Verified: true, Username: "vipermessenger"}}
 	m, cmd = press(m, runeKey('r'))
 	m = drain(m, cmd)
+	if v := m.View(); !strings.Contains(v, "✓ owner checked") || !strings.Contains(v, "(yours)") {
+		t.Fatalf("a listed channel shows the bot's ownership check:\n%s", v)
+	}
+	m, _ = press(m, kEnter)
+	if v := m.View(); !strings.Contains(v, "added by the channel's creator") {
+		t.Fatalf("the order form says what was checked:\n%s", v)
+	}
+	m, _ = press(m, kEsc)
 	m, _ = press(m, kDown, kEnter) // my channel, the campaign
 	if m.mkt.state != mkForm || m.mkt.form != formMakeOffer || !m.mkt.fields[0].locked || m.mkt.fields[0].in.Value() != "@vipermessenger" {
 		t.Fatalf("offer form: %+v", m.mkt.fields)
