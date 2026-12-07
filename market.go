@@ -27,6 +27,7 @@ const (
 	opCreateDeal    = 0x56d4e001
 	opPostCampaign  = 0x56d4e009
 	opCloseCampaign = 0x56d4e00a
+	opMakeOffer     = 0x56d4e00b
 	opFundDeal    = 0x56d4e01a
 	opConfirmDeal = 0x56d4e013
 	opClaimDeal   = 0x56d4e014
@@ -186,6 +187,12 @@ func campaignBody(about string) *cell.Cell {
 
 func closeCampaignBody(id uint32) *cell.Cell {
 	return cell.BeginCell().MustStoreUInt(opCloseCampaign, 32).MustStoreUInt(0, 64).MustStoreUInt(uint64(id), 32).EndCell()
+}
+
+// makeOfferBody: my channel's offer to a campaign: rate per hour for hours (MakeOffer).
+func makeOfferBody(campaignID uint32, channelID int64, rate *big.Int, hours int) *cell.Cell {
+	return cell.BeginCell().MustStoreUInt(opMakeOffer, 32).MustStoreUInt(0, 64).MustStoreUInt(uint64(campaignID), 32).
+		MustStoreInt(channelID, 64).MustStoreBigCoins(rate).MustStoreUInt(uint64(hours), 16).EndCell()
 }
 
 func dealOpBody(op uint64) *cell.Cell {

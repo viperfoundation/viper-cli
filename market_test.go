@@ -27,6 +27,7 @@ func TestMarketBodiesMatchTheContractWrappers(t *testing.T) {
 		"539134feec6541bea0b77101c4eaafccf1e5d2087ee6f6da25f48e65fdb82978": termsCell(mkTerms{ChannelID: -1003315249355, PostAt: 1799992800, Text: strings.Repeat("x", 300)}),
 		"f59d307e061ee5744ad54cb0c4c665be990bec41c5885933b173da617520609b": dealOpBody(opFundDeal),
 		"db6d6acf3e7286717a614a6b75f882bc5c4216126f41b21035d57f0e478cbd26": dealOpBody(opCancelDeal),
+		"b88faafa6fdb082c5b48090c45526170492fea1b175175d280c84e2918e1a2ec": makeOfferBody(1, -1003315249355, big.NewInt(10000000), 1),
 	} {
 		if got := hex.EncodeToString(c.Hash()); got != name {
 			t.Fatalf("hash %s, want %s", got, name)
@@ -91,6 +92,11 @@ func (f *fakeMarket) SendBody(_ context.Context, to *address.Address, amt tlb.Co
 		b, _ := s.MustLoadRef().LoadBinarySnake()
 		f.campaigns = append(f.campaigns, mkCampaign{ID: uint32(len(f.campaigns) + len(f.offers) + 1), Advertiser: f.me, About: string(b)})
 		f.sent = append(f.sent, "campaign "+amt.String())
+	case to.Equals(f.market) && op == opMakeOffer:
+		cid, chID := uint32(s.MustLoadUInt(32)), s.MustLoadInt(64)
+		rate, hours := s.MustLoadBigCoins(), int(s.MustLoadUInt(16))
+		f.offers = append(f.offers, mkOffer{ID: uint32(len(f.campaigns) + len(f.offers) + 1), CampaignID: cid, ChannelID: chID, Price: rate, Hours: hours})
+		f.sent = append(f.sent, "offer "+amt.String())
 	case op == opFundDeal:
 		for _, d := range f.deals {
 			if d.Addr.Equals(to) && amt.Nano().Cmp(d.Price) >= 0 {

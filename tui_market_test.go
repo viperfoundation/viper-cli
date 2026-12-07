@@ -198,3 +198,41 @@ func TestTUIMarketChannelWithdraws(t *testing.T) {
 		t.Fatalf("withdraw prompt: %q", m.mkt.prompt)
 	}
 }
+
+// Enter on someone's campaign: my listed channel offers a rate for some hours; without a channel of mine, a hint.
+func TestTUIMarketMyChannelOffersToACampaign(t *testing.T) {
+	m, _, _, _, _ := walletTUI(t)
+	me, _ := m.wallet.myAddress()
+	f := &fakeMarket{market: address.MustParseAddr(defaultMarket), me: me}
+	m.wallet.mconnect = func(context.Context) (marketChain, error) { return f, nil }
+	poll := marketPoll
+	marketPoll = 0
+	t.Cleanup(func() { marketPoll = poll })
+	f.campaigns = []mkCampaign{{ID: 1, Advertiser: f.market, About: "@voxelchemybot"}}
+	m.focusTo(focusList)
+	m, cmd := press(m, runeKey('7'))
+	m = drain(m, cmd)
+	m, _ = press(m, kEnter)
+	if m.mkt.state != mkList || !strings.Contains(m.mkt.msg, "list your channel first") {
+		t.Fatalf("no channel of mine: %q", m.mkt.msg)
+	}
+	f.listings = []mkListing{{ChannelID: -7, Wallet: me, Price: big.NewInt(50000000), Fixed: true, Verified: true, Username: "vipermessenger"}}
+	m, cmd = press(m, runeKey('r'))
+	m = drain(m, cmd)
+	m, _ = press(m, kDown, kEnter) // my channel, the campaign
+	if m.mkt.state != mkForm || m.mkt.form != formMakeOffer || !m.mkt.fields[0].locked || m.mkt.fields[0].in.Value() != "@vipermessenger" {
+		t.Fatalf("offer form: %+v", m.mkt.fields)
+	}
+	m.mkt.fields[1].in.SetValue("1")
+	m.mkt.fields[2].in.SetValue("0.01")
+	m, _ = press(m, kEnter, kEnter)
+	if m.mkt.state != mkConfirm || !strings.Contains(m.mkt.prompt, "0.01 TON/h for 1 h = 0.01 TON") {
+		t.Fatalf("prompt: %q", m.mkt.prompt)
+	}
+	m, cmd = press(m, kY)
+	m = drain(m, cmd)
+	if strings.Join(f.sent, ",") != "offer 0.03" || len(f.offers) != 1 || f.offers[0] != (mkOffer{ID: 2, CampaignID: 1, ChannelID: -7, Price: f.offers[0].Price, Hours: 1}) ||
+		f.offers[0].Price.Int64() != 10000000 || m.mkt.msgErr {
+		t.Fatalf("sent %v offers %+v msg %q", f.sent, f.offers, m.mkt.msg)
+	}
+}
