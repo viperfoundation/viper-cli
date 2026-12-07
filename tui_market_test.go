@@ -2,6 +2,7 @@ package main
 
 import (
 	"math/big"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -19,7 +20,7 @@ func TestTUIMarketOrdersAPostAfterY(t *testing.T) {
 	f := &fakeMarket{market: address.MustParseAddr(defaultMarket), me: me}
 	m.wallet.mconnect = func(context.Context) (marketChain, error) { return f, nil }
 	f.listings = []mkListing{
-		{ChannelID: -1003315249355, Wallet: address.MustParseAddr(testOwnerWallet), Price: big.NewInt(100000000), Verified: true, Username: "vipermessenger"},
+		{ChannelID: -1003315249355, Wallet: address.MustParseAddr(testOwnerWallet), Price: big.NewInt(100000000), Fixed: true, Verified: true, Username: "vipermessenger"},
 		{ChannelID: -7, Wallet: me, Price: big.NewInt(1), Username: "notverified"},
 	}
 	poll := marketPoll
@@ -36,8 +37,8 @@ func TestTUIMarketOrdersAPostAfterY(t *testing.T) {
 		t.Fatalf("catalogue not shown:\n%s", v)
 	}
 	m, _ = press(m, kEnter)
-	if m.mkt.state != mkForm || m.mkt.keep.Value() != "forever" || m.mkt.when.Value() != "now" {
-		t.Fatal("Enter on a channel opens the form: now and permanent by default")
+	if m.mkt.state != mkForm || m.mkt.fields[2].in.Value() != "forever" || m.mkt.fields[1].in.Value() != "now" || !m.mkt.fields[3].locked {
+		t.Fatal("Enter on a channel opens the form: now and permanent by default, a fixed price locked")
 	}
 	m = typeText(m, "Try @voxelchemybot")
 	m, _ = press(m, kEnter, kEnter, kEnter)
@@ -51,6 +52,72 @@ func TestTUIMarketOrdersAPostAfterY(t *testing.T) {
 	}
 	if v := m.View(); !strings.Contains(v, "#0") || !strings.Contains(v, "funded") || !strings.Contains(v, "@vipermessenger") || !strings.Contains(v, "you: advertiser") {
 		t.Fatalf("my deal not listed:\n%s", v)
+	}
+}
+
+// Campaigns: I post one with a draft kept on disk, a channel offers, I take the offer with the text rewritten;
+// and an open-price channel takes my own price.
+func TestTUIMarketCampaignOfferAndOwnPrice(t *testing.T) {
+	m, _, _, _, _ := walletTUI(t)
+	m.wallet.cfgPath = filepath.Join(t.TempDir(), "wallet.json")
+	me, _ := m.wallet.myAddress()
+	f := &fakeMarket{market: address.MustParseAddr(defaultMarket), me: me}
+	m.wallet.mconnect = func(context.Context) (marketChain, error) { return f, nil }
+	pub := address.MustParseAddr(testOwnerWallet)
+	f.listings = []mkListing{{ChannelID: -5, Wallet: pub, Price: big.NewInt(1000000000), Verified: true, Username: "openchan"}}
+	poll := marketPoll
+	marketPoll = 0
+	t.Cleanup(func() { marketPoll = poll })
+	m.focusTo(focusList)
+	m, cmd := press(m, runeKey('7'))
+	m = drain(m, cmd)
+
+	// a new campaign
+	m, _ = press(m, runeKey('n'))
+	m = typeText(m, "@voxelchemybot - alchemy bot")
+	m, _ = press(m, kEnter)
+	m = typeText(m, "Try @voxelchemybot")
+	m, _ = press(m, kEnter)
+	if m.mkt.state != mkConfirm || len(f.sent) != 0 {
+		t.Fatalf("review first: %q", m.mkt.prompt)
+	}
+	m, cmd = press(m, kY)
+	m = drain(m, cmd)
+	if strings.Join(f.sent, ",") != "campaign 0.03" || len(f.campaigns) != 1 || loadDrafts(m.draftsPath())["@voxelchemybot - alchemy bot"] != "Try @voxelchemybot" {
+		t.Fatalf("sent %v campaigns %v msg %q", f.sent, f.campaigns, m.mkt.msg)
+	}
+	// a channel offers 0.5 TON for 24 h; Enter on the offer: the draft is filled in, price and hours locked
+	f.offers = []mkOffer{{ID: 2, CampaignID: f.campaigns[0].ID, ChannelID: -5, Price: big.NewInt(500000000), KeepHours: 24}}
+	m, cmd = press(m, runeKey('r'))
+	m = drain(m, cmd)
+	if v := m.View(); !strings.Contains(v, "@voxelchemybot - alchemy bot") || !strings.Contains(v, "offer #2") || !strings.Contains(v, "@openchan") {
+		t.Fatalf("campaign and offer not shown:\n%s", v)
+	}
+	m, _ = press(m, kDown, kDown, kEnter) // channel, campaign, offer
+	if m.mkt.state != mkForm || m.mkt.form != formOffer || m.mkt.fields[0].in.Value() != "Try @voxelchemybot" || !m.mkt.fields[2].locked || !m.mkt.fields[3].locked {
+		t.Fatalf("offer form: %+v", m.mkt.state)
+	}
+	m = typeText(m, " today")
+	m, _ = press(m, kEnter, kEnter)
+	m, cmd = press(m, kY)
+	m = drain(m, cmd)
+	if len(f.deals) != 1 || f.deals[0].Terms.Text != "Try @voxelchemybot today" || f.deals[0].Price.Int64() != 500000000 || f.deals[0].Terms.KeepHours != 24 || len(f.offers) != 0 || m.mkt.msgErr {
+		t.Fatalf("deal %+v offers %v msg %q", f.deals, f.offers, m.mkt.msg)
+	}
+	// the open channel at my own price
+	m.mkt.sel = 0
+	m, _ = press(m, kEnter)
+	if m.mkt.fields[3].locked || m.mkt.fields[3].in.Value() != "1" {
+		t.Fatal("an open channel's price is editable, prefilled with its asking price")
+	}
+	m = typeText(m, "Cheap ad")
+	m, _ = press(m, kEnter, kEnter, kEnter)
+	m.mkt.fields[3].in.SetValue("0.3")
+	m, _ = press(m, kEnter)
+	m, cmd = press(m, kY)
+	m = drain(m, cmd)
+	if len(f.deals) != 2 || f.deals[1].Price.Int64() != 300000000 || m.mkt.msgErr {
+		t.Fatalf("own price: %+v %q", f.deals, m.mkt.msg)
 	}
 }
 

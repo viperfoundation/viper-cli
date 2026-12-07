@@ -22,9 +22,11 @@ import (
 )
 
 const (
-	defaultMarket    = "EQA-dPTFjMYtXdRrFLPu5__nIwmek0SlkSUS0e2sTYBzPWix" // mainnet market (listings on-chain), owner packetloss.ton
+	defaultMarket    = "EQAhuKUMG-OOYhze0iT1cjVN9mjCgb-Xc2X6Wa2HzVbb6b9f" // mainnet market (listings on-chain), owner packetloss.ton
 
-	opCreateDeal  = 0x56d4e001
+	opCreateDeal    = 0x56d4e001
+	opPostCampaign  = 0x56d4e009
+	opCloseCampaign = 0x56d4e00a
 	opFundDeal    = 0x56d4e01a
 	opConfirmDeal = 0x56d4e013
 	opDisputeDeal = 0x56d4e015
@@ -42,8 +44,24 @@ type mkListing struct {
 	ChannelID int64
 	Wallet    *address.Address
 	Price     *big.Int
+	Fixed     bool // false: Price is the asking price, I may offer my own (the channel accepts the deal or not)
 	Verified  bool
 	Username  string
+}
+
+// mkCampaign: an advertiser looking for channels; channels answer with offers (Telegram bot: /offer).
+type mkCampaign struct {
+	ID         uint32
+	Advertiser *address.Address
+	About      string
+}
+
+// mkOffer: a channel's offer to a campaign: a post for Price, staying KeepHours (0 = permanent).
+type mkOffer struct {
+	ID, CampaignID uint32
+	ChannelID      int64
+	Price          *big.Int
+	KeepHours      int
 }
 
 // mkTerms is what the deal is for (struct Terms): the bot posts exactly this. PostAt 0 = as soon as accepted;
@@ -152,10 +170,19 @@ func readTerms(c *cell.Cell) (mkTerms, error) {
 	return t, err
 }
 
-func createDealBody(price *big.Int, t mkTerms) *cell.Cell {
+// offerID 0: an order at the channel's price (or my price, if the channel is open to offers).
+func createDealBody(price *big.Int, t mkTerms, offerID uint32) *cell.Cell {
 	return cell.BeginCell().MustStoreUInt(opCreateDeal, 32).MustStoreUInt(0, 64).
 		MustStoreAddr(nil). // jetton minter: none = a TON deal
-		MustStoreBigCoins(price).MustStoreRef(termsCell(t)).EndCell()
+		MustStoreBigCoins(price).MustStoreRef(termsCell(t)).MustStoreUInt(uint64(offerID), 32).EndCell()
+}
+
+func campaignBody(about string) *cell.Cell {
+	return cell.BeginCell().MustStoreUInt(opPostCampaign, 32).MustStoreUInt(0, 64).MustStoreRef(snake([]byte(about))).EndCell()
+}
+
+func closeCampaignBody(id uint32) *cell.Cell {
+	return cell.BeginCell().MustStoreUInt(opCloseCampaign, 32).MustStoreUInt(0, 64).MustStoreUInt(uint64(id), 32).EndCell()
 }
 
 func dealOpBody(op uint64) *cell.Cell {
@@ -293,6 +320,9 @@ func fetchListings(ctx context.Context, mc marketChain, market *address.Address)
 		if l.Price, err = ref.LoadBigCoins(); err != nil {
 			return nil, err
 		}
+		if l.Fixed, err = ref.LoadBoolBit(); err != nil {
+			return nil, err
+		}
 		if l.Verified, err = ref.LoadBoolBit(); err != nil {
 			return nil, err
 		}
@@ -308,6 +338,88 @@ func fetchListings(ctx context.Context, mc marketChain, market *address.Address)
 		out = append(out, l)
 	}
 	return out, nil
+}
+
+// fetchBoard: open campaigns and the offers to them (get_board: nextId, campaigns, offers).
+func fetchBoard(ctx context.Context, mc marketChain, market *address.Address) ([]mkCampaign, []mkOffer, error) {
+	t, err := mc.Get(ctx, market, "get_board")
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(t) < 3 {
+		return nil, nil, errors.New("get_board: short result")
+	}
+	entries := func(v any) ([]cell.DictKV, error) {
+		c, ok := v.(*cell.Cell)
+		if !ok {
+			return nil, nil // an empty map is a null
+		}
+		s, err := c.BeginParse()
+		if err != nil {
+			return nil, err
+		}
+		d, err := s.ToDict(32)
+		if err != nil {
+			return nil, err
+		}
+		return d.LoadAll()
+	}
+	var cs []mkCampaign
+	var os []mkOffer
+	kvs, err := entries(t[1])
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, kv := range kvs {
+		id, _ := kv.Key.LoadUInt(32)
+		r, err := kv.Value.LoadRef()
+		if err != nil {
+			return nil, nil, err
+		}
+		c := mkCampaign{ID: uint32(id)}
+		if c.Advertiser, err = r.LoadAddr(); err != nil {
+			return nil, nil, err
+		}
+		a, err := r.LoadRef()
+		if err != nil {
+			return nil, nil, err
+		}
+		b, err := a.LoadBinarySnake()
+		if err != nil {
+			return nil, nil, err
+		}
+		c.About = string(b)
+		cs = append(cs, c)
+	}
+	if kvs, err = entries(t[2]); err != nil {
+		return nil, nil, err
+	}
+	for _, kv := range kvs {
+		id, _ := kv.Key.LoadUInt(32)
+		r, err := kv.Value.LoadRef()
+		if err != nil {
+			return nil, nil, err
+		}
+		o := mkOffer{ID: uint32(id)}
+		cid, err := r.LoadUInt(32)
+		if err != nil {
+			return nil, nil, err
+		}
+		o.CampaignID = uint32(cid)
+		if o.ChannelID, err = r.LoadInt(64); err != nil {
+			return nil, nil, err
+		}
+		if o.Price, err = r.LoadBigCoins(); err != nil {
+			return nil, nil, err
+		}
+		k, err := r.LoadUInt(16)
+		if err != nil {
+			return nil, nil, err
+		}
+		o.KeepHours = int(k)
+		os = append(os, o)
+	}
+	return cs, os, nil
 }
 
 // tonFeeBps: the market's current fee for new TON deals, in basis points (500 = 5%); -1 = TON not accepted.
@@ -354,13 +466,13 @@ func recentDeals(ctx context.Context, mc marketChain, market *address.Address, l
 // placeOrder creates the deal and pays it: two transactions from this wallet. The new deal is found by its
 // terms and advertiser, so a deal someone else created at the same moment is never paid. The market itself
 // refuses a channel without a verified listing or a price other than the listed one.
-func placeOrder(ctx context.Context, mc marketChain, market, me *address.Address, price *big.Int, terms mkTerms, step func(string)) (dealInfo, error) {
+func placeOrder(ctx context.Context, mc marketChain, market, me *address.Address, price *big.Int, terms mkTerms, offerID uint32, step func(string)) (dealInfo, error) {
 	n0, err := nextDealID(ctx, mc, market)
 	if err != nil {
 		return dealInfo{}, err
 	}
 	step("creating the deal (0.1 TON gas)…")
-	if _, err := mc.SendBody(ctx, market, createDealGas, createDealBody(price, terms)); err != nil {
+	if _, err := mc.SendBody(ctx, market, createDealGas, createDealBody(price, terms, offerID)); err != nil {
 		return dealInfo{}, fmt.Errorf("create: %w", err)
 	}
 	want := new(big.Int).SetBytes(termsCell(terms).Hash())

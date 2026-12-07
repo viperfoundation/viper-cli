@@ -20,7 +20,10 @@ func TestMarketBodiesMatchTheContractWrappers(t *testing.T) {
 	terms := mkTerms{ChannelID: -1003315249355, PostAt: 1799992800, KeepHours: 0, Text: "Try @voxelchemybot"}
 	for name, c := range map[string]*cell.Cell{
 		"89a931a682770594255262cdbec91ffe843a69b65520a596c2f0dfcaf84a1da2": termsCell(terms),
-		"748905575db99ac0d5aed5f43980aece6a61e3548113c0e72be31f2a0743e358": createDealBody(big.NewInt(100000000), terms),
+		"d186928b6bd4d2ee27bd3c7f256ab8a0cb094a4f2fc63f5596a03307ecafaf51": createDealBody(big.NewInt(100000000), terms, 0),
+		"b5a4d2055764b7f29c123ff948d0dce511a290504899ea39f701ecd72485ef60": createDealBody(big.NewInt(500000000), terms, 2),
+		"1c6c4ba5caa4b99a3cdee8ee86c1c40d0ac7bf7a7345457675c0f8867011f6ea": campaignBody("@voxelchemybot - alchemy game bot"),
+		"a691b9ad22faa67685f81de62d8ec7ea48dd7ee25fbde27fd433b7b467ee0fe5": closeCampaignBody(1),
 		"539134feec6541bea0b77101c4eaafccf1e5d2087ee6f6da25f48e65fdb82978": termsCell(mkTerms{ChannelID: -1003315249355, PostAt: 1799992800, Text: strings.Repeat("x", 300)}),
 		"f59d307e061ee5744ad54cb0c4c665be990bec41c5885933b173da617520609b": dealOpBody(opFundDeal),
 		"db6d6acf3e7286717a614a6b75f882bc5c4216126f41b21035d57f0e478cbd26": dealOpBody(opCancelDeal),
@@ -39,6 +42,8 @@ func TestMarketBodiesMatchTheContractWrappers(t *testing.T) {
 type fakeMarket struct {
 	market, me *address.Address
 	listings   []mkListing
+	campaigns  []mkCampaign
+	offers     []mkOffer
 	deals      []*dealInfo
 	sent       []string
 }
@@ -57,9 +62,20 @@ func (f *fakeMarket) SendBody(_ context.Context, to *address.Address, amt tlb.Co
 		s.MustLoadAddr()
 		price := s.MustLoadBigCoins()
 		terms, _ := readTerms(s.MustLoadRef().MustToCell())
+		offerID := uint32(s.MustLoadUInt(32))
 		var pub *address.Address
-		for _, l := range f.listings { // as the market: a verified listing at its price, else the message bounces
-			if l.ChannelID == terms.ChannelID && l.Verified && l.Price.Cmp(price) == 0 {
+		for _, l := range f.listings { // as the market: a verified listing; its price if fixed, or an offer's
+			if l.ChannelID != terms.ChannelID || !l.Verified {
+				continue
+			}
+			if offerID != 0 {
+				for k, o := range f.offers {
+					if o.ID == offerID && o.ChannelID == terms.ChannelID && o.Price.Cmp(price) == 0 && o.KeepHours == terms.KeepHours {
+						pub, f.offers = l.Wallet, append(f.offers[:k:k], f.offers[k+1:]...)
+						break
+					}
+				}
+			} else if !l.Fixed || l.Price.Cmp(price) == 0 {
 				pub = l.Wallet
 			}
 		}
@@ -71,6 +87,10 @@ func (f *fakeMarket) SendBody(_ context.Context, to *address.Address, amt tlb.Co
 		addr := address.NewAddress(0, 0, append(make([]byte, 31), byte(id+1)))
 		f.deals = append(f.deals, &dealInfo{ID: id, Addr: addr, Price: price, Terms: terms, TermsHash: new(big.Int).SetBytes(termsCell(terms).Hash()), Advertiser: f.me, Publisher: pub})
 		f.sent = append(f.sent, "create "+amt.String())
+	case to.Equals(f.market) && op == opPostCampaign:
+		b, _ := s.MustLoadRef().LoadBinarySnake()
+		f.campaigns = append(f.campaigns, mkCampaign{ID: uint32(len(f.campaigns) + len(f.offers) + 1), Advertiser: f.me, About: string(b)})
+		f.sent = append(f.sent, "campaign "+amt.String())
 	case op == opFundDeal:
 		for _, d := range f.deals {
 			if d.Addr.Equals(to) && amt.Nano().Cmp(d.Price) >= 0 {
@@ -94,11 +114,30 @@ func (f *fakeMarket) Get(_ context.Context, addr *address.Address, method string
 		}
 		d := cell.NewDict(64)
 		for _, l := range f.listings {
-			v := cell.BeginCell().MustStoreAddr(l.Wallet).MustStoreBigCoins(l.Price).MustStoreBoolBit(l.Verified).
+			v := cell.BeginCell().MustStoreAddr(l.Wallet).MustStoreBigCoins(l.Price).MustStoreBoolBit(l.Fixed).MustStoreBoolBit(l.Verified).
 				MustStoreRef(cell.BeginCell().MustStoreBinarySnake([]byte(l.Username)).EndCell()).EndCell()
 			d.SetIntKey(big.NewInt(l.ChannelID), cell.BeginCell().MustStoreRef(v).EndCell())
 		}
 		return []any{d.AsCell()}, nil
+	case "get_board":
+		dict := func(n int, v func(i int) (uint32, *cell.Cell)) any {
+			if n == 0 {
+				return nil
+			}
+			d := cell.NewDict(32)
+			for i := 0; i < n; i++ {
+				id, c := v(i)
+				d.SetIntKey(big.NewInt(int64(id)), cell.BeginCell().MustStoreRef(c).EndCell())
+			}
+			return d.AsCell()
+		}
+		return []any{big.NewInt(1), dict(len(f.campaigns), func(i int) (uint32, *cell.Cell) {
+			c := f.campaigns[i]
+			return c.ID, cell.BeginCell().MustStoreAddr(c.Advertiser).MustStoreRef(snake([]byte(c.About))).EndCell()
+		}), dict(len(f.offers), func(i int) (uint32, *cell.Cell) {
+			o := f.offers[i]
+			return o.ID, cell.BeginCell().MustStoreUInt(uint64(o.CampaignID), 32).MustStoreInt(o.ChannelID, 64).MustStoreBigCoins(o.Price).MustStoreUInt(uint64(o.KeepHours), 16).EndCell()
+		})}, nil
 	case "get_deal_address":
 		return []any{addrSlice(f.deals[params[0].(*big.Int).Int64()].Addr)}, nil
 	case "get_deal":
@@ -117,7 +156,7 @@ func TestPlaceOrderCreatesThenPaysOnlyItsOwnDeal(t *testing.T) {
 	me := address.MustParseAddr(testOwnerWallet)
 	f := &fakeMarket{market: address.MustParseAddr(defaultMarket), me: me}
 	f.listings = []mkListing{
-		{ChannelID: -1, Wallet: me, Price: big.NewInt(100000000), Verified: true, Username: "vipermessenger"},
+		{ChannelID: -1, Wallet: me, Price: big.NewInt(100000000), Fixed: true, Verified: true, Username: "vipermessenger"},
 		{ChannelID: -2, Wallet: me, Price: big.NewInt(1), Username: "unchecked"},
 	}
 	// someone else's deal with other terms already sits at id 0
@@ -130,7 +169,7 @@ func TestPlaceOrderCreatesThenPaysOnlyItsOwnDeal(t *testing.T) {
 	}
 	terms := mkTerms{ChannelID: -1, PostAt: 0, Text: "Try @voxelchemybot"}
 	var steps []string
-	d, err := placeOrder(ctx, f, f.market, me, big.NewInt(100000000), terms, func(s string) { steps = append(steps, s) })
+	d, err := placeOrder(ctx, f, f.market, me, big.NewInt(100000000), terms, 0, func(s string) { steps = append(steps, s) })
 	if err != nil {
 		t.Fatal(err)
 	}
