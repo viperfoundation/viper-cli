@@ -1,0 +1,406 @@
+package main
+
+// The Market tab: channels of the ad marketplace and my deals, read from the contract. Enter on a channel opens the
+// order form (post text, time in Moscow time, how long it stays); `y` then creates and pays the deal from this
+// wallet (market.go). x cancels a deal of mine that can still be cancelled; r refreshes.
+
+import (
+	"context"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/charmbracelet/bubbles/textinput"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/xssnick/tonutils-go/address"
+	"github.com/xssnick/tonutils-go/tlb"
+)
+
+var marketAPI = defaultMarketAPI // -market-api
+
+const msk = 3 * time.Hour
+
+type mktState int
+
+const (
+	mkList mktState = iota
+	mkForm
+	mkConfirm
+)
+
+type marketWin struct {
+	state       mktState
+	chans       []mkChannel
+	deals       []dealInfo
+	sel         int // over chans, then deals
+	text, when  textinput.Model
+	keep        textinput.Model
+	field       int
+	prompt      string
+	do          func() tea.Cmd // runs only after `y`
+	msg         string
+	msgErr      bool
+	loading     bool
+	busy        bool
+	initialised bool
+}
+
+type mktLoadedMsg struct {
+	chans []mkChannel
+	deals []dealInfo
+	err   error
+}
+type mktDoneMsg struct {
+	what string
+	err  error
+}
+type mktStepMsg string
+
+func newMarketWin() marketWin {
+	in := func(ph string, n int) textinput.Model {
+		t := textinput.New()
+		t.Placeholder, t.Prompt, t.CharLimit = ph, "", n
+		return t
+	}
+	return marketWin{text: in(tr("post text, e.g. Try @voxelchemybot"), 4096), when: in("2026-12-07 19:30", 16),
+		keep: in(tr("hours 1-48, or forever"), 8), initialised: true}
+}
+
+func (m *tuiModel) openMarket() tea.Cmd {
+	m.tab, m.ov = tabMarket, ovNone
+	if !m.mkt.initialised {
+		m.mkt = newMarketWin()
+	}
+	m.mkt.state = mkList
+	return m.refreshMarket()
+}
+
+func (m *tuiModel) refreshMarket() tea.Cmd {
+	if m.wallet == nil {
+		return nil
+	}
+	m.mkt.loading = true
+	w := m.wallet
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		defer cancel()
+		chans, err := fetchChannels(ctx, marketAPI)
+		if err != nil {
+			return mktLoadedMsg{err: err}
+		}
+		me, err := w.myAddress()
+		if err != nil {
+			return mktLoadedMsg{chans: chans, err: err}
+		}
+		mc, err := w.marketChain(ctx)
+		if err != nil {
+			return mktLoadedMsg{chans: chans, err: err}
+		}
+		deals, err := myDeals(ctx, mc, address.MustParseAddr(defaultMarket), me, 30)
+		return mktLoadedMsg{chans, deals, err}
+	}
+}
+
+// marketMsg applies a Market message; a finished order or deal step refreshes the list.
+func (m *tuiModel) marketMsg(msg tea.Msg) tea.Cmd {
+	switch msg := msg.(type) {
+	case mktLoadedMsg:
+		m.mkt.loading = false
+		m.mkt.chans, m.mkt.deals = msg.chans, msg.deals
+		if msg.err != nil {
+			m.mkt.msg, m.mkt.msgErr = msg.err.Error(), true
+		}
+		m.mkt.sel = min(m.mkt.sel, max(0, len(m.mkt.chans)+len(m.mkt.deals)-1))
+	case mktStepMsg:
+		m.mkt.msg, m.mkt.msgErr = string(msg), false
+	case mktDoneMsg:
+		m.mkt.busy = false
+		if msg.err != nil {
+			m.mkt.msg, m.mkt.msgErr = msg.err.Error(), true
+		} else {
+			m.mkt.msg, m.mkt.msgErr = msg.what, false
+		}
+		return m.refreshMarket()
+	}
+	return nil
+}
+
+// parseWhen reads "YYYY-MM-DD HH:MM" in Moscow time, as the bot does.
+func parseWhen(s string) (int64, error) {
+	t, err := time.Parse("2006-01-02 15:04", strings.TrimSpace(s))
+	if err != nil {
+		return 0, fmt.Errorf("time: want YYYY-MM-DD HH:MM (Moscow)")
+	}
+	return t.Add(-msk).Unix(), nil
+}
+
+func parseKeep(s string) (int, error) {
+	s = strings.ToLower(strings.TrimSpace(s))
+	if s == "forever" || s == "навсегда" || s == "0" {
+		return 0, nil
+	}
+	h, err := strconv.Atoi(s)
+	if err != nil || h < 1 || h > 48 {
+		return 0, fmt.Errorf("stays up: 1-48 hours, or forever")
+	}
+	return h, nil
+}
+
+func keepText(h int) string {
+	if h == 0 {
+		return tr("forever (watched for the 3-day review)")
+	}
+	return fmt.Sprintf("%d h", h)
+}
+
+func nanoTON(s string) string {
+	c, err := tlb.FromNanoTONStr(s)
+	if err != nil {
+		return s + " nanoTON"
+	}
+	return c.String()
+}
+
+func (m *tuiModel) mkField(f int) {
+	m.mkt.field = f
+	for i, t := range []*textinput.Model{&m.mkt.text, &m.mkt.when, &m.mkt.keep} {
+		if i == f {
+			t.Focus()
+		} else {
+			t.Blur()
+		}
+	}
+}
+
+func (m tuiModel) marketKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+	w := &m.mkt
+	if m.wallet == nil {
+		if k.String() == "esc" || k.String() == "q" {
+			m.tab = tabChats
+		}
+		return m, nil
+	}
+	switch w.state {
+	case mkConfirm:
+		if k.String() == "y" && !w.busy { // only a plain y moves money
+			do := w.do
+			w.state, w.do, w.busy, w.msg, w.msgErr = mkList, nil, true, tr("sending…"), false
+			return m, do()
+		}
+		w.state, w.do, w.msg, w.msgErr = mkList, nil, tr("cancelled, nothing sent"), false
+		return m, nil
+	case mkForm:
+		switch k.String() {
+		case "esc":
+			w.state = mkList
+		case "tab", "down":
+			m.mkField((w.field + 1) % 3)
+		case "shift+tab", "up":
+			m.mkField((w.field + 2) % 3)
+		case "enter":
+			if w.field < 2 {
+				m.mkField(w.field + 1)
+				break
+			}
+			m.askOrder()
+		default:
+			var cmd tea.Cmd
+			t := []*textinput.Model{&w.text, &w.when, &w.keep}[w.field]
+			*t, cmd = t.Update(k)
+			return m, cmd
+		}
+		return m, nil
+	}
+	n := len(w.chans) + len(w.deals)
+	switch k.String() {
+	case "esc", "q":
+		m.tab = tabChats
+	case "up":
+		w.sel = max(0, w.sel-1)
+	case "down":
+		w.sel = min(max(0, n-1), w.sel+1)
+	case "r":
+		return m, m.refreshMarket()
+	case "enter", "o":
+		if w.sel < len(w.chans) && !w.busy {
+			w.state, w.msg, w.msgErr = mkForm, "", false
+			w.when.SetValue(time.Now().UTC().Add(msk + 20*time.Minute).Format("2006-01-02 15:04"))
+			if w.keep.Value() == "" {
+				w.keep.SetValue("forever")
+			}
+			m.mkField(0)
+		}
+	case "x":
+		if i := w.sel - len(w.chans); i >= 0 && i < len(w.deals) && !w.busy {
+			m.askDealOp(w.deals[i], opCancelDeal, tr("Cancel deal #%d and get the TON back"))
+		}
+	}
+	return m, nil
+}
+
+// askOrder checks the form and shows what `y` will send.
+func (m *tuiModel) askOrder() {
+	w := &m.mkt
+	if w.sel >= len(w.chans) {
+		return
+	}
+	ch := w.chans[w.sel]
+	text := strings.TrimSpace(w.text.Value())
+	postAt, err := parseWhen(w.when.Value())
+	if err == nil && text == "" {
+		err = fmt.Errorf("%s", tr("write the post text"))
+	}
+	keep, kerr := parseKeep(w.keep.Value())
+	if err == nil {
+		err = kerr
+	}
+	if err != nil {
+		w.msg, w.msgErr = err.Error(), true
+		return
+	}
+	w.state, w.msg, w.msgErr = mkConfirm, "", false
+	w.prompt = fmt.Sprintf(tr("Order a post in %s (%s): %s TON + 0.1 TON gas (unused gas comes back), at %s Moscow, %s, from %s (%s)?"),
+		ch.Channel, ch.Title, nanoTON(ch.Price), strings.TrimSpace(w.when.Value()), keepText(keep), m.walletAddr(), m.wallet.net)
+	wal := m.wallet
+	w.do = func() tea.Cmd {
+		steps := make(chan string, 4)
+		done := make(chan tea.Msg, 1)
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+			defer cancel()
+			done <- runOrder(ctx, wal, ch, postAt, keep, text, func(s string) { steps <- s })
+		}()
+		var wait func() tea.Msg
+		wait = func() tea.Msg {
+			select {
+			case s := <-steps:
+				return mktStepMsg(s)
+			case r := <-done:
+				return r
+			}
+		}
+		return stepLoop(wait)
+	}
+}
+
+// stepLoop keeps reading progress until the result arrives.
+func stepLoop(wait func() tea.Msg) tea.Cmd {
+	return func() tea.Msg {
+		msg := wait()
+		if s, ok := msg.(mktStepMsg); ok {
+			return tea.BatchMsg{func() tea.Msg { return s }, stepLoop(wait)}
+		}
+		return msg
+	}
+}
+
+func runOrder(ctx context.Context, wal *walletCtl, ch mkChannel, postAt int64, keep int, text string, step func(string)) tea.Msg {
+	o, err := postOrder(ctx, marketAPI, ch.Channel, postAt, keep, text)
+	if err != nil {
+		return mktDoneMsg{err: err}
+	}
+	if err := checkOrder(o, ch, defaultMarket, postAt, keep, text); err != nil {
+		return mktDoneMsg{err: fmt.Errorf("refused, nothing sent: %w", err)}
+	}
+	me, err := wal.myAddress()
+	if err != nil {
+		return mktDoneMsg{err: err}
+	}
+	mc, err := wal.marketChain(ctx)
+	if err != nil {
+		return mktDoneMsg{err: err}
+	}
+	d, err := placeOrder(ctx, mc, address.MustParseAddr(defaultMarket), me, o, step)
+	if err != nil {
+		return mktDoneMsg{err: err}
+	}
+	return mktDoneMsg{what: fmt.Sprintf(tr("Deal #%d paid. The channel approves it, then the bot posts at the time."), d.ID)}
+}
+
+func (m *tuiModel) askDealOp(d dealInfo, op uint64, what string) {
+	w := &m.mkt
+	w.state, w.msg, w.msgErr = mkConfirm, "", false
+	w.prompt = fmt.Sprintf(what, d.ID) + fmt.Sprintf(" (0.02 TON gas; the contract refuses it if this step is not allowed now)?")
+	wal, addr := m.wallet, d.Addr
+	w.do = func() tea.Cmd {
+		return func() tea.Msg {
+			ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+			defer cancel()
+			mc, err := wal.marketChain(ctx)
+			if err == nil {
+				_, err = mc.SendBody(ctx, addr, dealCallValue, dealOpBody(op))
+			}
+			return mktDoneMsg{what: fmt.Sprintf(tr("Sent to deal #%d. Press r in a few seconds."), d.ID), err: err}
+		}
+	}
+}
+
+func (m tuiModel) marketView(w, h int) string {
+	mk := m.mkt
+	if m.wallet == nil {
+		return fullTab(w, h, tr("Market"), dim.Render(tr("No wallet in this session.")))
+	}
+	var lines []string
+	switch mk.state {
+	case mkForm:
+		ch := mk.chans[mk.sel]
+		lines = append(lines, fmt.Sprintf("%s  %s  %s TON", ch.Channel, ch.Title, nanoTON(ch.Price)), "")
+		for i, f := range []struct {
+			label string
+			in    textinput.Model
+		}{{tr("Post"), mk.text}, {tr("When (Moscow)"), mk.when}, {tr("Stays up"), mk.keep}} {
+			mark := "  "
+			if i == mk.field {
+				mark = "▸ "
+			}
+			lines = append(lines, mark+f.label+": "+f.in.View())
+		}
+		lines = append(lines, "", dim.Render(tr("Tab: next field · Enter on the last field: review · Esc: back")))
+	case mkConfirm:
+		lines = append(lines, mk.prompt, "", dim.Render(tr("y: send · any other key: cancel")))
+	default:
+		lines = append(lines, tr("Channels"))
+		if len(mk.chans) == 0 {
+			lines = append(lines, dim.Render("  "+tr("none yet")))
+		}
+		for i, c := range mk.chans {
+			l := fmt.Sprintf("  %-22s %-24s %s TON", c.Channel, c.Title, nanoTON(c.Price))
+			if i == mk.sel {
+				l = selStyle.Render(l)
+			}
+			lines = append(lines, l)
+		}
+		lines = append(lines, "", tr("My deals"))
+		if len(mk.deals) == 0 {
+			lines = append(lines, dim.Render("  "+tr("none")))
+		}
+		me, _ := m.wallet.myAddress()
+		for i, d := range mk.deals {
+			role := tr("advertiser")
+			if me != nil && d.Publisher.Equals(me) {
+				role = tr("channel")
+			}
+			l := fmt.Sprintf("  #%-4d %-9s %s TON  %s", d.ID, d.stateName(), tlb.FromNanoTON(d.Price).String(), role)
+			if d.Proof != "" {
+				l += "  " + d.Proof
+			}
+			if len(mk.chans)+i == mk.sel {
+				l = selStyle.Render(l)
+			}
+			lines = append(lines, l)
+		}
+		lines = append(lines, "", dim.Render(tr("↑↓ select · Enter: order a post in the channel · x: cancel my deal · r: refresh · Esc back")))
+	}
+	if mk.loading {
+		lines = append(lines, "", dim.Render(tr("loading…")))
+	}
+	if mk.msg != "" {
+		st := green
+		if mk.msgErr {
+			st = red
+		}
+		lines = append(lines, "", st.Render(mk.msg))
+	}
+	return fullTab(w, h, tr("Market")+" · "+m.walletAddr(), lines...)
+}

@@ -127,6 +127,8 @@ type walletCtl struct {
 	ver     string // v3r2 | v4r2 | v5r1: every address, send and activate uses it
 	cfgPath string // where a version switch is saved
 	connect func(ctx context.Context) (walletChain, error)
+	// mconnect: the Market tab's chain (getters, transfers with a body); nil = the same liteserver connection.
+	mconnect func(ctx context.Context) (marketChain, error)
 }
 
 func newWalletCtl(key ed25519.PrivateKey, net string, cfg walletConfig) *walletCtl {

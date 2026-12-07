@@ -140,6 +140,7 @@ type tuiModel struct {
 	wallet          *walletCtl               // nil = no wallet window
 	run             func(line string) string // runs a registry command, returns its output (blocks: call in a Cmd)
 	wal             walletWin
+	mkt             marketWin // the Market tab (tui_market.go)
 	palSel          int
 	p2p             *p2pState                                    // nil = no client
 	p2pConnect      func(peer string) (*P2PConnectAnswer, error) // blocks: call in a Cmd
@@ -435,6 +436,8 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, pollAfter(msg.id, deliveryFirst)
 		}
 		return m, nil
+	case mktLoadedMsg, mktStepMsg, mktDoneMsg:
+		return m, m.marketMsg(msg)
 	case walletInfoMsg:
 		m.wal.loading = false
 		if msg.err != nil {
@@ -753,6 +756,8 @@ func (m tuiModel) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.profileKey(k)
 	case tabSettings:
 		return m.settingsKey(k)
+	case tabMarket:
+		return m.marketKey(k)
 	}
 	if nm, cmd, ok := m.selKey(k); ok { // message selection (tui_select.go)
 		return nm, cmd
@@ -1038,6 +1043,8 @@ func (m tuiModel) View() string {
 		body = m.profileView(w, bodyH)
 	case tabSettings:
 		body = m.settingsView(w, bodyH)
+	case tabMarket:
+		body = m.marketView(w, bodyH)
 	default:
 		body = lipgloss.JoinHorizontal(lipgloss.Top, m.listView(lw, bodyH), m.chatView(rw, bodyH))
 	}
