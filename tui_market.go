@@ -95,6 +95,9 @@ func (m *tuiModel) refreshMarket() tea.Cmd {
 		}
 		market := address.MustParseAddr(defaultMarket)
 		all, cerr := fetchListings(ctx, mc, market)
+		if cerr != nil && strings.Contains(cerr.Error(), "not initialized") { // one clear line instead of every getter failing
+			return mktLoadedMsg{err: fmt.Errorf(tr("the market contract %s is not deployed yet"), middle(defaultMarket, 6, 4))}
+		}
 		var chans []mkListing
 		for _, l := range all {
 			if l.Verified { // the bot checked in Telegram that the wallet's owner runs the channel
