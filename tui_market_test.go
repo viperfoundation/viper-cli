@@ -1,9 +1,7 @@
 package main
 
 import (
-	"encoding/json"
-	"net/http"
-	"net/http/httptest"
+	"math/big"
 	"strings"
 	"testing"
 	"time"
@@ -13,35 +11,20 @@ import (
 	"github.com/xssnick/tonutils-go/address"
 )
 
-// The Market tab end to end: the catalogue from a fake bot, the order form, nothing sent before y, then the deal
+// The Market tab end to end: the verified listings from the contract, the order form, nothing sent before y, then the deal
 // is created and paid from this wallet on a fake chain.
 func TestTUIMarketOrdersAPostAfterY(t *testing.T) {
 	m, _, _, _, _ := walletTUI(t)
 	me, _ := m.wallet.myAddress()
 	f := &fakeMarket{market: address.MustParseAddr(defaultMarket), me: me}
 	m.wallet.mconnect = func(context.Context) (marketChain, error) { return f, nil }
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/channels" {
-			json.NewEncoder(w).Encode([]mkChannel{{Channel: "@vipermessenger", Title: "viper messenger", Price: "100000000", Wallet: testOwnerWallet}})
-			return
-		}
-		var in struct {
-			Channel   string `json:"channel"`
-			PostAt    int64  `json:"post_at"`
-			KeepHours int    `json:"keep_hours"`
-			Text      string `json:"text"`
-		}
-		json.NewDecoder(r.Body).Decode(&in)
-		if in.PostAt == 0 { // post now: the bot records the moment
-			in.PostAt = time.Now().Unix()
-		}
-		terms, _ := json.Marshal(map[string]any{"channel": -1003315249355, "text": in.Text, "post_at": in.PostAt, "keep_hours": in.KeepHours})
-		json.NewEncoder(w).Encode(mkOrder{ID: 1, Market: defaultMarket, Publisher: testOwnerWallet, Price: "100000000", Deadline: in.PostAt + 7200, Terms: string(terms)})
-	}))
-	defer srv.Close()
-	was, poll := marketAPI, marketPoll
-	marketAPI, marketPoll = srv.URL, 0
-	t.Cleanup(func() { marketAPI, marketPoll = was, poll })
+	f.listings = []mkListing{
+		{ChannelID: -1003315249355, Wallet: address.MustParseAddr(testOwnerWallet), Price: big.NewInt(100000000), Verified: true, Username: "vipermessenger"},
+		{ChannelID: -7, Wallet: me, Price: big.NewInt(1), Username: "notverified"},
+	}
+	poll := marketPoll
+	marketPoll = 0
+	t.Cleanup(func() { marketPoll = poll })
 
 	m.focusTo(focusList)
 	m, cmd := press(m, runeKey('7'))
@@ -49,7 +32,7 @@ func TestTUIMarketOrdersAPostAfterY(t *testing.T) {
 		t.Fatal("7 opens the Market tab")
 	}
 	m = drain(m, cmd)
-	if v := m.View(); !strings.Contains(v, "@vipermessenger") || !strings.Contains(v, "0.1 TON") {
+	if v := m.View(); !strings.Contains(v, "@vipermessenger") || !strings.Contains(v, "0.1 TON") || strings.Contains(v, "notverified") {
 		t.Fatalf("catalogue not shown:\n%s", v)
 	}
 	m, _ = press(m, kEnter)

@@ -1,22 +1,17 @@
 package main
 
 // Marketplace: buy a post in a Telegram channel through the ad escrow on TON (contracts in the viper-coin repo).
-// The catalogue and the order terms come from the marketplace bot's API (@vipermarketplacebot); the deal itself is
-// created and paid from this wallet: CreateDeal to the market (0.1 TON, the deal's gas for every step; what is
-// not used comes back when it closes), then FundDeal to the new deal (the price). The bot posts at the time,
-// proves it on-chain and the channel is paid after the 3-day review window.
+// Everything is read from the contracts, there is no server: the channels are the market's verified listings
+// (get_listings), and the order's terms (channel, time, hours, text) go into the deal itself. The deal is created
+// and paid from this wallet: CreateDeal to the market (0.1 TON, the deal's gas for every step; what is not used
+// comes back when it closes), then FundDeal to the new deal (the price). The bot (@vipermarketplacebot) posts the
+// deal's text at its time, proves it on-chain and the channel is paid after the 3-day review window.
 
 import (
-	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"math/big"
-	"net/http"
-	"strings"
 	"time"
 
 	"github.com/xssnick/tonutils-go/address"
@@ -26,8 +21,7 @@ import (
 )
 
 const (
-	defaultMarket    = "EQAhRfy_ouV56an2VrnhdMDl0ZWJEdWf3Yet3l5v42jRLq1M" // mainnet market, owner packetloss.ton
-	defaultMarketAPI = "http://127.0.0.1:8787"
+	defaultMarket    = "EQBlaCOK6yETqQYdajx1fRIBB1gTMUzPHTmnNwOE0FHt4sRs" // mainnet market (listings on-chain), owner packetloss.ton
 
 	opCreateDeal  = 0x56d4e001
 	opFundDeal    = 0x56d4e01a
@@ -42,22 +36,22 @@ var (
 	dealStates    = []string{"created", "funded", "accepted", "posted", "disputed", "done", "refunded", "cancelled"}
 )
 
-// mkChannel is one listing of the bot's catalogue. Price in nanoTON.
-type mkChannel struct {
-	Channel string `json:"channel"`
-	Title   string `json:"title"`
-	Price   string `json:"price"`
-	Wallet  string `json:"wallet"`
+// mkListing is a channel on the market: listed by its payout wallet, verified by the bot. Price in nanoTON.
+type mkListing struct {
+	ChannelID int64
+	Wallet    *address.Address
+	Price     *big.Int
+	Verified  bool
+	Username  string
 }
 
-// mkOrder is what the bot registered: the terms whose sha256 goes on-chain, and the deal's parameters.
-type mkOrder struct {
-	ID        int    `json:"id"`
-	Market    string `json:"market"`
-	Publisher string `json:"publisher"`
-	Price     string `json:"price"`
-	Deadline  int64  `json:"deadline"`
-	Terms     string `json:"terms"`
+// mkTerms is what the deal is for (struct Terms): the bot posts exactly this. PostAt 0 = as soon as accepted;
+// KeepHours 0 = permanent.
+type mkTerms struct {
+	ChannelID int64
+	PostAt    int64
+	KeepHours int
+	Text      string
 }
 
 type dealInfo struct {
@@ -68,6 +62,7 @@ type dealInfo struct {
 	Deadline, ProofAt     int64
 	ReviewSecs            int64
 	TermsHash             *big.Int
+	Terms                 mkTerms
 	Advertiser, Publisher *address.Address
 	Proof                 string // the post's t.me link once the bot proved it
 }
@@ -118,87 +113,48 @@ func (w *walletCtl) marketChain(ctx context.Context) (marketChain, error) {
 	return mc, nil
 }
 
-// --- the bot's API ---
-
-func mkHTTP(ctx context.Context, method, url string, in, out any) error {
-	var body io.Reader
-	if in != nil {
-		b, err := json.Marshal(in)
-		if err != nil {
-			return err
-		}
-		body = bytes.NewReader(b)
-	}
-	req, err := http.NewRequestWithContext(ctx, method, url, body)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return fmt.Errorf("marketplace bot not reachable (%s): %w", url, err)
-	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return err
-	}
-	if resp.StatusCode != http.StatusOK {
-		var e struct{ Error string }
-		if json.Unmarshal(raw, &e) == nil && e.Error != "" {
-			return errors.New(e.Error)
-		}
-		return fmt.Errorf("marketplace: HTTP %d", resp.StatusCode)
-	}
-	return json.Unmarshal(raw, out)
-}
-
-func fetchChannels(ctx context.Context, api string) ([]mkChannel, error) {
-	var out []mkChannel
-	return out, mkHTTP(ctx, "GET", strings.TrimRight(api, "/")+"/api/channels", nil, &out)
-}
-
-func postOrder(ctx context.Context, api, channel string, postAt int64, keepHours int, text string) (mkOrder, error) {
-	var o mkOrder
-	err := mkHTTP(ctx, "POST", strings.TrimRight(api, "/")+"/api/orders",
-		map[string]any{"channel": channel, "post_at": postAt, "keep_hours": keepHours, "text": text}, &o)
-	return o, err
-}
-
-// checkOrder: the bot is not trusted with money. The deal goes to our market, to the channel's listed wallet, for
-// its listed price, and the terms (whose hash goes on-chain) say exactly what we asked to post. postAt 0 = post
-// now: the bot records the moment of the order, which must be within 10 minutes of ours.
-func checkOrder(o mkOrder, ch mkChannel, market string, postAt int64, keepHours int, text string, now int64) error {
-	if o.Market != market {
-		return fmt.Errorf("the bot named market %s, expected %s", o.Market, market)
-	}
-	if o.Publisher != ch.Wallet || o.Price != ch.Price {
-		return errors.New("the order's wallet or price differs from the listing")
-	}
-	var t struct {
-		Text      string `json:"text"`
-		PostAt    int64  `json:"post_at"`
-		KeepHours int    `json:"keep_hours"`
-	}
-	if err := json.Unmarshal([]byte(o.Terms), &t); err != nil || t.Text != text || t.KeepHours != keepHours {
-		return errors.New("the order's terms differ from what you wrote")
-	}
-	if postAt == 0 && (t.PostAt < now-600 || t.PostAt > now+600) || postAt != 0 && t.PostAt != postAt {
-		return errors.New("the order's time differs from what you asked")
-	}
-	if o.Deadline <= t.PostAt || o.Deadline > t.PostAt+86400 {
-		return errors.New("the order's deadline is off")
-	}
-	return nil
-}
-
 // --- message bodies (layouts as in contracts/market/common.tolk) ---
 
-func createDealBody(publisher *address.Address, price *big.Int, deadline uint32, terms string) *cell.Cell {
-	h := sha256.Sum256([]byte(terms))
-	return cell.BeginCell().MustStoreUInt(opCreateDeal, 32).MustStoreUInt(0, 64).MustStoreAddr(publisher).
+func termsCell(t mkTerms) *cell.Cell {
+	return cell.BeginCell().MustStoreInt(t.ChannelID, 64).MustStoreUInt(uint64(t.PostAt), 32).MustStoreUInt(uint64(t.KeepHours), 16).
+		MustStoreRef(snake([]byte(t.Text))).EndCell()
+}
+
+// snake: 127 bytes a cell, the rest in a ref chain, as the TS wrappers split it (so the terms hash matches).
+func snake(b []byte) *cell.Cell {
+	n := min(len(b), 127)
+	c := cell.BeginCell().MustStoreSlice(b[:n], uint(n*8))
+	if n < len(b) {
+		c.MustStoreRef(snake(b[n:]))
+	}
+	return c.EndCell()
+}
+
+func readTerms(c *cell.Cell) (mkTerms, error) {
+	s, err := c.BeginParse()
+	if err != nil {
+		return mkTerms{}, err
+	}
+	var t mkTerms
+	if t.ChannelID, err = s.LoadInt(64); err != nil {
+		return t, err
+	}
+	at, _ := s.LoadUInt(32)
+	keep, _ := s.LoadUInt(16)
+	t.PostAt, t.KeepHours = int64(at), int(keep)
+	ref, err := s.LoadRef()
+	if err != nil {
+		return t, err
+	}
+	b, err := ref.LoadBinarySnake()
+	t.Text = string(b)
+	return t, err
+}
+
+func createDealBody(price *big.Int, t mkTerms) *cell.Cell {
+	return cell.BeginCell().MustStoreUInt(opCreateDeal, 32).MustStoreUInt(0, 64).
 		MustStoreAddr(nil). // jetton minter: none = a TON deal
-		MustStoreBigCoins(price).MustStoreUInt(uint64(deadline), 32).MustStoreSlice(h[:], 256).EndCell()
+		MustStoreBigCoins(price).MustStoreRef(termsCell(t)).EndCell()
 }
 
 func dealOpBody(op uint64) *cell.Cell {
@@ -250,7 +206,7 @@ func readDeal(ctx context.Context, mc marketChain, market *address.Address, id u
 	if err != nil {
 		return dealInfo{}, fmt.Errorf("deal %d: %w", id, err)
 	}
-	if len(g) < 17 {
+	if len(g) < 18 {
 		return dealInfo{}, fmt.Errorf("deal %d: short get_deal", id)
 	}
 	d := dealInfo{ID: id, Addr: addr}
@@ -279,6 +235,11 @@ func readDeal(ctx context.Context, mc marketChain, market *address.Address, id u
 	if d.Publisher, err = asAddr(g[10]); err != nil {
 		return dealInfo{}, err
 	}
+	if c, ok := g[17].(*cell.Cell); ok {
+		if d.Terms, err = readTerms(c); err != nil {
+			return dealInfo{}, fmt.Errorf("deal %d terms: %w", id, err)
+		}
+	}
 	if c, ok := g[14].(*cell.Cell); ok {
 		if sl, err := c.BeginParse(); err == nil {
 			if b, err := sl.LoadBinarySnake(); err == nil {
@@ -287,6 +248,65 @@ func readDeal(ctx context.Context, mc marketChain, market *address.Address, id u
 		}
 	}
 	return d, nil
+}
+
+// fetchListings: the market's channels, verified or not (get_listings: channel id -> Listing).
+func fetchListings(ctx context.Context, mc marketChain, market *address.Address) ([]mkListing, error) {
+	t, err := mc.Get(ctx, market, "get_listings")
+	if err != nil {
+		return nil, err
+	}
+	if len(t) < 1 {
+		return nil, errors.New("get_listings: short result")
+	}
+	c, ok := t[0].(*cell.Cell)
+	if !ok {
+		return nil, nil // an empty map is a null
+	}
+	s, err := c.BeginParse()
+	if err != nil {
+		return nil, err
+	}
+	kvs, err := s.ToDict(64)
+	if err != nil {
+		return nil, err
+	}
+	all, err := kvs.LoadAll()
+	if err != nil {
+		return nil, err
+	}
+	var out []mkListing
+	for _, kv := range all {
+		id, err := kv.Key.LoadInt(64)
+		if err != nil {
+			return nil, err
+		}
+		ref, err := kv.Value.LoadRef()
+		if err != nil {
+			return nil, err
+		}
+		l := mkListing{ChannelID: id}
+		if l.Wallet, err = ref.LoadAddr(); err != nil {
+			return nil, err
+		}
+		if l.Price, err = ref.LoadBigCoins(); err != nil {
+			return nil, err
+		}
+		if l.Verified, err = ref.LoadBoolBit(); err != nil {
+			return nil, err
+		}
+		u, err := ref.LoadRef()
+		if err != nil {
+			return nil, err
+		}
+		b, err := u.LoadBinarySnake()
+		if err != nil {
+			return nil, err
+		}
+		l.Username = string(b)
+		out = append(out, l)
+	}
+	return out, nil
 }
 
 // recentDeals: the market's latest `last` deals, read from the contracts. Newest first.
@@ -307,26 +327,18 @@ func recentDeals(ctx context.Context, mc marketChain, market *address.Address, l
 }
 
 // placeOrder creates the deal and pays it: two transactions from this wallet. The new deal is found by its
-// terms hash and advertiser, so a deal someone else created at the same moment is never paid.
-func placeOrder(ctx context.Context, mc marketChain, market, me *address.Address, o mkOrder, step func(string)) (dealInfo, error) {
-	pub, err := address.ParseAddr(o.Publisher)
-	if err != nil {
-		return dealInfo{}, fmt.Errorf("publisher: %w", err)
-	}
-	price, ok := new(big.Int).SetString(o.Price, 10)
-	if !ok || price.Sign() <= 0 {
-		return dealInfo{}, fmt.Errorf("bad price %q", o.Price)
-	}
+// terms and advertiser, so a deal someone else created at the same moment is never paid. The market itself
+// refuses a channel without a verified listing or a price other than the listed one.
+func placeOrder(ctx context.Context, mc marketChain, market, me *address.Address, price *big.Int, terms mkTerms, step func(string)) (dealInfo, error) {
 	n0, err := nextDealID(ctx, mc, market)
 	if err != nil {
 		return dealInfo{}, err
 	}
 	step("creating the deal (0.1 TON gas)…")
-	if _, err := mc.SendBody(ctx, market, createDealGas, createDealBody(pub, price, uint32(o.Deadline), o.Terms)); err != nil {
+	if _, err := mc.SendBody(ctx, market, createDealGas, createDealBody(price, terms)); err != nil {
 		return dealInfo{}, fmt.Errorf("create: %w", err)
 	}
-	h := sha256.Sum256([]byte(o.Terms))
-	want := new(big.Int).SetBytes(h[:])
+	want := new(big.Int).SetBytes(termsCell(terms).Hash())
 	var deal dealInfo
 	for found := false; !found; {
 		n, err := nextDealID(ctx, mc, market)

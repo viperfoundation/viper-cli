@@ -1,6 +1,6 @@
 package main
 
-// The Market tab: channels of the ad marketplace and my deals, read from the contract. Enter on a channel opens the
+// The Market tab: channels of the ad marketplace and its deals, all read from the contracts (no server). Enter on a channel opens the
 // order form (post text, time in Moscow time, how long it stays); `y` then creates and pays the deal from this
 // wallet (market.go). x cancels a deal of mine that can still be cancelled; r refreshes.
 
@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/big"
 	"strconv"
 	"strings"
 	"time"
@@ -17,8 +18,6 @@ import (
 	"github.com/xssnick/tonutils-go/address"
 	"github.com/xssnick/tonutils-go/tlb"
 )
-
-var marketAPI = defaultMarketAPI // -market-api
 
 const msk = 3 * time.Hour
 
@@ -32,7 +31,7 @@ const (
 
 type marketWin struct {
 	state       mktState
-	chans       []mkChannel
+	chans       []mkListing // verified listings only
 	deals       []dealInfo
 	sel         int // over chans, then deals
 	text, when  textinput.Model
@@ -49,7 +48,7 @@ type marketWin struct {
 }
 
 type mktLoadedMsg struct {
-	chans []mkChannel
+	chans []mkListing
 	deals []dealInfo
 	err   error
 }
@@ -90,13 +89,19 @@ func (m *tuiModel) refreshMarket() tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 		defer cancel()
-		// The order states come from the contracts; the bot only lists channels, so either can fail alone.
-		chans, cerr := fetchChannels(ctx, marketAPI)
-		var deals []dealInfo
 		mc, err := w.marketChain(ctx)
-		if err == nil {
-			deals, err = recentDeals(ctx, mc, address.MustParseAddr(defaultMarket), 30)
+		if err != nil {
+			return mktLoadedMsg{err: err}
 		}
+		market := address.MustParseAddr(defaultMarket)
+		all, cerr := fetchListings(ctx, mc, market)
+		var chans []mkListing
+		for _, l := range all {
+			if l.Verified { // the bot checked in Telegram that the wallet's owner runs the channel
+				chans = append(chans, l)
+			}
+		}
+		deals, err := recentDeals(ctx, mc, market, 30)
 		return mktLoadedMsg{chans, deals, errors.Join(cerr, err)}
 	}
 }
@@ -168,13 +173,7 @@ func keepText(h int) string {
 	return fmt.Sprintf("%d h", h)
 }
 
-func nanoTON(s string) string {
-	c, err := tlb.FromNanoTONStr(s)
-	if err != nil {
-		return s + " nanoTON"
-	}
-	return c.String()
-}
+func nanoTON(n *big.Int) string { return tlb.FromNanoTON(n).String() }
 
 func (m *tuiModel) mkField(f int) {
 	m.mkt.field = f
@@ -272,6 +271,10 @@ func (m *tuiModel) askOrder() {
 	if err == nil {
 		err = kerr
 	}
+	// The contract takes 10 minutes to 30 days ahead; checked here so a typo costs no gas.
+	if now := time.Now().Unix(); err == nil && postAt != 0 && (postAt < now+600 || postAt > now+30*86400) {
+		err = fmt.Errorf("%s", tr("time: from 10 minutes to 30 days ahead"))
+	}
 	if err != nil {
 		w.msg, w.msgErr = err.Error(), true
 		return
@@ -281,8 +284,9 @@ func (m *tuiModel) askOrder() {
 	if postAt != 0 {
 		when = fmt.Sprintf(tr("at %s Moscow"), strings.TrimSpace(w.when.Value()))
 	}
-	w.prompt = fmt.Sprintf(tr("Order a post in %s (%s): %s TON + 0.1 TON gas (unused gas comes back), %s, %s, from %s (%s)?"),
-		ch.Channel, ch.Title, nanoTON(ch.Price), when, keepText(keep), m.walletAddr(), m.wallet.net)
+	w.prompt = fmt.Sprintf(tr("Order a post in @%s: %s TON + 0.1 TON gas (unused gas comes back), %s, %s, from %s (%s)?"),
+		ch.Username, nanoTON(ch.Price), when, keepText(keep), m.walletAddr(), m.wallet.net)
+	terms := mkTerms{ChannelID: ch.ChannelID, PostAt: postAt, KeepHours: keep, Text: text}
 	wal := m.wallet
 	w.do = func() tea.Cmd {
 		steps := make(chan string, 4)
@@ -290,7 +294,7 @@ func (m *tuiModel) askOrder() {
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 			defer cancel()
-			done <- runOrder(ctx, wal, ch, postAt, keep, text, func(s string) { steps <- s })
+			done <- runOrder(ctx, wal, ch.Price, terms, func(s string) { steps <- s })
 		}()
 		var wait func() tea.Msg
 		wait = func() tea.Msg {
@@ -316,14 +320,7 @@ func stepLoop(wait func() tea.Msg) tea.Cmd {
 	}
 }
 
-func runOrder(ctx context.Context, wal *walletCtl, ch mkChannel, postAt int64, keep int, text string, step func(string)) tea.Msg {
-	o, err := postOrder(ctx, marketAPI, ch.Channel, postAt, keep, text)
-	if err != nil {
-		return mktDoneMsg{err: err}
-	}
-	if err := checkOrder(o, ch, defaultMarket, postAt, keep, text, time.Now().Unix()); err != nil {
-		return mktDoneMsg{err: fmt.Errorf("refused, nothing sent: %w", err)}
-	}
+func runOrder(ctx context.Context, wal *walletCtl, price *big.Int, terms mkTerms, step func(string)) tea.Msg {
 	me, err := wal.myAddress()
 	if err != nil {
 		return mktDoneMsg{err: err}
@@ -332,7 +329,7 @@ func runOrder(ctx context.Context, wal *walletCtl, ch mkChannel, postAt int64, k
 	if err != nil {
 		return mktDoneMsg{err: err}
 	}
-	d, err := placeOrder(ctx, mc, address.MustParseAddr(defaultMarket), me, o, step)
+	d, err := placeOrder(ctx, mc, address.MustParseAddr(defaultMarket), me, price, terms, step)
 	if err != nil {
 		return mktDoneMsg{err: err}
 	}
@@ -357,14 +354,14 @@ func (m *tuiModel) askDealOp(d dealInfo, op uint64, what string) {
 	}
 }
 
-// channelOf names a deal's channel by its payout wallet, from the catalogue; else the short address.
-func (m tuiModel) channelOf(pub *address.Address) string {
+// channelOf names a deal's channel from the listings; else its Telegram id.
+func (m tuiModel) channelOf(d dealInfo) string {
 	for _, c := range m.mkt.chans {
-		if a, err := address.ParseAddr(c.Wallet); err == nil && a.Equals(pub) {
-			return c.Channel
+		if c.ChannelID == d.Terms.ChannelID {
+			return "@" + c.Username
 		}
 	}
-	return middle(pub.String(), 6, 4)
+	return fmt.Sprint(d.Terms.ChannelID)
 }
 
 func (m tuiModel) marketView(w, h int) string {
@@ -376,7 +373,7 @@ func (m tuiModel) marketView(w, h int) string {
 	switch mk.state {
 	case mkForm:
 		ch := mk.chans[mk.sel]
-		lines = append(lines, fmt.Sprintf("%s  %s  %s TON", ch.Channel, ch.Title, nanoTON(ch.Price)), "")
+		lines = append(lines, fmt.Sprintf("@%s  %s TON", ch.Username, nanoTON(ch.Price)), "")
 		for i, f := range []struct {
 			label string
 			in    textinput.Model
@@ -396,7 +393,7 @@ func (m tuiModel) marketView(w, h int) string {
 			lines = append(lines, dim.Render("  "+tr("none yet")))
 		}
 		for i, c := range mk.chans {
-			l := fmt.Sprintf("  %-22s %-24s %s TON", c.Channel, c.Title, nanoTON(c.Price))
+			l := fmt.Sprintf("  @%-28s %s TON", c.Username, nanoTON(c.Price))
 			if i == mk.sel {
 				l = selStyle.Render(l)
 			}
@@ -408,7 +405,7 @@ func (m tuiModel) marketView(w, h int) string {
 		}
 		me, _ := m.wallet.myAddress()
 		for i, d := range mk.deals {
-			l := fmt.Sprintf("  #%-4d %-9s %-8s TON  %-18s", d.ID, d.stateName(), tlb.FromNanoTON(d.Price).String(), m.channelOf(d.Publisher))
+			l := fmt.Sprintf("  #%-4d %-9s %-8s TON  %-18s", d.ID, d.stateName(), tlb.FromNanoTON(d.Price).String(), m.channelOf(d))
 			switch {
 			case me != nil && d.Advertiser.Equals(me):
 				l += "  " + tr("you: advertiser")
@@ -420,6 +417,8 @@ func (m tuiModel) marketView(w, h int) string {
 			}
 			if d.Proof != "" {
 				l += "  " + d.Proof
+			} else if t := []rune(strings.ReplaceAll(d.Terms.Text, "\n", " ")); len(t) > 0 {
+				l += "  " + dim.Render(fmt.Sprintf("%q", string(t[:min(len(t), 30)])))
 			}
 			if len(mk.chans)+i == mk.sel {
 				l = selStyle.Render(l)
