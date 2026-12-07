@@ -33,6 +33,7 @@ type marketWin struct {
 	state       mktState
 	chans       []mkListing // verified listings only
 	deals       []dealInfo
+	feeBps      int // the market's fee for new deals, read from the contract
 	sel         int // over chans, then deals
 	text, when  textinput.Model
 	keep        textinput.Model
@@ -48,9 +49,10 @@ type marketWin struct {
 }
 
 type mktLoadedMsg struct {
-	chans []mkListing
-	deals []dealInfo
-	err   error
+	chans  []mkListing
+	deals  []dealInfo
+	err    error
+	feeBps int
 }
 type mktDoneMsg struct {
 	what string
@@ -104,8 +106,9 @@ func (m *tuiModel) refreshMarket() tea.Cmd {
 				chans = append(chans, l)
 			}
 		}
+		fee, ferr := tonFeeBps(ctx, mc, market)
 		deals, err := recentDeals(ctx, mc, market, 30)
-		return mktLoadedMsg{chans, deals, errors.Join(cerr, err)}
+		return mktLoadedMsg{chans, deals, errors.Join(cerr, ferr, err), fee}
 	}
 }
 
@@ -114,7 +117,7 @@ func (m *tuiModel) marketMsg(msg tea.Msg) tea.Cmd {
 	switch msg := msg.(type) {
 	case mktLoadedMsg:
 		m.mkt.loading = false
-		m.mkt.chans, m.mkt.deals = msg.chans, msg.deals
+		m.mkt.chans, m.mkt.deals, m.mkt.feeBps = msg.chans, msg.deals, msg.feeBps
 		if msg.err != nil {
 			m.mkt.msg, m.mkt.msgErr = msg.err.Error(), true
 		}
@@ -287,8 +290,8 @@ func (m *tuiModel) askOrder() {
 	if postAt != 0 {
 		when = fmt.Sprintf(tr("at %s Moscow"), strings.TrimSpace(w.when.Value()))
 	}
-	w.prompt = fmt.Sprintf(tr("Order a post in @%s: %s TON + 0.1 TON gas (unused gas comes back), %s, %s, from %s (%s)?"),
-		ch.Username, nanoTON(ch.Price), when, keepText(keep), m.walletAddr(), m.wallet.net)
+	w.prompt = fmt.Sprintf(tr("Order a post in @%s: %s TON (marketplace fee %s, the rest to the channel) + 0.1 TON gas (unused gas comes back), %s, %s, from %s (%s)?"),
+		ch.Username, nanoTON(ch.Price), feeText(w.feeBps), when, keepText(keep), m.walletAddr(), m.wallet.net)
 	terms := mkTerms{ChannelID: ch.ChannelID, PostAt: postAt, KeepHours: keep, Text: text}
 	wal := m.wallet
 	w.do = func() tea.Cmd {
@@ -391,7 +394,7 @@ func (m tuiModel) marketView(w, h int) string {
 	case mkConfirm:
 		lines = append(lines, mk.prompt, "", dim.Render(tr("y: send · any other key: cancel")))
 	default:
-		lines = append(lines, tr("Channels"))
+		lines = append(lines, tr("Channels")+dim.Render("  ·  "+tr("marketplace fee")+" "+feeText(mk.feeBps)))
 		if len(mk.chans) == 0 {
 			lines = append(lines, dim.Render("  "+tr("none yet")))
 		}

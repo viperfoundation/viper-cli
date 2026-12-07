@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"strconv"
 	"time"
 
 	"github.com/xssnick/tonutils-go/address"
@@ -21,7 +22,7 @@ import (
 )
 
 const (
-	defaultMarket    = "EQBlaCOK6yETqQYdajx1fRIBB1gTMUzPHTmnNwOE0FHt4sRs" // mainnet market (listings on-chain), owner packetloss.ton
+	defaultMarket    = "EQA-dPTFjMYtXdRrFLPu5__nIwmek0SlkSUS0e2sTYBzPWix" // mainnet market (listings on-chain), owner packetloss.ton
 
 	opCreateDeal  = 0x56d4e001
 	opFundDeal    = 0x56d4e01a
@@ -307,6 +308,30 @@ func fetchListings(ctx context.Context, mc marketChain, market *address.Address)
 		out = append(out, l)
 	}
 	return out, nil
+}
+
+// tonFeeBps: the market's current fee for new TON deals, in basis points (500 = 5%); -1 = TON not accepted.
+// A running deal keeps the fee it was created with.
+func tonFeeBps(ctx context.Context, mc marketChain, market *address.Address) (int, error) {
+	t, err := mc.Get(ctx, market, "get_fee_bps", nil) // nil = TON
+	if err != nil {
+		return 0, err
+	}
+	if len(t) < 1 {
+		return 0, errors.New("get_fee_bps: short result")
+	}
+	v, err := asInt(t[0])
+	if err != nil {
+		return 0, err
+	}
+	return int(v.Int64()), nil
+}
+
+func feeText(bps int) string {
+	if bps < 0 {
+		return "TON not accepted"
+	}
+	return strconv.FormatFloat(float64(bps)/100, 'f', -1, 64) + "%"
 }
 
 // recentDeals: the market's latest `last` deals, read from the contracts. Newest first.

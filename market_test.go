@@ -86,6 +86,8 @@ func (f *fakeMarket) Get(_ context.Context, addr *address.Address, method string
 	switch method {
 	case "get_market_data":
 		return []any{addrSlice(f.me), addrSlice(f.me), big.NewInt(int64(len(f.deals))), big.NewInt(259200)}, nil
+	case "get_fee_bps":
+		return []any{big.NewInt(500)}, nil
 	case "get_listings":
 		if len(f.listings) == 0 {
 			return []any{nil}, nil

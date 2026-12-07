@@ -32,7 +32,7 @@ func TestTUIMarketOrdersAPostAfterY(t *testing.T) {
 		t.Fatal("7 opens the Market tab")
 	}
 	m = drain(m, cmd)
-	if v := m.View(); !strings.Contains(v, "@vipermessenger") || !strings.Contains(v, "0.1 TON") || strings.Contains(v, "notverified") {
+	if v := m.View(); !strings.Contains(v, "@vipermessenger") || !strings.Contains(v, "0.1 TON") || strings.Contains(v, "notverified") || !strings.Contains(v, "marketplace fee 5%") {
 		t.Fatalf("catalogue not shown:\n%s", v)
 	}
 	m, _ = press(m, kEnter)
@@ -41,7 +41,7 @@ func TestTUIMarketOrdersAPostAfterY(t *testing.T) {
 	}
 	m = typeText(m, "Try @voxelchemybot")
 	m, _ = press(m, kEnter, kEnter, kEnter)
-	if m.mkt.state != mkConfirm || len(f.sent) != 0 || !strings.Contains(m.mkt.prompt, "0.1 TON + 0.1 TON gas") || !strings.Contains(m.mkt.prompt, "as soon as the channel approves") {
+	if m.mkt.state != mkConfirm || len(f.sent) != 0 || !strings.Contains(m.mkt.prompt, "0.1 TON (marketplace fee 5%, the rest to the channel) + 0.1 TON gas") || !strings.Contains(m.mkt.prompt, "as soon as the channel approves") {
 		t.Fatalf("review first, nothing sent: %q", m.mkt.prompt)
 	}
 	m, cmd = press(m, kY)
