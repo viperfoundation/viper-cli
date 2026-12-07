@@ -210,7 +210,7 @@ func readDeal(ctx context.Context, mc marketChain, market *address.Address, id u
 		return dealInfo{}, fmt.Errorf("deal %d: short get_deal", id)
 	}
 	d := dealInfo{ID: id, Addr: addr}
-	ints := []*int64{nil, nil, nil, nil, nil, &d.Deadline, &d.ReviewSecs, &d.ProofAt}
+	ints := []*int64{nil, nil, nil, nil, &d.Deadline, &d.ReviewSecs, &d.ProofAt} // g[1..7]: dealId, state, price, feeBps, deadline, reviewSecs, proofAt
 	for i, p := range ints {
 		v, err := asInt(g[i+1])
 		if err != nil {

@@ -103,7 +103,7 @@ func (f *fakeMarket) Get(_ context.Context, addr *address.Address, method string
 		for _, d := range f.deals {
 			if d.Addr.Equals(addr) {
 				i := func(v int64) *big.Int { return big.NewInt(v) }
-				return []any{addrSlice(f.market), i(int64(d.ID)), i(int64(d.State)), d.Price, i(500), i(d.Deadline), i(259200), i(0),
+				return []any{addrSlice(f.market), i(int64(d.ID)), i(int64(d.State)), d.Price, i(500), i(d.Deadline), i(259200), i(d.ProofAt),
 					d.TermsHash, addrSlice(d.Advertiser), addrSlice(d.Publisher), addrSlice(f.market), nil, nil, nil, i(0), addrSlice(f.me), termsCell(d.Terms)}, nil
 			}
 		}
@@ -139,6 +139,10 @@ func TestPlaceOrderCreatesThenPaysOnlyItsOwnDeal(t *testing.T) {
 		t.Fatalf("sent %v steps %v", f.sent, steps)
 	}
 	all, err := recentDeals(ctx, f, f.market, 30)
+	f.deals[1].Deadline, f.deals[1].ProofAt = 1800007200, 1800000000
+	if d, err := readDeal(ctx, f, f.market, 1); err != nil || d.Deadline != 1800007200 || d.ProofAt != 1800000000 || d.ReviewSecs != 259200 {
+		t.Fatalf("times read off by a field: %+v %v", d, err)
+	}
 	if err != nil || len(all) != 2 || all[0].ID != 1 || all[0].stateName() != "funded" || all[0].Terms != terms || all[1].stateName() != "created" {
 		t.Fatalf("recentDeals %v %v", all, err)
 	}
