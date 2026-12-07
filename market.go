@@ -166,8 +166,9 @@ func postOrder(ctx context.Context, api, channel string, postAt int64, keepHours
 }
 
 // checkOrder: the bot is not trusted with money. The deal goes to our market, to the channel's listed wallet, for
-// its listed price, and the terms (whose hash goes on-chain) say exactly what we asked to post.
-func checkOrder(o mkOrder, ch mkChannel, market string, postAt int64, keepHours int, text string) error {
+// its listed price, and the terms (whose hash goes on-chain) say exactly what we asked to post. postAt 0 = post
+// now: the bot records the moment of the order, which must be within 10 minutes of ours.
+func checkOrder(o mkOrder, ch mkChannel, market string, postAt int64, keepHours int, text string, now int64) error {
 	if o.Market != market {
 		return fmt.Errorf("the bot named market %s, expected %s", o.Market, market)
 	}
@@ -179,10 +180,13 @@ func checkOrder(o mkOrder, ch mkChannel, market string, postAt int64, keepHours 
 		PostAt    int64  `json:"post_at"`
 		KeepHours int    `json:"keep_hours"`
 	}
-	if err := json.Unmarshal([]byte(o.Terms), &t); err != nil || t.Text != text || t.PostAt != postAt || t.KeepHours != keepHours {
+	if err := json.Unmarshal([]byte(o.Terms), &t); err != nil || t.Text != text || t.KeepHours != keepHours {
 		return errors.New("the order's terms differ from what you wrote")
 	}
-	if o.Deadline <= postAt || o.Deadline > postAt+86400 {
+	if postAt == 0 && (t.PostAt < now-600 || t.PostAt > now+600) || postAt != 0 && t.PostAt != postAt {
+		return errors.New("the order's time differs from what you asked")
+	}
+	if o.Deadline <= t.PostAt || o.Deadline > t.PostAt+86400 {
 		return errors.New("the order's deadline is off")
 	}
 	return nil

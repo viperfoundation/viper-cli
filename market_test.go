@@ -44,8 +44,16 @@ func TestCheckOrderRefusesWhatWeDidNotAskFor(t *testing.T) {
 		return string(b)
 	}
 	ok := mkOrder{Market: defaultMarket, Publisher: "EQ-w", Price: "100000000", Deadline: 1000 + 7200, Terms: terms("ad", 1000, 0)}
-	if err := checkOrder(ok, ch, defaultMarket, 1000, 0, "ad"); err != nil {
+	if err := checkOrder(ok, ch, defaultMarket, 1000, 0, "ad", 500); err != nil {
 		t.Fatal(err)
+	}
+	now := ok // post now: the bot's moment within 10 minutes of ours, a day to approve
+	now.Terms, now.Deadline = terms("ad", 1100, 0), 1100+86400
+	if err := checkOrder(now, ch, defaultMarket, 0, 0, "ad", 1000); err != nil {
+		t.Fatal(err)
+	}
+	if checkOrder(now, ch, defaultMarket, 0, 0, "ad", 5000) == nil {
+		t.Fatal("a 'now' order dated an hour off must be refused")
 	}
 	bad := []mkOrder{ok, ok, ok, ok, ok}
 	bad[0].Market = "EQ-evil"
@@ -54,7 +62,7 @@ func TestCheckOrderRefusesWhatWeDidNotAskFor(t *testing.T) {
 	bad[3].Terms = terms("something else", 1000, 0)
 	bad[4].Deadline = 999
 	for i, o := range bad {
-		if checkOrder(o, ch, defaultMarket, 1000, 0, "ad") == nil {
+		if checkOrder(o, ch, defaultMarket, 1000, 0, "ad", 500) == nil {
 			t.Fatalf("case %d accepted", i)
 		}
 	}

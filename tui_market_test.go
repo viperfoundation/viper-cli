@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"context"
 
@@ -31,6 +32,9 @@ func TestTUIMarketOrdersAPostAfterY(t *testing.T) {
 			Text      string `json:"text"`
 		}
 		json.NewDecoder(r.Body).Decode(&in)
+		if in.PostAt == 0 { // post now: the bot records the moment
+			in.PostAt = time.Now().Unix()
+		}
 		terms, _ := json.Marshal(map[string]any{"channel": -1003315249355, "text": in.Text, "post_at": in.PostAt, "keep_hours": in.KeepHours})
 		json.NewEncoder(w).Encode(mkOrder{ID: 1, Market: defaultMarket, Publisher: testOwnerWallet, Price: "100000000", Deadline: in.PostAt + 7200, Terms: string(terms)})
 	}))
@@ -49,12 +53,12 @@ func TestTUIMarketOrdersAPostAfterY(t *testing.T) {
 		t.Fatalf("catalogue not shown:\n%s", v)
 	}
 	m, _ = press(m, kEnter)
-	if m.mkt.state != mkForm || m.mkt.keep.Value() != "forever" {
-		t.Fatal("Enter on a channel opens the form, permanent by default")
+	if m.mkt.state != mkForm || m.mkt.keep.Value() != "forever" || m.mkt.when.Value() != "now" {
+		t.Fatal("Enter on a channel opens the form: now and permanent by default")
 	}
 	m = typeText(m, "Try @voxelchemybot")
 	m, _ = press(m, kEnter, kEnter, kEnter)
-	if m.mkt.state != mkConfirm || len(f.sent) != 0 || !strings.Contains(m.mkt.prompt, "0.1 TON + 0.1 TON gas") {
+	if m.mkt.state != mkConfirm || len(f.sent) != 0 || !strings.Contains(m.mkt.prompt, "0.1 TON + 0.1 TON gas") || !strings.Contains(m.mkt.prompt, "as soon as the channel approves") {
 		t.Fatalf("review first, nothing sent: %q", m.mkt.prompt)
 	}
 	m, cmd = press(m, kY)
@@ -85,5 +89,19 @@ func TestTUIMarketPollsTheContract(t *testing.T) {
 	m.mkt.loading = false
 	if cmd := m.marketMsg(mktTickMsg(m.mkt.gen)); cmd != nil {
 		t.Fatal("no polling once the tab is left")
+	}
+}
+
+func TestMarketWhenIsNowOrAMoscowTime(t *testing.T) {
+	for _, s := range []string{"", "now", "Instantly", "сейчас"} {
+		if v, err := parseWhen(s); v != 0 || err != nil {
+			t.Fatalf("%q: %d %v", s, v, err)
+		}
+	}
+	if v, err := parseWhen("2026-12-07 19:30"); err != nil || v != time.Date(2026, 12, 7, 16, 30, 0, 0, time.UTC).Unix() {
+		t.Fatalf("Moscow 19:30 is 16:30 UTC: %d %v", v, err)
+	}
+	if _, err := parseWhen("tomorrow"); err == nil {
+		t.Fatal("anything else is refused")
 	}
 }

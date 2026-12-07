@@ -68,7 +68,7 @@ func newMarketWin() marketWin {
 		t.Placeholder, t.Prompt, t.CharLimit = ph, "", n
 		return t
 	}
-	return marketWin{text: in(tr("post text, e.g. Try @voxelchemybot"), 4096), when: in("2026-12-07 19:30", 16),
+	return marketWin{text: in(tr("post text, e.g. Try @voxelchemybot"), 4096), when: in(tr("now, or YYYY-MM-DD HH:MM"), 16),
 		keep: in(tr("hours 1-48, or forever"), 8), initialised: true}
 }
 
@@ -135,11 +135,16 @@ func (m *tuiModel) marketMsg(msg tea.Msg) tea.Cmd {
 	return nil
 }
 
-// parseWhen reads "YYYY-MM-DD HH:MM" in Moscow time, as the bot does.
+// parseWhen reads "now" (0: as soon as the channel approves) or "YYYY-MM-DD HH:MM" in Moscow time, as the bot does.
 func parseWhen(s string) (int64, error) {
-	t, err := time.Parse("2006-01-02 15:04", strings.TrimSpace(s))
+	s = strings.TrimSpace(s)
+	switch strings.ToLower(s) {
+	case "", "now", "instantly", "сейчас":
+		return 0, nil
+	}
+	t, err := time.Parse("2006-01-02 15:04", s)
 	if err != nil {
-		return 0, fmt.Errorf("time: want YYYY-MM-DD HH:MM (Moscow)")
+		return 0, fmt.Errorf("time: now, or YYYY-MM-DD HH:MM (Moscow)")
 	}
 	return t.Add(-msk).Unix(), nil
 }
@@ -234,7 +239,9 @@ func (m tuiModel) marketKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "enter", "o":
 		if w.sel < len(w.chans) && !w.busy {
 			w.state, w.msg, w.msgErr = mkForm, "", false
-			w.when.SetValue(time.Now().UTC().Add(msk + 20*time.Minute).Format("2006-01-02 15:04"))
+			if w.when.Value() == "" {
+				w.when.SetValue("now")
+			}
 			if w.keep.Value() == "" {
 				w.keep.SetValue("forever")
 			}
@@ -270,8 +277,12 @@ func (m *tuiModel) askOrder() {
 		return
 	}
 	w.state, w.msg, w.msgErr = mkConfirm, "", false
-	w.prompt = fmt.Sprintf(tr("Order a post in %s (%s): %s TON + 0.1 TON gas (unused gas comes back), at %s Moscow, %s, from %s (%s)?"),
-		ch.Channel, ch.Title, nanoTON(ch.Price), strings.TrimSpace(w.when.Value()), keepText(keep), m.walletAddr(), m.wallet.net)
+	when := tr("as soon as the channel approves (it has 24 h)")
+	if postAt != 0 {
+		when = fmt.Sprintf(tr("at %s Moscow"), strings.TrimSpace(w.when.Value()))
+	}
+	w.prompt = fmt.Sprintf(tr("Order a post in %s (%s): %s TON + 0.1 TON gas (unused gas comes back), %s, %s, from %s (%s)?"),
+		ch.Channel, ch.Title, nanoTON(ch.Price), when, keepText(keep), m.walletAddr(), m.wallet.net)
 	wal := m.wallet
 	w.do = func() tea.Cmd {
 		steps := make(chan string, 4)
@@ -310,7 +321,7 @@ func runOrder(ctx context.Context, wal *walletCtl, ch mkChannel, postAt int64, k
 	if err != nil {
 		return mktDoneMsg{err: err}
 	}
-	if err := checkOrder(o, ch, defaultMarket, postAt, keep, text); err != nil {
+	if err := checkOrder(o, ch, defaultMarket, postAt, keep, text, time.Now().Unix()); err != nil {
 		return mktDoneMsg{err: fmt.Errorf("refused, nothing sent: %w", err)}
 	}
 	me, err := wal.myAddress()
