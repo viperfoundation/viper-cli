@@ -137,9 +137,9 @@ func TestPlaceOrderCreatesThenPaysOnlyItsOwnDeal(t *testing.T) {
 	if strings.Join(f.sent, ",") != "create 0.1,fund 0.1" || len(steps) != 2 {
 		t.Fatalf("sent %v steps %v", f.sent, steps)
 	}
-	mine, err := myDeals(ctx, f, f.market, me, 30)
-	if err != nil || len(mine) != 1 || mine[0].ID != 1 || mine[0].stateName() != "funded" {
-		t.Fatalf("myDeals %v %v", mine, err)
+	all, err := recentDeals(ctx, f, f.market, 30)
+	if err != nil || len(all) != 2 || all[0].ID != 1 || all[0].stateName() != "funded" || all[1].stateName() != "created" {
+		t.Fatalf("recentDeals %v %v", all, err)
 	}
 }
 

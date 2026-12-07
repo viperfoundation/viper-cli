@@ -436,7 +436,7 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, pollAfter(msg.id, deliveryFirst)
 		}
 		return m, nil
-	case mktLoadedMsg, mktStepMsg, mktDoneMsg:
+	case mktLoadedMsg, mktStepMsg, mktDoneMsg, mktTickMsg:
 		return m, m.marketMsg(msg)
 	case walletInfoMsg:
 		m.wal.loading = false

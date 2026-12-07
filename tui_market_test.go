@@ -35,9 +35,9 @@ func TestTUIMarketOrdersAPostAfterY(t *testing.T) {
 		json.NewEncoder(w).Encode(mkOrder{ID: 1, Market: defaultMarket, Publisher: testOwnerWallet, Price: "100000000", Deadline: in.PostAt + 7200, Terms: string(terms)})
 	}))
 	defer srv.Close()
-	was := marketAPI
-	marketAPI = srv.URL
-	t.Cleanup(func() { marketAPI = was })
+	was, poll := marketAPI, marketPoll
+	marketAPI, marketPoll = srv.URL, 0
+	t.Cleanup(func() { marketAPI, marketPoll = was, poll })
 
 	m.focusTo(focusList)
 	m, cmd := press(m, runeKey('7'))
@@ -62,7 +62,28 @@ func TestTUIMarketOrdersAPostAfterY(t *testing.T) {
 	if strings.Join(f.sent, ",") != "create 0.1,fund 0.1" || f.deals[0].State != 1 || m.mkt.msgErr {
 		t.Fatalf("sent %v state %d msg %q", f.sent, f.deals[0].State, m.mkt.msg)
 	}
-	if v := m.View(); !strings.Contains(v, "#0") || !strings.Contains(v, "funded") {
+	if v := m.View(); !strings.Contains(v, "#0") || !strings.Contains(v, "funded") || !strings.Contains(v, "@vipermessenger") || !strings.Contains(v, "you: advertiser") {
 		t.Fatalf("my deal not listed:\n%s", v)
+	}
+}
+
+// While the tab is open the states are re-read from the contracts; a tick from an older load does nothing.
+func TestTUIMarketPollsTheContract(t *testing.T) {
+	m, _, _, _, _ := walletTUI(t)
+	m.tab = tabMarket
+	m.mkt = newMarketWin()
+	if cmd := m.marketMsg(mktLoadedMsg{}); cmd == nil {
+		t.Fatal("a load schedules the next poll")
+	}
+	if cmd := m.marketMsg(mktTickMsg(m.mkt.gen - 1)); cmd != nil {
+		t.Fatal("a stale tick must not start a second polling chain")
+	}
+	if cmd := m.marketMsg(mktTickMsg(m.mkt.gen)); cmd == nil || !m.mkt.loading {
+		t.Fatal("the current tick re-reads the deals")
+	}
+	m.tab = tabChats
+	m.mkt.loading = false
+	if cmd := m.marketMsg(mktTickMsg(m.mkt.gen)); cmd != nil {
+		t.Fatal("no polling once the tab is left")
 	}
 }

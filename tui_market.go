@@ -6,6 +6,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -44,6 +45,7 @@ type marketWin struct {
 	loading     bool
 	busy        bool
 	initialised bool
+	gen         int // the latest load; only its poll tick refreshes
 }
 
 type mktLoadedMsg struct {
@@ -56,6 +58,9 @@ type mktDoneMsg struct {
 	err  error
 }
 type mktStepMsg string
+type mktTickMsg int // a poll scheduled by load number gen; older ones are dropped
+
+var marketPoll = 30 * time.Second // 0 = no polling (tests)
 
 func newMarketWin() marketWin {
 	in := func(ph string, n int) textinput.Model {
@@ -85,20 +90,14 @@ func (m *tuiModel) refreshMarket() tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 		defer cancel()
-		chans, err := fetchChannels(ctx, marketAPI)
-		if err != nil {
-			return mktLoadedMsg{err: err}
-		}
-		me, err := w.myAddress()
-		if err != nil {
-			return mktLoadedMsg{chans: chans, err: err}
-		}
+		// The order states come from the contracts; the bot only lists channels, so either can fail alone.
+		chans, cerr := fetchChannels(ctx, marketAPI)
+		var deals []dealInfo
 		mc, err := w.marketChain(ctx)
-		if err != nil {
-			return mktLoadedMsg{chans: chans, err: err}
+		if err == nil {
+			deals, err = recentDeals(ctx, mc, address.MustParseAddr(defaultMarket), 30)
 		}
-		deals, err := myDeals(ctx, mc, address.MustParseAddr(defaultMarket), me, 30)
-		return mktLoadedMsg{chans, deals, err}
+		return mktLoadedMsg{chans, deals, errors.Join(cerr, err)}
 	}
 }
 
@@ -112,6 +111,16 @@ func (m *tuiModel) marketMsg(msg tea.Msg) tea.Cmd {
 			m.mkt.msg, m.mkt.msgErr = msg.err.Error(), true
 		}
 		m.mkt.sel = min(m.mkt.sel, max(0, len(m.mkt.chans)+len(m.mkt.deals)-1))
+		m.mkt.gen++
+		gen := m.mkt.gen
+		if marketPoll == 0 {
+			return nil
+		}
+		return tea.Tick(marketPoll, func(time.Time) tea.Msg { return mktTickMsg(gen) })
+	case mktTickMsg: // the states move on-chain: re-read them while the tab is open
+		if int(msg) == m.mkt.gen && m.tab == tabMarket && !m.mkt.loading {
+			return m.refreshMarket()
+		}
 	case mktStepMsg:
 		m.mkt.msg, m.mkt.msgErr = string(msg), false
 	case mktDoneMsg:
@@ -232,7 +241,8 @@ func (m tuiModel) marketKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.mkField(0)
 		}
 	case "x":
-		if i := w.sel - len(w.chans); i >= 0 && i < len(w.deals) && !w.busy {
+		me, _ := m.wallet.myAddress()
+		if i := w.sel - len(w.chans); i >= 0 && i < len(w.deals) && !w.busy && me != nil && w.deals[i].Advertiser.Equals(me) {
 			m.askDealOp(w.deals[i], opCancelDeal, tr("Cancel deal #%d and get the TON back"))
 		}
 	}
@@ -336,6 +346,16 @@ func (m *tuiModel) askDealOp(d dealInfo, op uint64, what string) {
 	}
 }
 
+// channelOf names a deal's channel by its payout wallet, from the catalogue; else the short address.
+func (m tuiModel) channelOf(pub *address.Address) string {
+	for _, c := range m.mkt.chans {
+		if a, err := address.ParseAddr(c.Wallet); err == nil && a.Equals(pub) {
+			return c.Channel
+		}
+	}
+	return middle(pub.String(), 6, 4)
+}
+
 func (m tuiModel) marketView(w, h int) string {
 	mk := m.mkt
 	if m.wallet == nil {
@@ -371,17 +391,22 @@ func (m tuiModel) marketView(w, h int) string {
 			}
 			lines = append(lines, l)
 		}
-		lines = append(lines, "", tr("My deals"))
+		lines = append(lines, "", tr("Orders (states read from the contract, every 30 s)"))
 		if len(mk.deals) == 0 {
 			lines = append(lines, dim.Render("  "+tr("none")))
 		}
 		me, _ := m.wallet.myAddress()
 		for i, d := range mk.deals {
-			role := tr("advertiser")
-			if me != nil && d.Publisher.Equals(me) {
-				role = tr("channel")
+			l := fmt.Sprintf("  #%-4d %-9s %-8s TON  %-18s", d.ID, d.stateName(), tlb.FromNanoTON(d.Price).String(), m.channelOf(d.Publisher))
+			switch {
+			case me != nil && d.Advertiser.Equals(me):
+				l += "  " + tr("you: advertiser")
+			case me != nil && d.Publisher.Equals(me):
+				l += "  " + tr("you: channel")
 			}
-			l := fmt.Sprintf("  #%-4d %-9s %s TON  %s", d.ID, d.stateName(), tlb.FromNanoTON(d.Price).String(), role)
+			if d.State == 3 { // posted: paid to the channel when the review window ends
+				l += "  " + fmt.Sprintf(tr("payout in %s"), time.Until(time.Unix(d.ProofAt+d.ReviewSecs, 0)).Round(time.Minute))
+			}
 			if d.Proof != "" {
 				l += "  " + d.Proof
 			}

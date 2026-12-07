@@ -285,8 +285,8 @@ func readDeal(ctx context.Context, mc marketChain, market *address.Address, id u
 	return d, nil
 }
 
-// myDeals: the latest deals of the market where I am the advertiser or the channel. Newest first.
-func myDeals(ctx context.Context, mc marketChain, market, me *address.Address, last uint64) ([]dealInfo, error) {
+// recentDeals: the market's latest `last` deals, read from the contracts. Newest first.
+func recentDeals(ctx context.Context, mc marketChain, market *address.Address, last uint64) ([]dealInfo, error) {
 	n, err := nextDealID(ctx, mc, market)
 	if err != nil {
 		return nil, err
@@ -297,9 +297,7 @@ func myDeals(ctx context.Context, mc marketChain, market, me *address.Address, l
 		if err != nil {
 			return out, err
 		}
-		if d.Advertiser.Equals(me) || d.Publisher.Equals(me) {
-			out = append(out, d)
-		}
+		out = append(out, d)
 	}
 	return out, nil
 }
