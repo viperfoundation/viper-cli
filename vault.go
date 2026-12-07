@@ -305,10 +305,13 @@ func startVault(ask asker, out io.Writer) error {
 		fmt.Fprintln(out, tag("ok")+" "+f+" encrypted to "+f+encExt)
 	}
 	vlt = v
-	if !exists(clientPrivKeyFile + encExt) { // new identity
+	if !exists(clientPrivKeyFile + encExt) { // new identity, or the one given to -import
 		pub, priv, err := ed25519.GenerateKey(rand.Reader)
 		if err != nil {
 			return err
+		}
+		if importedKey != nil {
+			pub, priv = importedKey.Public().(ed25519.PublicKey), importedKey
 		}
 		if err := saveClientKeys(pub, priv); err != nil {
 			return err
