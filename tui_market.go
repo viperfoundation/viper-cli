@@ -242,31 +242,31 @@ func parseWhen(s string) (int64, error) {
 	return t.Add(-msk).Unix(), nil
 }
 
-func parseKeep(s string) (int, error) {
+// parseHours reads how long the post stays up: "24", "24h", "3d" (also "ч", "д"): 1 hour to 30 days.
+func parseHours(s string) (int, error) {
 	s = strings.ToLower(strings.TrimSpace(s))
-	if s == "forever" || s == "навсегда" || s == "0" {
-		return 0, nil
+	mul := 1
+	for suf, m := range map[string]int{"h": 1, "ч": 1, "d": 24, "д": 24} {
+		if strings.HasSuffix(s, suf) {
+			s, mul = strings.TrimSpace(strings.TrimSuffix(s, suf)), m
+		}
 	}
-	h, err := strconv.Atoi(s)
-	if err != nil || h < 1 || h > 48 {
-		return 0, fmt.Errorf("stays up: 1-48 hours, or forever")
+	n, err := strconv.Atoi(s)
+	if h := n * mul; err == nil && h >= 1 && h <= 720 {
+		return h, nil
 	}
-	return h, nil
+	return 0, errors.New(tr("stays up: 1 hour to 30 days, e.g. 24 or 3d"))
 }
 
-func keepText(h int) string {
-	if h == 0 {
-		return tr("forever (watched for the 3-day review)")
+func hoursText(h int) string {
+	if h%24 == 0 {
+		return fmt.Sprintf("%d d", h/24)
 	}
 	return fmt.Sprintf("%d h", h)
 }
 
-func keepValue(h int) string {
-	if h == 0 {
-		return "forever"
-	}
-	return strconv.Itoa(h)
-}
+// rateTimes: the whole price of a rate per hour for h hours.
+func rateTimes(rate *big.Int, h int) *big.Int { return new(big.Int).Mul(rate, big.NewInt(int64(h))) }
 
 func nanoTON(n *big.Int) string { return tlb.FromNanoTON(n).String() }
 
@@ -335,8 +335,8 @@ func (m *tuiModel) openForm(kind mkFormKind, target mkRow) {
 		w.fields = []mkField{
 			{label: tr("Post"), in: mkInput(tr("post text, e.g. Try @voxelchemybot"), "", 4096)},
 			{label: tr("When (Moscow)"), in: mkInput(tr("now, or YYYY-MM-DD HH:MM"), "now", 16)},
-			{label: tr("Stays up"), in: mkInput(tr("hours 1-48, or forever"), "forever", 8)},
-			{label: tr("Price, TON"), in: mkInput("", nanoTON(ch.Price), 20), locked: ch.Fixed},
+			{label: tr("Stays up"), in: mkInput(tr("hours, or days: 24, 3d (1 h to 30 d)"), "24", 8)},
+			{label: tr("Rate, TON per hour"), in: mkInput("", nanoTON(ch.Price), 20), locked: ch.Fixed},
 		}
 	case formOffer:
 		o := w.offers[target.i]
@@ -349,8 +349,8 @@ func (m *tuiModel) openForm(kind mkFormKind, target mkRow) {
 		w.fields = []mkField{
 			{label: tr("Post"), in: mkInput(tr("post text"), draft, 4096)},
 			{label: tr("When (Moscow)"), in: mkInput(tr("now, or YYYY-MM-DD HH:MM"), "now", 16)},
-			{label: tr("Stays up"), in: mkInput("", keepValue(o.KeepHours), 8), locked: true},
-			{label: tr("Price, TON"), in: mkInput("", nanoTON(o.Price), 20), locked: true},
+			{label: tr("Stays up"), in: mkInput("", strconv.Itoa(o.Hours), 8), locked: true},
+			{label: tr("Rate, TON per hour"), in: mkInput("", nanoTON(o.Price), 20), locked: true},
 		}
 	case formCampaign:
 		w.fields = []mkField{
@@ -423,6 +423,18 @@ func (m tuiModel) marketKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.openForm(formOffer, r)
 			}
 		}
+	case "w": // the channel takes the pay accrued so far
+		if r, ok := m.selRow(); ok && r.kind == rowDeal && !w.busy && me != nil && w.deals[r.i].Publisher.Equals(me) {
+			d := w.deals[r.i]
+			due := new(big.Int).Sub(d.Accrued, d.Paid)
+			if d.State != 3 || due.Sign() <= 0 {
+				w.msg, w.msgErr = tr("nothing to withdraw yet: pay accrues per full hour while the post is up"), true
+				break
+			}
+			m.askMarketSend(d.Addr, withdrawValue, dealOpBody(opClaimDeal),
+				fmt.Sprintf(tr("Withdraw %s TON accrued on deal #%d (before the marketplace fee; 0.02 TON gas, 0.03 comes back)?"), nanoTON(due), d.ID),
+				fmt.Sprintf(tr("Sent to deal #%d. Press r in a few seconds."), d.ID))
+		}
 	case "x":
 		if r, ok := m.selRow(); ok && r.kind == rowDeal && !w.busy && me != nil && w.deals[r.i].Advertiser.Equals(me) {
 			d := w.deals[r.i]
@@ -462,7 +474,7 @@ func (m *tuiModel) askForm() {
 	if err == nil && text == "" {
 		err = errors.New(tr("write the post text"))
 	}
-	keep, kerr := parseKeep(val(2))
+	hours, kerr := parseHours(val(2))
 	if err == nil {
 		err = kerr
 	}
@@ -470,9 +482,9 @@ func (m *tuiModel) askForm() {
 	if now := time.Now().Unix(); err == nil && postAt != 0 && (postAt < now+600 || postAt > now+30*86400) {
 		err = errors.New(tr("time: from 10 minutes to 30 days ahead"))
 	}
-	price, perr := tlb.FromTON(val(3))
-	if err == nil && (perr != nil || price.Nano().Sign() <= 0) {
-		err = errors.New(tr("price: a positive amount of TON"))
+	rate, perr := tlb.FromTON(val(3))
+	if err == nil && (perr != nil || rate.Nano().Sign() <= 0) {
+		err = errors.New(tr("rate: a positive amount of TON per hour"))
 	}
 	if err != nil {
 		fail(err)
@@ -493,10 +505,11 @@ func (m *tuiModel) askForm() {
 		when = fmt.Sprintf(tr("at %s Moscow"), val(1))
 	}
 	w.state, w.msg, w.msgErr = mkConfirm, "", false
-	w.prompt = fmt.Sprintf(tr("Order a post in %s: %s TON (marketplace fee %s, the rest to the channel) + 0.1 TON gas (unused gas comes back), %s, %s, from %s (%s)?"),
-		name, price.String(), feeText(w.feeBps), when, keepText(keep), m.walletAddr(), m.wallet.net)
-	terms := mkTerms{ChannelID: channelID, PostAt: postAt, KeepHours: keep, Text: text}
-	wal, nano := m.wallet, price.Nano()
+	nano := rateTimes(rate.Nano(), hours)
+	w.prompt = fmt.Sprintf(tr("Order a post in %s for %s: %s TON (%s TON/h; the channel earns it hour by hour, if the post goes down early the rest comes back; marketplace fee %s) + 0.1 TON gas (unused gas comes back), %s, from %s (%s)?"),
+		name, hoursText(hours), nanoTON(nano), rate.String(), feeText(w.feeBps), when, m.walletAddr(), m.wallet.net)
+	terms := mkTerms{ChannelID: channelID, PostAt: postAt, Hours: hours, Text: text}
+	wal := m.wallet
 	w.do = func() tea.Cmd {
 		steps := make(chan string, 4)
 		done := make(chan tea.Msg, 1)
@@ -591,14 +604,14 @@ func (m tuiModel) marketView(w, h int) string {
 		switch mk.form {
 		case formOrder:
 			ch := mk.chans[mk.target.i]
-			head := fmt.Sprintf("@%s  %s TON", ch.Username, nanoTON(ch.Price))
+			head := fmt.Sprintf("@%s  %s TON/h", ch.Username, nanoTON(ch.Price))
 			if !ch.Fixed {
 				head += "  " + dim.Render(tr("(takes offers: you may set your own price)"))
 			}
 			lines = append(lines, head, "")
 		case formOffer:
 			o := mk.offers[mk.target.i]
-			lines = append(lines, fmt.Sprintf(tr("Offer #%d from %s: %s TON, %s"), o.ID, m.channelName(o.ChannelID), nanoTON(o.Price), keepText(o.KeepHours)),
+			lines = append(lines, fmt.Sprintf(tr("Offer #%d from %s: %s TON/h for %s = %s TON"), o.ID, m.channelName(o.ChannelID), nanoTON(o.Price), hoursText(o.Hours), nanoTON(rateTimes(o.Price, o.Hours))),
 				dim.Render(tr("The draft is filled in: change it or write another; this text goes into the contract.")), "")
 		case formCampaign:
 			lines = append(lines, tr("New campaign: channels see it and send you offers"), "")
@@ -635,7 +648,7 @@ func (m tuiModel) marketView(w, h int) string {
 			switch r.kind {
 			case rowChan:
 				c := mk.chans[r.i]
-				l := fmt.Sprintf("  @%-28s %s TON", c.Username, nanoTON(c.Price))
+				l := fmt.Sprintf("  @%-28s %s TON/h", c.Username, nanoTON(c.Price))
 				if !c.Fixed {
 					l += "  " + tr("(offers)")
 				}
@@ -649,7 +662,7 @@ func (m tuiModel) marketView(w, h int) string {
 					lines = append(lines, at(fmt.Sprintf("  #%-4d %s", c.ID, c.About), i))
 				} else {
 					o := mk.offers[r.i]
-					lines = append(lines, at(fmt.Sprintf("      "+tr("offer")+" #%-4d %-20s %s TON  %s", o.ID, m.channelName(o.ChannelID), nanoTON(o.Price), keepText(o.KeepHours)), i))
+					lines = append(lines, at(fmt.Sprintf("      "+tr("offer")+" #%-4d %-20s %s TON/h  %s", o.ID, m.channelName(o.ChannelID), nanoTON(o.Price), hoursText(o.Hours)), i))
 				}
 			case rowDeal:
 				if !ordersShown {
@@ -663,8 +676,10 @@ func (m tuiModel) marketView(w, h int) string {
 				case me != nil && d.Publisher.Equals(me):
 					l += "  " + tr("you: channel")
 				}
-				if d.State == 3 { // posted: paid to the channel when the review window ends
-					l += "  " + fmt.Sprintf(tr("payout in %s"), time.Until(time.Unix(d.ProofAt+d.ReviewSecs, 0)).Round(time.Minute))
+				if d.State == 3 { // live: earned hour by hour until EndsAt
+					l += "  " + fmt.Sprintf(tr("earned %s, paid %s, ends in %s"), nanoTON(d.Accrued), nanoTON(d.Paid), time.Until(time.Unix(d.EndsAt, 0)).Round(time.Minute))
+				} else if d.State >= 5 && d.Paid != nil && d.Paid.Sign() > 0 {
+					l += "  " + fmt.Sprintf(tr("paid to the channel %s"), nanoTON(d.Paid))
 				}
 				if d.Proof != "" {
 					l += "  " + d.Proof
@@ -680,7 +695,7 @@ func (m tuiModel) marketView(w, h int) string {
 		if !ordersShown {
 			lines = append(lines, "", tr("Orders (states read from the contract, every 30 s)"), dim.Render("  "+tr("none")))
 		}
-		lines = append(lines, "", dim.Render(tr("↑↓ select · Enter: order / take an offer · n: new campaign · x: cancel my deal · r: refresh · Esc back")))
+		lines = append(lines, "", dim.Render(tr("↑↓ select · Enter: order / take an offer · n: new campaign · x: cancel my deal · w: withdraw (channel) · r: refresh · Esc back")))
 	}
 	if mk.loading {
 		lines = append(lines, "", dim.Render(tr("loading…")))

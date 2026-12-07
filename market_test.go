@@ -17,7 +17,7 @@ const testOwnerWallet = "UQAUN4vjW3vbNXQhRWeJ1E1M0EgpwCgkwsUMYcRTk87mYCeb"
 
 // Hashes from the TypeScript wrappers of the contracts (viper-coin wrappers/contracts.ts), so both build the same bytes.
 func TestMarketBodiesMatchTheContractWrappers(t *testing.T) {
-	terms := mkTerms{ChannelID: -1003315249355, PostAt: 1799992800, KeepHours: 0, Text: "Try @voxelchemybot"}
+	terms := mkTerms{ChannelID: -1003315249355, PostAt: 1799992800, Hours: 0, Text: "Try @voxelchemybot"}
 	for name, c := range map[string]*cell.Cell{
 		"89a931a682770594255262cdbec91ffe843a69b65520a596c2f0dfcaf84a1da2": termsCell(terms),
 		"d186928b6bd4d2ee27bd3c7f256ab8a0cb094a4f2fc63f5596a03307ecafaf51": createDealBody(big.NewInt(100000000), terms, 0),
@@ -32,7 +32,7 @@ func TestMarketBodiesMatchTheContractWrappers(t *testing.T) {
 			t.Fatalf("hash %s, want %s", got, name)
 		}
 	}
-	long := mkTerms{ChannelID: -5, PostAt: 7, KeepHours: 48, Text: strings.Repeat("пост ", 100)}
+	long := mkTerms{ChannelID: -5, PostAt: 7, Hours: 48, Text: strings.Repeat("пост ", 100)}
 	if back, err := readTerms(termsCell(long)); err != nil || back != long {
 		t.Fatalf("terms round trip: %+v %v", back, err)
 	}
@@ -70,12 +70,12 @@ func (f *fakeMarket) SendBody(_ context.Context, to *address.Address, amt tlb.Co
 			}
 			if offerID != 0 {
 				for k, o := range f.offers {
-					if o.ID == offerID && o.ChannelID == terms.ChannelID && o.Price.Cmp(price) == 0 && o.KeepHours == terms.KeepHours {
+					if o.ID == offerID && o.ChannelID == terms.ChannelID && rateTimes(o.Price, o.Hours).Cmp(price) == 0 && o.Hours == terms.Hours {
 						pub, f.offers = l.Wallet, append(f.offers[:k:k], f.offers[k+1:]...)
 						break
 					}
 				}
-			} else if !l.Fixed || l.Price.Cmp(price) == 0 {
+			} else if !l.Fixed || rateTimes(l.Price, terms.Hours).Cmp(price) == 0 {
 				pub = l.Wallet
 			}
 		}
@@ -136,7 +136,7 @@ func (f *fakeMarket) Get(_ context.Context, addr *address.Address, method string
 			return c.ID, cell.BeginCell().MustStoreAddr(c.Advertiser).MustStoreRef(snake([]byte(c.About))).EndCell()
 		}), dict(len(f.offers), func(i int) (uint32, *cell.Cell) {
 			o := f.offers[i]
-			return o.ID, cell.BeginCell().MustStoreUInt(uint64(o.CampaignID), 32).MustStoreInt(o.ChannelID, 64).MustStoreBigCoins(o.Price).MustStoreUInt(uint64(o.KeepHours), 16).EndCell()
+			return o.ID, cell.BeginCell().MustStoreUInt(uint64(o.CampaignID), 32).MustStoreInt(o.ChannelID, 64).MustStoreBigCoins(o.Price).MustStoreUInt(uint64(o.Hours), 16).EndCell()
 		})}, nil
 	case "get_deal_address":
 		return []any{addrSlice(f.deals[params[0].(*big.Int).Int64()].Addr)}, nil
@@ -144,8 +144,18 @@ func (f *fakeMarket) Get(_ context.Context, addr *address.Address, method string
 		for _, d := range f.deals {
 			if d.Addr.Equals(addr) {
 				i := func(v int64) *big.Int { return big.NewInt(v) }
-				return []any{addrSlice(f.market), i(int64(d.ID)), i(int64(d.State)), d.Price, i(500), i(d.Deadline), i(259200), i(d.ProofAt),
-					d.TermsHash, addrSlice(d.Advertiser), addrSlice(d.Publisher), addrSlice(f.market), nil, nil, nil, i(0), addrSlice(f.me), termsCell(d.Terms)}, nil
+				z := func(v *big.Int) *big.Int {
+					if v == nil {
+						return i(0)
+					}
+					return v
+				}
+				var proof any
+				if d.Proof != "" {
+					proof = snake([]byte(d.Proof))
+				}
+				return []any{addrSlice(f.market), i(int64(d.ID)), i(int64(d.State)), d.Price, i(500), i(d.Deadline), i(d.ProofAt), i(d.EndsAt),
+					z(d.Paid), z(d.Accrued), d.TermsHash, addrSlice(d.Advertiser), addrSlice(d.Publisher), addrSlice(f.market), proof, addrSlice(f.me), termsCell(d.Terms)}, nil
 			}
 		}
 	}
@@ -167,7 +177,7 @@ func TestPlaceOrderCreatesThenPaysOnlyItsOwnDeal(t *testing.T) {
 	if err != nil || len(ls) != 2 || ls[0].ChannelID != -2 && ls[1].ChannelID != -2 {
 		t.Fatalf("listings %+v %v", ls, err)
 	}
-	terms := mkTerms{ChannelID: -1, PostAt: 0, Text: "Try @voxelchemybot"}
+	terms := mkTerms{ChannelID: -1, PostAt: 0, Hours: 1, Text: "Try @voxelchemybot"}
 	var steps []string
 	d, err := placeOrder(ctx, f, f.market, me, big.NewInt(100000000), terms, 0, func(s string) { steps = append(steps, s) })
 	if err != nil {
@@ -181,7 +191,9 @@ func TestPlaceOrderCreatesThenPaysOnlyItsOwnDeal(t *testing.T) {
 	}
 	all, err := recentDeals(ctx, f, f.market, 30)
 	f.deals[1].Deadline, f.deals[1].ProofAt = 1800007200, 1800000000
-	if d, err := readDeal(ctx, f, f.market, 1); err != nil || d.Deadline != 1800007200 || d.ProofAt != 1800000000 || d.ReviewSecs != 259200 {
+	f.deals[1].EndsAt, f.deals[1].Paid, f.deals[1].Accrued, f.deals[1].Proof = 1800086400, big.NewInt(3), big.NewInt(5), "https://t.me/c/9"
+	if d, err := readDeal(ctx, f, f.market, 1); err != nil || d.Deadline != 1800007200 || d.ProofAt != 1800000000 || d.EndsAt != 1800086400 ||
+		d.Paid.Int64() != 3 || d.Accrued.Int64() != 5 || d.Proof != "https://t.me/c/9" || d.Terms != terms {
 		t.Fatalf("times read off by a field: %+v %v", d, err)
 	}
 	if err != nil || len(all) != 2 || all[0].ID != 1 || all[0].stateName() != "funded" || all[0].Terms != terms || all[1].stateName() != "created" {

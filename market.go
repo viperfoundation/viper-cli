@@ -22,13 +22,14 @@ import (
 )
 
 const (
-	defaultMarket    = "EQAhuKUMG-OOYhze0iT1cjVN9mjCgb-Xc2X6Wa2HzVbb6b9f" // mainnet market (listings on-chain), owner packetloss.ton
+	defaultMarket    = "EQDQylIfbR1Tcf6OZCcNVfDTSbeL_2Q-7TquELBz_8Z-Ps8b" // mainnet market (listings on-chain), owner packetloss.ton
 
 	opCreateDeal    = 0x56d4e001
 	opPostCampaign  = 0x56d4e009
 	opCloseCampaign = 0x56d4e00a
 	opFundDeal    = 0x56d4e01a
 	opConfirmDeal = 0x56d4e013
+	opClaimDeal   = 0x56d4e014
 	opDisputeDeal = 0x56d4e015
 	opCancelDeal  = 0x56d4e017
 )
@@ -36,7 +37,8 @@ const (
 var (
 	createDealGas = tlb.MustFromTON("0.1")  // the advertiser prepays the deal's gas; the unused part comes back
 	dealCallValue = tlb.MustFromTON("0.02") // a confirm / cancel / dispute: gas for that one transaction
-	dealStates    = []string{"created", "funded", "accepted", "posted", "disputed", "done", "refunded", "cancelled"}
+	dealStates    = []string{"created", "funded", "accepted", "live", "disputed", "done", "refunded", "cancelled"}
+	withdrawValue = tlb.MustFromTON("0.05") // a channel's withdrawal: 0.02 is its gas, the rest comes back
 )
 
 // mkListing is a channel on the market: listed by its payout wallet, verified by the bot. Price in nanoTON.
@@ -56,20 +58,20 @@ type mkCampaign struct {
 	About      string
 }
 
-// mkOffer: a channel's offer to a campaign: a post for Price, staying KeepHours (0 = permanent).
+// mkOffer: a channel's offer to a campaign: Price per hour, for Hours.
 type mkOffer struct {
 	ID, CampaignID uint32
 	ChannelID      int64
 	Price          *big.Int
-	KeepHours      int
+	Hours      int
 }
 
 // mkTerms is what the deal is for (struct Terms): the bot posts exactly this. PostAt 0 = as soon as accepted;
-// KeepHours 0 = permanent.
+// Hours 1..720: the price is a rate per hour times Hours, earned by the channel hour by hour.
 type mkTerms struct {
 	ChannelID int64
 	PostAt    int64
-	KeepHours int
+	Hours int
 	Text      string
 }
 
@@ -79,7 +81,8 @@ type dealInfo struct {
 	State                 int
 	Price                 *big.Int
 	Deadline, ProofAt     int64
-	ReviewSecs            int64
+	EndsAt                int64    // 0 until posted
+	Paid, Accrued         *big.Int // paid out so far; earned by now (Accrued - Paid can be withdrawn)
 	TermsHash             *big.Int
 	Terms                 mkTerms
 	Advertiser, Publisher *address.Address
@@ -135,7 +138,7 @@ func (w *walletCtl) marketChain(ctx context.Context) (marketChain, error) {
 // --- message bodies (layouts as in contracts/market/common.tolk) ---
 
 func termsCell(t mkTerms) *cell.Cell {
-	return cell.BeginCell().MustStoreInt(t.ChannelID, 64).MustStoreUInt(uint64(t.PostAt), 32).MustStoreUInt(uint64(t.KeepHours), 16).
+	return cell.BeginCell().MustStoreInt(t.ChannelID, 64).MustStoreUInt(uint64(t.PostAt), 32).MustStoreUInt(uint64(t.Hours), 16).
 		MustStoreRef(snake([]byte(t.Text))).EndCell()
 }
 
@@ -160,7 +163,7 @@ func readTerms(c *cell.Cell) (mkTerms, error) {
 	}
 	at, _ := s.LoadUInt(32)
 	keep, _ := s.LoadUInt(16)
-	t.PostAt, t.KeepHours = int64(at), int(keep)
+	t.PostAt, t.Hours = int64(at), int(keep)
 	ref, err := s.LoadRef()
 	if err != nil {
 		return t, err
@@ -234,36 +237,28 @@ func readDeal(ctx context.Context, mc marketChain, market *address.Address, id u
 	if err != nil {
 		return dealInfo{}, fmt.Errorf("deal %d: %w", id, err)
 	}
-	if len(g) < 18 {
+	if len(g) < 17 {
 		return dealInfo{}, fmt.Errorf("deal %d: short get_deal", id)
 	}
+	// market, dealId, state, price, feeBps, deadline, proofAt, endsAt, paid, accrued, termsHash, advertiser,
+	// publisher, owner, proof, poster, terms
 	d := dealInfo{ID: id, Addr: addr}
-	ints := []*int64{nil, nil, nil, nil, &d.Deadline, &d.ReviewSecs, &d.ProofAt} // g[1..7]: dealId, state, price, feeBps, deadline, reviewSecs, proofAt
-	for i, p := range ints {
-		v, err := asInt(g[i+1])
-		if err != nil {
-			return dealInfo{}, fmt.Errorf("deal %d field %d: %w", id, i+1, err)
-		}
-		switch i {
-		case 1:
-			d.State = int(v.Int64())
-		case 2:
-			d.Price = v
-		}
-		if p != nil {
-			*p = v.Int64()
+	var ints [11]*big.Int
+	for i := 1; i <= 10; i++ {
+		if ints[i], err = asInt(g[i]); err != nil {
+			return dealInfo{}, fmt.Errorf("deal %d field %d: %w", id, i, err)
 		}
 	}
-	if d.TermsHash, err = asInt(g[8]); err != nil {
+	d.State, d.Price = int(ints[2].Int64()), ints[3]
+	d.Deadline, d.ProofAt, d.EndsAt = ints[5].Int64(), ints[6].Int64(), ints[7].Int64()
+	d.Paid, d.Accrued, d.TermsHash = ints[8], ints[9], ints[10]
+	if d.Advertiser, err = asAddr(g[11]); err != nil {
 		return dealInfo{}, err
 	}
-	if d.Advertiser, err = asAddr(g[9]); err != nil {
+	if d.Publisher, err = asAddr(g[12]); err != nil {
 		return dealInfo{}, err
 	}
-	if d.Publisher, err = asAddr(g[10]); err != nil {
-		return dealInfo{}, err
-	}
-	if c, ok := g[17].(*cell.Cell); ok {
+	if c, ok := g[16].(*cell.Cell); ok {
 		if d.Terms, err = readTerms(c); err != nil {
 			return dealInfo{}, fmt.Errorf("deal %d terms: %w", id, err)
 		}
@@ -416,7 +411,7 @@ func fetchBoard(ctx context.Context, mc marketChain, market *address.Address) ([
 		if err != nil {
 			return nil, nil, err
 		}
-		o.KeepHours = int(k)
+		o.Hours = int(k)
 		os = append(os, o)
 	}
 	return cs, os, nil

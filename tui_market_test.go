@@ -37,17 +37,17 @@ func TestTUIMarketOrdersAPostAfterY(t *testing.T) {
 		t.Fatalf("catalogue not shown:\n%s", v)
 	}
 	m, _ = press(m, kEnter)
-	if m.mkt.state != mkForm || m.mkt.fields[2].in.Value() != "forever" || m.mkt.fields[1].in.Value() != "now" || !m.mkt.fields[3].locked {
-		t.Fatal("Enter on a channel opens the form: now and permanent by default, a fixed price locked")
+	if m.mkt.state != mkForm || m.mkt.fields[2].in.Value() != "24" || m.mkt.fields[1].in.Value() != "now" || !m.mkt.fields[3].locked {
+		t.Fatal("Enter on a channel opens the form: now and 24 h by default, a fixed rate locked")
 	}
 	m = typeText(m, "Try @voxelchemybot")
 	m, _ = press(m, kEnter, kEnter, kEnter)
-	if m.mkt.state != mkConfirm || len(f.sent) != 0 || !strings.Contains(m.mkt.prompt, "0.1 TON (marketplace fee 5%, the rest to the channel) + 0.1 TON gas") || !strings.Contains(m.mkt.prompt, "as soon as the channel approves") {
+	if m.mkt.state != mkConfirm || len(f.sent) != 0 || !strings.Contains(m.mkt.prompt, "for 1 d: 2.4 TON (0.1 TON/h") || !strings.Contains(m.mkt.prompt, "as soon as the channel approves") {
 		t.Fatalf("review first, nothing sent: %q", m.mkt.prompt)
 	}
 	m, cmd = press(m, kY)
 	m = drain(m, cmd)
-	if strings.Join(f.sent, ",") != "create 0.1,fund 0.1" || f.deals[0].State != 1 || m.mkt.msgErr {
+	if strings.Join(f.sent, ",") != "create 0.1,fund 2.4" || f.deals[0].State != 1 || m.mkt.msgErr {
 		t.Fatalf("sent %v state %d msg %q", f.sent, f.deals[0].State, m.mkt.msg)
 	}
 	if v := m.View(); !strings.Contains(v, "#0") || !strings.Contains(v, "funded") || !strings.Contains(v, "@vipermessenger") || !strings.Contains(v, "you: advertiser") {
@@ -87,7 +87,7 @@ func TestTUIMarketCampaignOfferAndOwnPrice(t *testing.T) {
 		t.Fatalf("sent %v campaigns %v msg %q", f.sent, f.campaigns, m.mkt.msg)
 	}
 	// a channel offers 0.5 TON for 24 h; Enter on the offer: the draft is filled in, price and hours locked
-	f.offers = []mkOffer{{ID: 2, CampaignID: f.campaigns[0].ID, ChannelID: -5, Price: big.NewInt(500000000), KeepHours: 24}}
+	f.offers = []mkOffer{{ID: 2, CampaignID: f.campaigns[0].ID, ChannelID: -5, Price: big.NewInt(500000000), Hours: 24}}
 	m, cmd = press(m, runeKey('r'))
 	m = drain(m, cmd)
 	if v := m.View(); !strings.Contains(v, "@voxelchemybot - alchemy bot") || !strings.Contains(v, "offer #2") || !strings.Contains(v, "@openchan") {
@@ -101,7 +101,7 @@ func TestTUIMarketCampaignOfferAndOwnPrice(t *testing.T) {
 	m, _ = press(m, kEnter, kEnter)
 	m, cmd = press(m, kY)
 	m = drain(m, cmd)
-	if len(f.deals) != 1 || f.deals[0].Terms.Text != "Try @voxelchemybot today" || f.deals[0].Price.Int64() != 500000000 || f.deals[0].Terms.KeepHours != 24 || len(f.offers) != 0 || m.mkt.msgErr {
+	if len(f.deals) != 1 || f.deals[0].Terms.Text != "Try @voxelchemybot today" || f.deals[0].Price.Int64() != 12000000000 || f.deals[0].Terms.Hours != 24 || len(f.offers) != 0 || m.mkt.msgErr {
 		t.Fatalf("deal %+v offers %v msg %q", f.deals, f.offers, m.mkt.msg)
 	}
 	// the open channel at my own price
@@ -116,7 +116,7 @@ func TestTUIMarketCampaignOfferAndOwnPrice(t *testing.T) {
 	m, _ = press(m, kEnter)
 	m, cmd = press(m, kY)
 	m = drain(m, cmd)
-	if len(f.deals) != 2 || f.deals[1].Price.Int64() != 300000000 || m.mkt.msgErr {
+	if len(f.deals) != 2 || f.deals[1].Price.Int64() != 7200000000 || m.mkt.msgErr {
 		t.Fatalf("own price: %+v %q", f.deals, m.mkt.msg)
 	}
 }
@@ -153,5 +153,48 @@ func TestMarketWhenIsNowOrAMoscowTime(t *testing.T) {
 	}
 	if _, err := parseWhen("tomorrow"); err == nil {
 		t.Fatal("anything else is refused")
+	}
+}
+
+func TestMarketHoursFromOneHourToThirtyDays(t *testing.T) {
+	for s, want := range map[string]int{"1": 1, "24": 24, "24h": 24, "3d": 72, "3д": 72, "30d": 720, " 6ч ": 6} {
+		if h, err := parseHours(s); h != want || err != nil {
+			t.Fatalf("%q: %d %v", s, h, err)
+		}
+	}
+	for _, s := range []string{"0", "721", "31d", "forever", "", "-1"} {
+		if _, err := parseHours(s); err == nil {
+			t.Fatalf("%q must be refused", s)
+		}
+	}
+}
+
+// w on a live deal of my channel withdraws what accrued; nothing is offered before a full hour.
+func TestTUIMarketChannelWithdraws(t *testing.T) {
+	m, _, _, _, _ := walletTUI(t)
+	me, _ := m.wallet.myAddress()
+	f := &fakeMarket{market: address.MustParseAddr(defaultMarket), me: me}
+	m.wallet.mconnect = func(context.Context) (marketChain, error) { return f, nil }
+	poll := marketPoll
+	marketPoll = 0
+	t.Cleanup(func() { marketPoll = poll })
+	f.deals = []*dealInfo{{ID: 0, Addr: address.NewAddress(0, 0, append(make([]byte, 31), 1)), State: 3, Price: big.NewInt(2400000000),
+		Paid: big.NewInt(0), Accrued: big.NewInt(0), TermsHash: big.NewInt(1), Advertiser: f.market, Publisher: me, EndsAt: time.Now().Add(20 * time.Hour).Unix()}}
+	m.focusTo(focusList)
+	m, cmd := press(m, runeKey('7'))
+	m = drain(m, cmd)
+	m, _ = press(m, runeKey('w'))
+	if m.mkt.state != mkList || !strings.Contains(m.mkt.msg, "nothing to withdraw yet") {
+		t.Fatalf("no full hour yet: %q", m.mkt.msg)
+	}
+	f.deals[0].Accrued = big.NewInt(400000000)
+	m, cmd = press(m, runeKey('r'))
+	m = drain(m, cmd)
+	if v := m.View(); !strings.Contains(v, "earned 0.4") || !strings.Contains(v, "you: channel") {
+		t.Fatalf("live deal line:\n%s", v)
+	}
+	m, _ = press(m, runeKey('w'))
+	if m.mkt.state != mkConfirm || !strings.Contains(m.mkt.prompt, "Withdraw 0.4 TON accrued on deal #0") {
+		t.Fatalf("withdraw prompt: %q", m.mkt.prompt)
 	}
 }
