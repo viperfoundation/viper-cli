@@ -60,3 +60,13 @@ func TestBotTabRendersFixture(t *testing.T) {
 		t.Fatal("y runs the action with a spinner")
 	}
 }
+
+func TestBotSummary(t *testing.T) {
+	got := botSummary(`{"venue":"okx demo","placed":[{"ordId":"1"}],"order":[{"state":"filled","accFillSz":"0.00022667","avgPx":"44115.4"}]}`)
+	if got != "okx demo: filled, 0.00022667 BTC at $44115.4" {
+		t.Fatal(got)
+	}
+	if botSummary("a\nb\nc\nd") != "b | c | d" {
+		t.Fatal("tail")
+	}
+}

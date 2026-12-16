@@ -223,7 +223,7 @@ func (m *tuiModel) botMsg(msg tea.Msg) tea.Cmd {
 		return botSpin()
 	case botDoneMsg:
 		w.busy = ""
-		w.msg, w.msgErr = lastLines(msg.out, 3), msg.err != nil
+		w.msg, w.msgErr = botSummary(msg.out), msg.err != nil
 		if msg.err != nil {
 			w.msg = msg.err.Error() + " " + w.msg
 		} else {
@@ -232,6 +232,18 @@ func (m *tuiModel) botMsg(msg tea.Msg) tea.Cmd {
 		return m.refreshBot()
 	}
 	return nil
+}
+
+// botSummary: a demo-buy answer as "filled 0.00022667 BTC at 44115.4"; anything else its last 3 lines.
+func botSummary(out string) string {
+	var r struct {
+		Venue string `json:"venue"`
+		Order []struct{ AccFillSz, AvgPx, State string }
+	}
+	if json.Unmarshal([]byte(out), &r) == nil && len(r.Order) > 0 && r.Order[0].State != "" {
+		return fmt.Sprintf("%s: %s, %s BTC at $%s", r.Venue, r.Order[0].State, r.Order[0].AccFillSz, r.Order[0].AvgPx)
+	}
+	return lastLines(out, 3)
 }
 
 func lastLines(s string, n int) string {
