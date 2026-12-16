@@ -1496,6 +1496,9 @@ func (c *ClientRelay) Disconnect() error {
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "bot" { // viper-cli bot <args>: the BTC bot (tui_bot.go)
+		os.Exit(runBotSubcommand(os.Args[2:]))
+	}
 	// Define flags
 	tempMode := flag.Bool("temp", false, "Use temporary keys (don't save or load from files)")
 	importFlag := flag.Bool("import", false, "sign in with an existing account: asks its recovery phrase or private key (hidden); only in a folder without an identity")

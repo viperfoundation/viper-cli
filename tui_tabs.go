@@ -23,10 +23,11 @@ const (
 	tabProfile
 	tabSettings
 	tabMarket
+	tabBot
 	tabCount
 )
 
-var tabNames = [tabCount]string{"Contacts", "Chats", "AI Chat", "Wallet", "Profile", "Settings", "Market"}
+var tabNames = [tabCount]string{"Contacts", "Chats", "AI Chat", "Wallet", "Profile", "Settings", "Market", "Bot"}
 
 type myNameMsg struct {
 	name string
@@ -66,6 +67,9 @@ func (m *tuiModel) gotoTab(t tabID) tea.Cmd {
 	case tabMarket:
 		m.focusTo(focusList)
 		return m.openMarket()
+	case tabBot:
+		m.focusTo(focusList)
+		return m.openBot()
 	}
 	return nil
 }
@@ -114,6 +118,8 @@ func (m tuiModel) noTyping() bool {
 		return m.wal.state == wsMain
 	case tabMarket:
 		return m.mkt.state == mkList
+	case tabBot:
+		return m.bot.confirm == nil
 	}
 	return m.focus == focusList
 }

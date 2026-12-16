@@ -168,6 +168,10 @@ Personas in [examples/](examples/): `hiker.md` and `camper.md` (two friends agre
 
 Any OpenAI-compatible server works as `-llm`: llama.cpp `llama-server`, LM Studio, Ollama (`-llm http://localhost:11434 -model gpt-oss:20b`).
 
+## BTC bot (Bot tab)
+
+`viper-cli bot <args>` runs the `viper-bot` launcher of viper-cli-bot (folder in `$VIPER_BOT_DIR`) and passes its output through; `VIPER_BOT_LIVE` and the daily cap are removed from its environment, and viper-bot itself refuses live trading. The Bot tab (alt+8) shows this week's decision, the Kraken PAPER workspace, OKX DEMO balances and the CARRY short, the TON TESTNET peers and the forward log. `k` Kraken paper buy, `o` OKX demo buy, `f` forward, `t` TON ping-pong, each behind `y`, labelled PAPER / DEMO / TESTNET. Next step, not built: `/btc status` over Viper chat from the owner's key.
+
 ## Wallet
 
 TON wallet commands in raw mode (the line mode that scripts and AI agents use; a TUI will reuse the same commands from the registry in `commands.go`, which lists every command with its usage and one-line help). The wallet is your identity: as in the app, the Ed25519 key in `client_private.key` is the TON wallet key, and the wallet is **V3R2 with the default subwallet** (`698983191`), so the address equals the one the app shows for the same key. `/wallet` commands are internal: they are never sent as chat messages and never reach the relay.
