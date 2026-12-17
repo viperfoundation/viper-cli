@@ -85,3 +85,69 @@ func TestBotSummary(t *testing.T) {
 		t.Fatal("tail")
 	}
 }
+
+func TestBotPeerMode(t *testing.T) {
+	st := `{"ton":{"a":{"address":"0QBJsUyFZye5858yJgA9VupJIoXco7zGgf_LLc2fcVByORJS","balance":"0.53","status":"ACTIVE"},"b":{"address":"0QCpafX8ymwMpvpU3k8J2lBexz3Z3efEEgJQc2WbODU770nj","balance":"0.077","status":"ACTIVE"}},
+"signals":{"label":"x","rules":{"TSM4-BTC":{"pos":-1,"since":"2026-10-25","sharpe":"0.99","holm":"0.276","survives":"no"}}},
+"peers":{"label":"paper/demo — not investment advice — no proven edge (0/130)","limits":{"service":"0QBJsUyFZye5858yJgA9VupJIoXco7zGgf_LLc2fcVByORJS","max_trade_usd":0.05,"daily_cap_usd":0.1,"allow":["BTC","ETH"],"sides":["long"],"confirm":true,"accept_test":true},
+ "sent":[{"id":"TEST-1","rule":"TEST","coin":"BTC","side":"long","usd":"0.03","sharpe":"n/a","holm":"n/a","survives":"no","test":"1","link":"https://testnet.tonviewer.com/transaction/450440198531045be4f39c44b93bedc86f978353b7dd9056d01473f4803654a4"}],
+ "signals":[{"id":"TSM4-BTC@2026-10-25","coin":"BTC","side":"short","usd":"0.05","sharpe":"0.99","holm":"0.276","survives":"no","test":"0","link":"l1","verdict":"skip: side short is not allowed (this bot: long spot only)"},
+  {"id":"TEST-1","coin":"BTC","side":"long","usd":"0.03","sharpe":"n/a","holm":"n/a","survives":"no","test":"1","link":"l2","label":"paper/demo — not investment advice — no proven edge (0/130)","verdict":"waiting for your confirm: viper-bot ton follow --confirm TEST-1"}],
+ "orders":[{"order":"o1","sig":"TEST-0","coin":"BTC","usd":0.05,"ton":0.065701,"pay":"p","fill":{"order":"o1","qty":"1.0834006e-06","px":"46151","fee_ton":"0.000650505","demo":"1","receipt":"r"}}],
+ "fills":[{"order":"o1","coin":"BTC","paid_ton":0.065701,"fee_ton":0.000650505,"px":46151,"qty":1.0834e-06,"receipt":"https://testnet.tonviewer.com/transaction/c693da70"}],"fee_total_ton":0.000650505}}`
+	d := fakeBotDir(t, st)
+	t.Setenv("VIPER_BOT_DIR", d)
+	open := func(role string) tuiModel {
+		t.Setenv("VIPER_BOT_PEER", role)
+		m := testTUI(t)
+		m.w, m.h = 110, 34
+		return feed(m, m.openBot()().(botLoadedMsg))
+	}
+	b := open("b")
+	v := b.View()
+	for _, want := range []string{"Peer B · your bot", "[TESTNET]", "max $0.05 a trade · $0.10 a day · BTC, ETH · long only (spot) · manual confirm ON",
+		"TEST-1  BTC LONG $0.03", "TEST, not from any rule", "survives no", "no proven edge (0/130)", "→ waiting for your confirm: b = buy through peer A",
+		"skip: side short", "filled 1.0834006e-06 BTC @ $46151 (DEMO)"} {
+		if !strings.Contains(v, want) {
+			t.Errorf("B: missing %q in:\n%s", want, v)
+		}
+	}
+	b, _ = press(b, runeKey('b'))
+	if b.bot.confirm == nil || !strings.Contains(b.View(), "[TESTNET] buy $0.03 of BTC through peer A: pay testnet TON for signal TEST-1") ||
+		strings.Join(b.bot.confirm.args, " ") != "ton follow --confirm TEST-1" {
+		t.Fatal("b must ask first, for the waiting signal")
+	}
+	b, _ = press(b, runeKey('y'))
+	if b.bot.busy == "" {
+		t.Fatal("y runs it")
+	}
+	a := open("a")
+	v = a.View()
+	for _, want := range []string{"Peer A · Viper signal service", "TSM4-BTC   short -1", "TEST-1  BTC LONG $0.03  TEST signal, not from any rule", "tx 450440…54a4",
+		"paid 0.065701 TON → 0.00000108 BTC @ $46,151, fee 0.000651 TON", "fees earned: 0.000651 TON"} {
+		if !strings.Contains(v, want) {
+			t.Errorf("A: missing %q in:\n%s", want, v)
+		}
+	}
+	a, _ = press(a, runeKey('b'))
+	if a.bot.confirm != nil {
+		t.Fatal("b is B's key only")
+	}
+	a, _ = press(a, runeKey('s'))
+	if a.bot.confirm == nil || strings.Join(a.bot.confirm.args, " ") != "ton signal --test --usd 0.03" {
+		t.Fatal("s asks to send the test signal")
+	}
+}
+
+func TestBotPeerSummary(t *testing.T) {
+	for out, want := range map[string]string{
+		`{"signal":{"id":"TEST-9"},"tx":{"hash":"450440198531045be4f39c44b93bedc86f978353b7dd9056d01473f4803654a4"}}`:                          "signal TEST-9 sent on-chain, tx 450440…54a4",
+		`{"limits":{},"events":[{"signal":"TEST-9","verdict":"waiting for your confirm: viper-bot ton follow --confirm TEST-9"}],"orders":[]}`: "TEST-9: waiting for your confirm: b = buy through peer A",
+		`{"events":[{"fill":{"order":"o5"}}],"fills":1}`: "order o5 filled",
+		`{"events":[],"orders":[]}`:                      "nothing new",
+	} {
+		if got := botSummary(out); got != want {
+			t.Errorf("%s: %q", out, got)
+		}
+	}
+}

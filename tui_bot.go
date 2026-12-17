@@ -116,6 +116,7 @@ type botStatus struct {
 	} `json:"ton"`
 	Tracking botTracking `json:"tracking"`
 	Signals  botSignals  `json:"signals"`
+	Peers    botPeers    `json:"peers"`
 }
 
 type botTracking struct {
@@ -223,6 +224,7 @@ type botWin struct {
 	msgErr  bool
 	frame   int
 	dirErr  string
+	role    string // "a" / "b": peer mode (VIPER_BOT_PEER), the TON-testnet signal product from one side (tui_bot_peers.go)
 }
 
 type botLoadedMsg botData
@@ -234,6 +236,7 @@ type botSpinMsg struct{}
 
 func (m *tuiModel) openBot() tea.Cmd {
 	m.tab, m.ov = tabBot, ovNone
+	m.bot.role = os.Getenv("VIPER_BOT_PEER")
 	return m.refreshBot()
 }
 
@@ -287,6 +290,9 @@ func botSummary(out string) string {
 	if json.Unmarshal([]byte(out), &r) == nil && len(r.Order) > 0 && r.Order[0].State != "" {
 		return fmt.Sprintf("%s: %s, %s BTC at $%s", r.Venue, r.Order[0].State, r.Order[0].AccFillSz, r.Order[0].AvgPx)
 	}
+	if s, ok := botPeerSummary(out); ok {
+		return s
+	}
 	return lastLines(out, 3)
 }
 
@@ -303,18 +309,11 @@ func (m tuiModel) botKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if w.confirm != nil {
 		a := *w.confirm
 		w.confirm = nil
-		dir, err := botDir()
-		if k.String() != "y" || err != nil || w.busy != "" {
+		if k.String() != "y" || w.busy != "" {
 			w.msg, w.msgErr = "cancelled, nothing sent", false
 			return m, nil
 		}
-		w.busy, w.msg, w.msgErr = a.title, "", false
-		return m, tea.Batch(botSpin(), func() tea.Msg {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-			defer cancel()
-			out, err := botCmd(ctx, dir, a.args...).CombinedOutput()
-			return botDoneMsg{a.title, string(out), err}
-		})
+		return m, m.botRun(a)
 	}
 	switch s := k.String(); s {
 	case "r":
@@ -322,6 +321,9 @@ func (m tuiModel) botKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "esc", "q":
 		m.tab = tabChats
 	default:
+		if w.role != "" {
+			return m.botPeerKey(s)
+		}
 		for i := range botActions {
 			if botActions[i].key == s && w.busy == "" {
 				w.confirm = &botActions[i]
@@ -331,8 +333,28 @@ func (m tuiModel) botKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// botRun execs one viper-bot action in the background (spinner while it runs; the answer comes back as botDoneMsg).
+func (m *tuiModel) botRun(a botAction) tea.Cmd {
+	w := &m.bot
+	dir, err := botDir()
+	if err != nil || w.busy != "" {
+		w.msg, w.msgErr = "nothing sent: busy or no VIPER_BOT_DIR", true
+		return nil
+	}
+	w.busy, w.msg, w.msgErr = a.title, "", false
+	return tea.Batch(botSpin(), func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		defer cancel()
+		out, err := botCmd(ctx, dir, a.args...).CombinedOutput()
+		return botDoneMsg{a.title, string(out), err}
+	})
+}
+
 func (m tuiModel) botView(w, h int) string {
 	b := m.bot
+	if b.role != "" && b.dirErr == "" {
+		return m.botPeerView(w, h)
+	}
 	var ls []string
 	add := func(s ...string) { ls = append(ls, s...) }
 	spin := "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
