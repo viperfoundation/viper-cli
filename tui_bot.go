@@ -5,7 +5,8 @@ package main
 // Venues: Kraken PAPER workspace, OKX DEMO trading, TON TESTNET peers A and B. Nothing here can go live:
 // viper-bot refuses live itself, and the child never gets VIPER_BOT_LIVE or a daily cap.
 // Tab: k = Kraken paper buy, o = OKX demo buy, f = forward (DCA + CARRY 1000, OKX demo), t = TON ping-pong 0.1 (testnet),
-// each behind y; r refreshes.
+// m = track once (public market data + analytics + signal state), each behind y; r refreshes.
+// Market and Signals come from `viper-bot status` (tracking, signals): descriptive numbers and PAPER alert state, never advice.
 
 import (
 	"bufio"
@@ -16,6 +17,8 @@ import (
 	"os"
 	osexec "os/exec"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -111,6 +114,46 @@ type botStatus struct {
 	TON map[string]struct {
 		Address, Balance, Status string
 	} `json:"ton"`
+	Tracking botTracking `json:"tracking"`
+	Signals  botSignals  `json:"signals"`
+}
+
+type botTracking struct {
+	LastRun   string  `json:"last_run"`
+	AgeMin    float64 `json:"age_min"`
+	Coins     int     `json:"coins"`
+	WithOHLCV int     `json:"with_ohlcv"`
+	Gaps      int     `json:"gaps"`
+	LastError string  `json:"last_error"`
+	Error     string  `json:"error"`
+	Market    *struct {
+		BtcDom  float64 `json:"btc_dom"`
+		Breadth map[string]struct {
+			Up, N int
+			Share float64
+		} `json:"breadth"`
+		AvgCorr   float64        `json:"avg_corr_30d"`
+		Regimes   map[string]int `json:"regimes"`
+		Anomalies int            `json:"anomalies"`
+		Pinned    []struct {
+			Symbol string  `json:"symbol"`
+			Price  float64 `json:"price"`
+			Ret24h float64 `json:"ret_24h"`
+			Regime string  `json:"regime"`
+		} `json:"pinned"`
+	} `json:"market"`
+}
+
+type botSignals struct {
+	AsOf      string   `json:"as_of"`
+	Label     string   `json:"label"`
+	NewAlerts []string `json:"new_alerts"`
+	Rules     map[string]struct {
+		Pos                    int
+		Since                  string
+		Sharpe, Holm, Survives string
+	} `json:"rules"`
+	Error string `json:"error"`
 }
 
 type botData struct {
@@ -167,6 +210,7 @@ var botActions = []botAction{
 	{"o", "buy $10 BTC on OKX demo trading", "DEMO", []string{"demo-buy", "--venue", "okx", "--usd", "10"}},
 	{"f", "run forward: DCA + CARRY 1000 (spot + short swap) on OKX demo", "DEMO", []string{"forward", "--venue", "okx", "--carry", "1000"}},
 	{"t", "TON ping-pong 0.1: A to B and back, two transfers", "TESTNET", []string{"ton", "ping-pong", "--amount", "0.1"}},
+	{"m", "track once: CoinGecko top 100 + Binance candles, analytics, signal state", "PUBLIC DATA", []string{"track"}},
 }
 
 type botWin struct {
@@ -340,6 +384,46 @@ func (m tuiModel) botView(w, h int) string {
 			add(fmt.Sprintf("  %s  %s  %s TON  %s", strings.ToUpper(k), middle(p.Address, 8, 6), p.Balance, dim.Render("testnet.tonviewer.com/"+middle(p.Address, 6, 4))))
 		}
 	}
+	switch t := d.St.Tracking; {
+	case t.Error != "":
+		add("", bold.Render("Market")+" "+tagStyle("DESCRIPTIVE"), dim.Render("  "+t.Error))
+	default:
+		add("", bold.Render("Market")+" "+tagStyle("DESCRIPTIVE")+dim.Render(fmt.Sprintf("  CoinGecko + Binance · last run %s (%.0f min ago) · %d coins, %d with candles · gaps %d",
+			t.LastRun, t.AgeMin, t.Coins, t.WithOHLCV, t.Gaps)))
+		if t.LastError != "" {
+			add(red.Render("  " + t.LastError))
+		}
+		if mk := t.Market; mk != nil {
+			add(fmt.Sprintf("  BTC dominance %.1f%%   breadth 24h %.0f%% up (%d of %d)   avg corr 30d %.2f   regimes down %d / range %d / up %d   volume anomalies %d",
+				mk.BtcDom, 100*mk.Breadth["ch24h"].Share, mk.Breadth["ch24h"].Up, mk.Breadth["ch24h"].N, mk.AvgCorr,
+				mk.Regimes["trend-down"], mk.Regimes["range"], mk.Regimes["trend-up"], mk.Anomalies))
+			var ps []string
+			for _, c := range mk.Pinned {
+				ps = append(ps, fmt.Sprintf("%s $%s %+.1f%%", c.Symbol, botPrice(c.Price), 100*c.Ret24h))
+			}
+			add("  " + strings.Join(ps, " · ") + dim.Render("  (24h)"))
+		}
+	}
+	add("", bold.Render("Signals")+" "+tagStyle("PAPER")+dim.Render("  PREREG 7, judged only forward from 2026-12-20"))
+	switch sg := d.St.Signals; {
+	case sg.Error != "":
+		add(dim.Render("  " + sg.Error))
+	default:
+		add(warn.Render("  " + sg.Label))
+		names := make([]string, 0, len(sg.Rules))
+		for r := range sg.Rules {
+			names = append(names, r)
+		}
+		sort.Strings(names)
+		pos := map[int]string{1: "long +1", -1: "short -1", 0: "flat 0"}
+		for _, r := range names {
+			x := sg.Rules[r]
+			add(fmt.Sprintf("  %-10s %-8s since %s   in-sample Sharpe %s, Holm %s, survives %s", r, pos[x.Pos], x.Since, x.Sharpe, x.Holm, x.Survives))
+		}
+		for _, a := range sg.NewAlerts {
+			add(green.Render("  new: " + a))
+		}
+	}
 	add("", bold.Render("Forward log")+dim.Render("  data/forward.jsonl"))
 	from := max(0, len(d.Fwd)-3)
 	for _, f := range d.Fwd[from:] {
@@ -367,9 +451,28 @@ func (m tuiModel) botView(w, h int) string {
 			add(green.Render(b.msg))
 		}
 	default:
-		add(dim.Render("k Kraken PAPER buy · o OKX DEMO buy · f forward DEMO · t TON TESTNET ping-pong · r refresh"))
+		add(dim.Render("k Kraken PAPER buy · o OKX DEMO buy · f forward DEMO · t TON TESTNET ping-pong · m track market · r refresh"))
 	}
 	return fullTab(w, h, "Bot", ls...)
+}
+
+// botPrice: 46,151 / 1,486.10 / 0.7686 (small coins keep 4 significant digits).
+func botPrice(p float64) string {
+	if p < 1 {
+		return strconv.FormatFloat(p, 'g', 4, 64)
+	}
+	s := strconv.FormatFloat(p, 'f', 2, 64)
+	if p >= 10000 {
+		s = strconv.FormatFloat(p, 'f', 0, 64)
+	}
+	i := strings.IndexByte(s, '.')
+	if i < 0 {
+		i = len(s)
+	}
+	for j := i - 3; j > 0; j -= 3 {
+		s = s[:j] + "," + s[j:]
+	}
+	return s
 }
 
 func trim2(s string) string {
