@@ -2,6 +2,8 @@ module github.com/viperfoundation/viper-cli
 
 go 1.26.0
 
+toolchain go1.26.12
+
 require (
 	filippo.io/edwards25519 v1.2.0
 	github.com/atotto/clipboard v0.1.4
