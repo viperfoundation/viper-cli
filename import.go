@@ -43,8 +43,8 @@ func parseImport(s string) (ed25519.PrivateKey, error) {
 
 // askImport reads the phrase or key hidden, after checking this folder has no identity yet.
 func askImport(ask asker) error {
-	if exists(clientPrivKeyFile) || exists(clientPrivKeyFile+encExt) {
-		return errors.New("this folder already has an identity: -import only signs in where there is none (run it in an empty folder); nothing was changed")
+	if err := noIdentity("-import"); err != nil {
+		return err
 	}
 	s, err := ask("Recovery phrase or private key (hidden): ")
 	if err != nil {
@@ -52,4 +52,11 @@ func askImport(ask asker) error {
 	}
 	importedKey, err = parseImport(s)
 	return err
+}
+
+func noIdentity(flag string) error {
+	if exists(clientPrivKeyFile) || exists(clientPrivKeyFile+encExt) {
+		return errors.New("this folder already has an identity: " + flag + " only signs in where there is none (run it in an empty folder); nothing was changed")
+	}
+	return nil
 }

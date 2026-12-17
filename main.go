@@ -1499,6 +1499,7 @@ func main() {
 	// Define flags
 	tempMode := flag.Bool("temp", false, "Use temporary keys (don't save or load from files)")
 	importFlag := flag.Bool("import", false, "sign in with an existing account: asks its recovery phrase or private key (hidden); only in a folder without an identity")
+	loginEmailFlag := flag.Bool("login-email", false, "sign in with your email (Turnkey, as the app's Continue with Email): asks the email and the code sent to it; only in a folder without an identity")
 	addrFlag := flag.String("addr", os.Getenv("VIPER_RELAY_ADDR"), "relay address host:port; skips the DHT (default $VIPER_RELAY_ADDR)")
 	botFile := flag.String("bot", "", "bot mode: answer incoming messages with a local model; the file is the persona (system prompt)")
 	model := flag.String("model", "gpt-oss:20b", "bot: model name sent to the model server")
@@ -1593,6 +1594,16 @@ func main() {
 		err := errors.New("-import cannot be used with -temp")
 		if !*tempMode {
 			err = askImport(ask)
+		}
+		if err != nil {
+			fmt.Println(tag("warn") + " " + err.Error())
+			os.Exit(1)
+		}
+	}
+	if *loginEmailFlag {
+		err := errors.New("-login-email cannot be used with -temp or -import")
+		if !*tempMode && !*importFlag {
+			err = askLoginEmail(lineAsker(os.Stdin, os.Stdout), os.Stdout)
 		}
 		if err != nil {
 			fmt.Println(tag("warn") + " " + err.Error())
